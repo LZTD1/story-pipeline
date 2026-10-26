@@ -1,0 +1,18 @@
+# Ключи и локальные настройки
+server/settings.json
+*.db
+*.db-wal
+*.db-shm
+
+# Сгенерированные ролики
+out/
+*.mp4
+*.webm
+
+# Кэш Python
+__pycache__/
+*.pyc
+
+# Логи
+server.log
+*.log

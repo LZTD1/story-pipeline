@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Конвейер историй · 9:16</title>
+<link rel="stylesheet" href="/styles.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>🎬</text></svg>">
+</head>
+<body>
+
+<div id="app">
+
+  <!-- ======================= БОКОВАЯ ПАНЕЛЬ ======================= -->
+  <aside id="sidebar">
+    <header class="brand">
+      <div class="brand-mark">9:16</div>
+      <div class="brand-text">
+        <b>Конвейер историй</b>
+        <span>сюжет → сценарий → анимация → озвучка</span>
+      </div>
+    </header>
+
+    <button id="btnNewStory" class="btn btn-primary btn-block">
+      <span>＋</span> Новая история
+    </button>
+
+    <div class="side-section">
+      <div class="side-title">
+        <span>Мои истории</span>
+        <button id="btnReloadStories" class="icon-btn" title="Обновить">⟳</button>
+      </div>
+      <div id="storyList" class="story-list"></div>
+    </div>
+
+    <nav class="side-nav">
+      <button class="nav-item is-active" data-tab="content">
+        <i>✦</i><span>Генерация контента</span>
+      </button>
+      <button class="nav-item" data-tab="library">
+        <i>▤</i><span>Библиотека</span>
+      </button>
+      <button class="nav-item" data-tab="settings">
+        <i>⚙</i><span>Настройки</span>
+      </button>
+    </nav>
+
+    <div id="statusBar" class="status-bar">
+      <span class="dot"></span><span id="statusText">Готов</span>
+      <button id="btnLogout" class="icon-btn" title="Выйти" style="margin-left:auto">⏻</button>
+    </div>
+  </aside>
+
+  <!-- ======================= ОСНОВНАЯ ОБЛАСТЬ ======================= -->
+  <main id="main">
+
+    <!-- ---------- ХЛЕБНЫЕ КРОШКИ + ШАПКА ПРОЕКТА ---------- -->
+    <div id="projectBar" class="project-bar" hidden>
+      <div class="crumbs">
+        <b id="projTitle">—</b>
+        <span id="projMeta" class="muted"></span>
+      </div>
+      <div class="steps" id="steps">
+        <span class="step is-done"  data-step="1"><i>1</i>Идеи</span>
+        <span class="step-line"></span>
+        <span class="step" data-step="2"><i>2</i>Сценарий</span>
+        <span class="step-line"></span>
+        <span class="step" data-step="3"><i>3</i>План и элементы</span>
+        <span class="step-line"></span>
+        <span class="step" data-step="4"><i>4</i>Анимация</span>
+        <span class="step-line"></span>
+        <span class="step" data-step="5"><i>5</i>Реплики</span>
+        <span class="step-line"></span>
+        <span class="step" data-step="6"><i>6</i>Озвучка</span>
+        <span class="step-line"></span>
+        <span class="step" data-step="8"><i>✎</i>Субтитры</span>
+        <span class="step" data-step="7"><i>7</i>Видео</span>
+      </div>
+    </div>
+
+    <!-- ============================================================ -->
+    <!-- ВКЛАДКА: ГЕНЕРАЦИЯ КОНТЕНТА                                -->
+    <!-- ============================================================ -->
+    <section class="tab is-active" data-tab="content">
+
+      <!-- ===== ШАГ 1 · ИДЕИ ===== -->
+      <div class="panel" data-panel="ideas">
+        <div class="panel-head">
+          <h2>Идеи для историй</h2>
+          <p>Terra сгенерирует варианты сюжетов под ваши настройки. Выберите один — станет основой сценария.</p>
+        </div>
+
+        <div class="gen-bar">
+          <label class="field">
+            <span>Сколько идей</span>
+            <input type="number" id="ideaCount" min="1" max="30" step="1">
+          </label>
+          <label class="field">
+            <span>Жанр</span>
+            <input type="text" id="genre" placeholder="выживания, мистики или триллера">
+          </label>
+          <button id="btnGenIdeas" class="btn btn-primary">Сгенерировать идеи</button>
+        </div>
+
+        <details class="prompt-preview">
+          <summary>Показать текст промпта, который уйдёт модели</summary>
+          <pre id="ideasPromptPreview" class="prompt-box"></pre>
+        </details>
+
+        <div id="ideasGrid" class="ideas-grid"></div>
+      </div>
+
+      <!-- ===== ШАГ 2 · СЦЕНАРИЙ ===== -->
+      <div class="panel" data-panel="script">
+        <div class="panel-head">
+          <h2>Сценарий</h2>
+          <p>Три части по <b id="scriptWordsHint">120–180</b> слов. Правьте текст, уточняйте у модели, выберите финальную версию каждой части.</p>
+        </div>
+
+        <div class="script-top">
+          <label class="field field-grow">
+            <span>Тема / выбранная идея</span>
+            <textarea id="topic" rows="2" placeholder="Вставьте идею или опишите тему своими словами"></textarea>
+          </label>
+          <div class="script-actions">
+            <label class="field"><span>Детали и пожелания к сценарию (необязательно)</span><textarea id="scriptDetails" rows="5" maxlength="12000" placeholder="Например: герой — студент Артём; действие в современном городе. Остановка времени длится ровно секунду, способность нельзя использовать подряд. Добавь бытовой юмор, без мистики. В третьей части — добрый финал."></textarea><small class="muted">Будут учтены во всех трёх частях. Можно указать персонажей, правила мира, обязательные события, финал и запреты.</small></label>
+            <button id="btnGenScript" class="btn btn-primary">Написать сценарий — 3 части</button>
+            <div id="scriptProgress" class="generation-progress" hidden>
+              <div class="generation-progress-head"><b id="scriptProgressTitle">Сценарий</b><span id="scriptProgressPercent">0%</span></div>
+              <div class="render-progress"><div id="scriptProgressBar"></div></div>
+              <p id="scriptProgressText" class="muted tiny"></p>
+            </div>
+            <span class="muted tiny">Каждую часть можно анимировать отдельно. Новые версии не заменяют финальные.</span>
+          </div>
+        </div>
+
+        <details class="prompt-preview">
+          <summary>Показать текст промпта, который уйдёт модели</summary>
+          <pre id="scriptPromptPreview" class="prompt-box"></pre>
+        </details>
+
+        <div id="partsWrap" class="parts"></div>
+      </div>
+
+      <div class="panel" data-panel="style">
+        <div class="panel-head"><h2>План, стиль и элементы</h2><p>Сначала подготовьте персонажей, локации и предметы. Проверьте версии и утвердите элементы до создания движения.</p></div>
+        <button class="btn btn-ghost" id="btnBackToScript">← К сценарию: выбрать финальную версию</button>
+        <div id="styleEditor"></div>
+        <p id="styleStatus" class="muted tiny" role="status" aria-live="polite"></p>
+        <section id="studioWorkspace" class="studio-workspace">
+          <div class="panel-head"><h2>Студия элементов</h2><p>План → рисунки со стандартным скелетом → проверка и утверждение → движение. Исправления сохраняются новыми версиями.</p></div>
+          <div class="studio-toolbar"><label class="field"><span>ИИ планирования</span><select data-ai="studioPlan"></select></label><button id="studioPlan" class="btn btn-primary">Создать план и список элементов</button><button id="studioReload" class="btn btn-ghost">Обновить</button></div>
+          <p id="studioStatus" role="status" aria-live="polite" class="muted"></p>
+          <details><summary>План сцен</summary><div id="studioPlanView"></div></details>
+          <div class="studio-layout">
+            <aside><label class="field"><span>Элементы</span><select id="studioFilter"><option value="all">Все</option><option value="character">Персонажи</option><option value="location">Локации</option><option value="prop">Предметы</option><option value="pending">Не утверждены</option></select></label><div id="studioAssets"></div></aside>
+            <div class="studio-preview"><h3 id="studioAssetTitle">Выберите элемент из плана</h3><canvas id="studioCanvas" width="540" height="960"></canvas><div class="row-btns"><label><input id="studioSkeleton" type="checkbox" checked> Скелет и опоры</label><button id="studioResetPose" class="btn btn-ghost btn-sm">Сбросить позу</button></div><p class="muted tiny">Перетаскивайте белые точки кистей и стоп. Это тест позы, он не меняет рисунок.</p><div id="studioPoseControls"></div></div>
+            <aside class="studio-properties"><label class="field"><span>Версия для просмотра</span><select id="studioVersion"></select></label><p id="studioApproval" class="muted tiny"></p><label class="field"><span>ИИ создания / исправления</span><select data-ai="studioAsset"></select></label><button id="studioGenerate" class="btn btn-primary">Нарисовать элемент</button><label class="field"><span>Что изменить? (необязательно)</span><textarea id="studioComment" rows="3" placeholder="Например: укороти руки, сохрани лицо и одежду"></textarea></label><button id="studioRepair" class="btn btn-ghost">Исправить новой версией</button><label class="field"><span>ИИ ревью элемента</span><select data-ai="studioReview"></select></label><button id="studioReview" class="btn btn-ghost">Ревью данных (необязательно)</button><pre id="studioReviewText" class="prompt-box"></pre><button id="studioApprove" class="btn btn-primary">Утвердить эту версию</button><button id="studioApprovedVersion" class="btn btn-ghost">Показать утверждённую</button></aside>
+          </div>
+        </section>
+        <button class="btn btn-primary" id="btnToAnimation">Перейти к движению →</button>
+      </div>
+      <div id="partToolbar" class="part-context" hidden><div id="partSelector"></div><div id="partContext"></div></div>
+      <!-- ===== ШАГ 4 · АНИМАЦИЯ ===== -->
+      <div class="panel" data-panel="anim">
+        <section class="card studio-motion"><h2>Движение готовых элементов</h2><p>Используются только утверждённые версии. Модель задаёт ключевые позы, рисунки не меняет. Субтитры добавляются отдельно.</p><div class="studio-toolbar"><label class="field"><span>ИИ анимации</span><select data-ai="studioMotion"></select></label><button id="studioMotion" class="btn btn-primary">Создать / переделать движение</button><button id="studioPreviewMotion" class="btn btn-ghost">Предпросмотр сборки</button><button id="studioPublish" class="btn btn-primary">Сохранить ролик новой версией</button></div><label class="field"><span>Указания для движения (необязательно)</span><textarea id="studioMotionComment" rows="2"></textarea></label><p id="studioMotionStatus" class="muted" role="status"></p></section>
+        <details class="legacy-generation"><summary>Прежний режим: генерация всей графики кодом (без гарантии скелета)</summary>
+        <div class="panel-head">
+          <h2>Анимация выбранной части</h2>
+          <p>Общий план → до трёх сцен параллельно → сборка ролика. Ревью всей анимации — отдельно, по желанию.</p>
+        </div>
+
+        <div class="gen-bar">
+          <label class="field"><span>Часть для анимации</span>
+            <select id="animPart"><option value="1">Часть 1</option><option value="2">Часть 2</option><option value="3">Часть 3</option></select>
+          </label>
+          <label class="field"><span>Визуальный стиль</span><select id="motionStyle"><option value="vector-cinematic">Кинематографичный векторный Web 2D</option></select></label>
+          <button id="btnGenStyle" class="btn btn-ghost">Придумать стиль</button>
+          <label class="field field-grow">
+            <span>Уточнения (палитра, персонажи, свет)</span>
+            <textarea id="styleText" rows="2" placeholder="Нажмите «Придумать стиль» или опишите сами"></textarea>
+          </label>
+          <button id="btnGenAnim" class="btn btn-primary">Нарисовать анимацию</button>
+        </div>
+        <div class="row-btns">
+          <button id="btnUseReference" type="button" class="btn btn-ghost" aria-pressed="false" aria-controls="animationReferenceField">Использовать референс</button>
+          <label id="animationReferenceField" class="field" hidden><span>Выбор референса</span><select id="animationReference"><option value="voice-from-train">Голос из поезда</option></select></label>
+          <span id="animationReferenceHint" class="muted tiny">Без референса — анимация по сценарию и выбранному стилю.</span>
+        </div>
+        <p id="motionStyleHint" class="muted tiny" role="status"></p>
+        <p class="muted tiny">Единый стиль: кинематографичный векторный Web 2D — Canvas-композитинг и inline SVG path-формы, живые персонажи, контактные тени, глубина и движущийся фон. Аудит отклоняет статичную сцену с одним zoom. Three.js не подключается: в текущем standalone-плеере нет его bundle.</p>
+          <p class="muted tiny">До трёх сцен генерируются одновременно по общему плану и стилю, без автоматического ревью и доработок. Готовые сцены доступны в предпросмотре; после ошибки можно продолжить. При сборке выполняется локальная техническая проверка. Ревью всего ролика запускается только по кнопке «Ревью всей анимации (необязательно)» — его можно пропустить. План и код — до 64 000 токенов на ответ; ожидание — до 24 минут. Озвучка — на следующем шаге. Экспорт: 30 fps.</p>
+        <div id="animProgress" class="generation-progress" hidden>
+          <div class="generation-progress-head"><b id="animProgressTitle">Sonnet работает</b><span id="animProgressTime">0:00</span></div>
+          <div class="render-progress"><div id="animProgressBar"></div></div>
+          <p id="animProgressText" class="muted tiny">Запрос отправлен…</p>
+          <ol id="animStepList" class="animation-steps" aria-live="polite"></ol>
+          <details class="job-prompt"><summary>Диалог генерации по шагам</summary><div id="animDialogue"></div></details>
+           <div class="row-btns"><button id="btnCancelJob" class="btn btn-ghost btn-sm">Отменить задачу</button><button id="btnRetryJob" class="btn btn-ghost btn-sm" hidden>Повторить</button></div>
+           <div class="row-btns"><button id="btnPreviewJob" class="btn btn-ghost btn-sm" hidden>Показать готовые сцены</button><span id="previewJobStatus" class="muted tiny"></span></div>
+          <details class="job-prompt"><summary>Показать промпт запроса</summary><textarea id="animPromptText" rows="10" readonly></textarea><button id="btnCopyAnimPrompt" class="btn btn-ghost btn-sm">Копировать промпт</button></details>
+          <details class="job-prompt"><summary>Режиссёрский план и проверка черновика</summary><pre id="motionStoryboard" class="prompt-box"></pre><pre id="motionReview" class="prompt-box"></pre></details>
+        </div>
+
+        </details>
+        <div class="anim-stage">
+          <div class="phone">
+            <div class="phone-screen">
+              <iframe id="previewFrame" title="Превью анимации" sandbox="allow-scripts allow-same-origin"></iframe>
+              <div id="previewOverlay" class="preview-overlay">Анимация ещё не создана</div>
+            </div>
+            <div class="phone-controls">
+              <button id="btnPlay" class="icon-btn" title="Пуск / пауза">▶</button>
+              <input type="range" id="seek" min="0" max="60" step="0.01" value="0">
+              <span id="timeLabel" class="mono">0.0 / 0.0</span>
+              <button id="btnFullscreen" class="icon-btn" title="На весь экран" aria-label="Открыть анимацию на весь экран" aria-pressed="false">⛶</button>
+            </div>
+          </div>
+
+          <aside class="anim-side">
+            <div class="card" id="cuesCard">
+              <h3>Реплики озвучки</h3>
+              <p class="muted tiny">Sonnet отдаёт <code>CUES</code> с таймкодами — мы читаем их из HTML и раскладываем по голосам.</p>
+              <div id="cueList" class="cue-list"></div>
+              <div class="row-btns">
+                <button id="btnAssign" class="btn btn-ghost btn-sm">Распределить голоса</button>
+                <button id="btnRelink" class="btn btn-ghost btn-sm">Обновить из HTML</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <h3>Версии анимации</h3>
+              <button id="btnReviewAnim" class="btn btn-ghost btn-sm">Ревью всей анимации (необязательно)</button>
+              <pre id="manualAnimReview" class="prompt-box" role="status" aria-live="polite"></pre>
+              <div id="animVersions" class="versions"></div>
+              <details class="animation-editor"><summary>Изменить HTML текущей версии</summary><textarea id="animSourceEditor" rows="12" spellcheck="false"></textarea><div class="row-btns"><button id="btnLoadAnimSource" class="btn btn-ghost btn-sm">Загрузить исходник</button><button id="btnSaveAnimSource" class="btn btn-primary btn-sm">Сохранить новой версией</button></div><p id="animEditStatus" class="muted tiny"></p></details>
+            </div>
+          </aside>
+        </div>
+      </div>
+
+      <div class="panel" data-panel="cues"><div class="panel-head"><h2>Реплики и голоса</h2><p>Проверьте таймкоды и назначьте голоса для выбранной части.</p></div><div id="cuesEditor"></div></div>
+      <div class="panel" data-panel="subtitles"><div class="panel-head"><h2>Субтитры — отдельный инструмент</h2><p>Без ИИ. Только одна строка снизу. Длинные реплики автоматически делятся на последовательные фрагменты по фактической ширине текста. После изменения озвучки проверьте таймкоды.</p></div><div id="subtitlePlayerSlot"></div><div class="card subtitle-settings"><label><input id="subsEnabled" type="checkbox"> Показывать субтитры</label><label class="field"><span>Шрифт</span><select id="subsFont"><option value="sans-serif">Без засечек</option><option value="serif">С засечками</option></select></label><label class="field"><span>Размер</span><input id="subsSize" type="number" min="14" max="48" value="26"></label><label class="field"><span>Отступ снизу</span><input id="subsBottom" type="number" min="20" max="200" value="65"></label><label class="field"><span>Текст</span><input id="subsColor" type="color" value="#ffffff"></label><label class="field"><span>Подложка</span><input id="subsBackground" type="color" value="#080d19"></label><label class="field"><span>Обводка</span><input id="subsOutlineColor" type="color" value="#000000"></label><label><input id="subsBox" type="checkbox" checked> Подложка</label><label><input id="subsOutline" type="checkbox" checked> Обводка</label><label><input id="subsBold" type="checkbox" checked> Жирный</label></div><div class="row-btns"><button id="subsFromCues" class="btn btn-ghost">Взять реплики текущего ролика</button><button id="subsSave" class="btn btn-primary">Сохранить оформление и таймкоды</button></div><p id="subsStatus" class="muted" role="status"></p><div id="subsCues"></div><p class="muted tiny">Для роликов новой студии настройки применяются к текущему предпросмотру и экспорту. Встроенные субтитры старых HTML-роликов автоматически не удаляются.</p></div>
+
+      <!-- ===== ШАГ 4 · ОЗВУЧКА ===== -->
+      <div class="panel" data-panel="voice">
+       <div class="panel-head">
+          <h2>Озвучка</h2>
+          <p>Модель разметила ударения сама — прописными на ударных слогах. Проверьте распределение голосов, поправьте текст при необходимости.</p>
+        </div>
+        <div id="voiceTable" class="voice-table"></div>
+        <div class="sticky-bar">
+          <span id="voiceSummary" class="muted"></span>
+          <button id="btnTts" class="btn btn-primary">Озвучить / продолжить недостающие</button>
+          <button id="btnCancelTts" class="btn btn-ghost" hidden>Остановить после реплики</button>
+        </div>
+      </div>
+
+      <!-- ===== ШАГ 5 · РЕНДЕР ===== -->
+      <div class="panel" data-panel="render">
+        <div class="panel-head">
+          <h2>Рендер видео</h2>
+          <p>Запись идёт в реальном времени — не переключайте вкладку. Файл соберётся в MP4, а если браузер не умеет — в WebM.</p>
+        </div>
+        <div id="finalPlayerSlot"></div>
+        <div class="card">
+          <h3>Предпросмотр и звук</h3>
+          <p class="muted tiny">Play и перемотка в плеере работают с озвучкой. Эти же уровни используются при экспорте.</p>
+          <label class="field"><span>Музыка</span><input id="musicVolume" type="range" min="0" max="1" step="0.01" value="0.25"></label>
+          <label class="field"><span>Эффекты</span><input id="effectsVolume" type="range" min="0" max="1" step="0.01" value="0.5"></label>
+          <p id="sceneAudioHint" class="muted tiny"></p>
+          <label class="field"><span>Общая громкость всех реплик <output id="voiceMasterValue">100%</output></span><input id="voiceMasterVolume" type="range" min="0" max="1" step="0.01" value="1"></label>
+          <div id="cueMixer"></div>
+        </div>
+        <div class="render-box">
+          <button id="btnRender" class="btn btn-big">● Записать видео</button>
+          <button id="btnStopRender" class="btn btn-big btn-ghost" disabled>■ Остановить</button>
+          <div class="render-progress"><div id="renderBar"></div></div>
+          <p id="renderStatus" class="muted">Готов к записи · 540×960 · 30 fps</p>
+          <video id="exportPreview" controls playsinline hidden style="width:100%;max-width:320px;max-height:60vh"></video>
+          <a id="exportDownload" class="btn btn-ghost" hidden>Скачать готовое видео</a>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- ВКЛАДКА: БИБЛИОТЕКА                                       -->
+    <!-- ============================================================ -->
+    <section class="tab" data-tab="library">
+      <div class="panel-head">
+        <h2>Библиотека</h2>
+        <p>Все истории и их состояние. Нажмите, чтобы продолжить с любого шага.</p>
+      </div>
+      <div class="gen-bar"><input id="librarySearch" placeholder="Поиск истории…" aria-label="Поиск истории"><select id="libraryFilter" aria-label="Фильтр историй"><option value="all">Все истории</option><option value="script">Со сценарием</option><option value="anim">С анимацией</option><option value="voice">С озвучкой</option><option value="unfinished">Незавершённые</option></select></div>
+      <div class="lib-grid" id="libGrid"></div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- ВКЛАДКА: НАСТРОЙКИ                                        -->
+    <!-- ============================================================ -->
+    <section class="tab" data-tab="settings">
+      <div class="panel-head">
+        <h2>Настройки</h2>
+        <p>Ключи берутся из переменных окружения <code>CLODEX_API_KEY</code> и <code>API_FISH</code>. Поля ниже перекрывают их.</p>
+      </div>
+
+       <div class="settings-grid">
+
+        <div class="card">
+          <h3>Ключи и модели</h3>
+          <label class="field"><span>CLODEX API ключ</span>
+            <input type="password" id="setClodexKey" placeholder="не задан" autocomplete="off"></label>
+          <label class="field"><span>Fish Audio API ключ</span>
+            <input type="password" id="setFishKey" placeholder="не задан" autocomplete="off"></label>
+          <p id="keysHint" class="muted tiny"></p>
+          <label class="field"><span>Модель текста (идеи, сценарий, голоса)</span>
+            <select id="setChatModel"></select></label>
+          <label class="field"><span>Модель анимации</span>
+            <select id="setAnimModel"></select></label>
+          <button id="btnRefreshModels" class="btn btn-ghost btn-sm">Обновить модели CLODEX</button>
+          <p id="modelsStatus" class="muted tiny" role="status"></p>
+          <label class="field"><span>Модель озвучки</span>
+            <select id="setFishModel"></select></label>
+          <label class="field"><span>Температура</span>
+            <input type="number" id="setTemp" min="0" max="2" step="0.05"></label>
+          <label class="field"><span>Потоков TTS одновременно</span>
+            <input type="number" id="setTtsConc" min="1" max="8" step="1"></label>
+          <div class="row-btns">
+            <button id="btnTestKeys" class="btn btn-ghost btn-sm">Проверить ключи</button>
+            <button id="btnResetSettings" class="btn btn-ghost btn-sm">Сбросить</button>
+          </div>
+          <p id="keysStatus" class="muted tiny"></p>
+        </div>
+
+        <div class="card">
+          <h3>Параметры историй</h3>
+          <div class="two-col">
+            <label class="field"><span>Эпизодов в серии</span><input type="number" id="setEpisodes" min="1" max="30"></label>
+            <label class="field"><span>Секунд на часть</span><input type="number" id="setDuration" min="15" max="180" step="5"></label>
+            <label class="field"><span>Идей за раз</span><input type="number" id="setIdeaCount" min="1" max="30"></label>
+            <label class="field"><span>Слов в части — минимум</span><input type="number" id="setMinWords" min="50" max="400" step="10"></label>
+            <label class="field"><span>Слов в части — максимум</span><input type="number" id="setMaxWords" min="60" max="600" step="10"></label>
+            <label class="field"><span>Ширина кадра</span><input type="number" id="setCW" min="360" max="1080" step="20"></label>
+            <label class="field"><span>Высота кадра</span><input type="number" id="setCH" min="640" max="1920" step="20"></label>
+          </div>
+          <p id="ratioHint" class="muted tiny"></p>
+        </div>
+
+        <div class="card card-wide">
+          <h3>Промпты <span class="muted tiny">цифры подставляются из настроек выше</span></h3>
+
+          <details open>
+            <summary>Промпт генерации идей</summary>
+            <textarea id="pIdeas" rows="9" class="mono-area"></textarea>
+          </details>
+
+          <details>
+            <summary>Промпт генерации сценария</summary>
+            <textarea id="pScript" rows="14" class="mono-area"></textarea>
+          </details>
+
+          <details>
+            <summary>Промпт режиссёра озвучки (выбор голосов)</summary>
+            <textarea id="pVoice" rows="7" class="mono-area"></textarea>
+          </details>
+
+          <details>
+            <summary>Промпт стиля анимации</summary>
+            <textarea id="pStyle" rows="6" class="mono-area"></textarea>
+          </details>
+
+          <details>
+            <summary>Промпт генерации SVG-анимации</summary>
+            <textarea id="pSvg" rows="12" class="mono-area"></textarea>
+          </details>
+        </div>
+
+        <div class="card card-wide">
+          <h3>Голоса Fish Audio</h3>
+          <div id="voiceList" class="voice-list"></div>
+          <button id="btnAddVoice" class="btn btn-ghost btn-sm">＋ Добавить голос</button>
+        </div>
+
+      </div>
+
+       <div class="sticky-bar">
+         <span id="settingsStatus" class="muted"></span>
+         <button id="btnDiscardSettings" class="btn btn-ghost">Отменить изменения</button>
+        <button id="btnSaveSettings" class="btn btn-primary">Сохранить настройки</button>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<div id="toasts" class="toasts"></div>
+
+<!-- ======================= МОДАЛКИ ======================= -->
+<div id="ideaModal" class="modal" hidden>
+  <div class="modal-box modal-wide">
+    <header class="modal-head"><h3 id="imTitle">Идея</h3><button class="icon-btn" data-close>✕</button></header>
+    <div class="modal-body"><p id="imBody" class="script-plain"></p></div>
+    <footer class="modal-foot">
+      <button class="btn btn-ghost" data-close>Закрыть</button>
+      <button id="imPick" class="btn btn-primary">Выбрать эту идею</button>
+    </footer>
+  </div>
+</div>
+
+<div id="confModal" class="modal" hidden>
+  <div class="modal-box">
+    <header class="modal-head"><h3 id="cfTitle">Подтвердите</h3><button class="icon-btn" data-close>✕</button></header>
+    <div class="modal-body"><p id="cfBody"></p></div>
+    <footer class="modal-foot">
+      <button class="btn btn-ghost" data-close>Отмена</button>
+      <button id="cfOk" class="btn btn-danger">Удалить</button>
+    </footer>
+  </div>
+</div>
+
+<script src="/studio-runtime.js"></script>
+<script src="/app.js"></script>
+<script src="/studio-ui.js"></script>
+<script src="/audio-timeline.js"></script>
+<script src="/content-profile.js"></script>
+<script src="/audio-editor.js"></script>
+</body>
+</html>
