@@ -25,7 +25,8 @@ class MotionTests(unittest.TestCase):
     def test_adaptation_overrides_archive_defaults(self):
         system = motion.system_prompt()
         self.assertIn('540×960', system)
-        self.assertIn('30 fps', system)
+        self.assertIn('60 fps браузерного экспорта', system)
+        self.assertIn('Дополнение автора для выбранной части', system)
         self.assertIn('не выдумывай просмотр'.lower(), system.lower())
         self.assertIn('STA_RENDER', system)
 

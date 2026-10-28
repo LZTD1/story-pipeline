@@ -20,6 +20,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import subprocess
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,6 +32,7 @@ import scene_pipeline
 import animation_references
 import studio
 import audio_ai
+import video_export
 import content_profiles
 import sys
 from validation import validate_script, validate_animation, validate_style
@@ -50,6 +52,7 @@ FISH_MODELS = ["s2.1-pro-free", "s2.1-pro", "s2-pro", "s1"]
 
 DEFAULT_VOICES = [
     ("cc4f2b3b8e2e4ceca4ac7ce19859a1f7", "Диктор — нейтральный (без мистики)", "мужской", "диктор"),
+    ("ad345871bcbd4ab0af5f3af9940287d2", "Игровой диктор", "мужской", "диктор"),
     ("af5a794626ce47988446235baed3b0af", "Мужской герой", "мужской", "герой"),
     ("9b9bf923f0824c8ba6f92553f33d2169", "Женский герой", "женский", "герой"),
     ("be241b39602049c4bea976fb6a353e9a", "Мужской диктор", "мужской", "диктор"),
@@ -588,6 +591,7 @@ def story_payload(row: sqlite3.Row) -> dict:
         "visualStyle": settings.get('visualStyle', ''),
         "contentProfile": settings.get('contentProfile'),
         "scriptDetails": settings.get('scriptDetails', ''),
+        "animationDetails": settings.get('animationDetails', {}),
         "audioProjects": settings.get('audioProjects', {}),
         "voiceAssignments": settings.get('voiceAssignments', {}),
         "interactiveFeedback": settings.get('interactiveFeedback', [])[-50:],
@@ -1058,6 +1062,12 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             return {}
 
+    def raw_body(self, limit=500 * 1024 * 1024) -> bytes:
+        n = int(self.headers.get('Content-Length') or 0)
+        if n <= 0 or n > limit:
+            raise ValueError('Некорректный размер файла экспорта')
+        return self.rfile.read(n)
+
     # --- авторизация -------------------------------------------------------- #
     @property
     def authed(self) -> bool:
@@ -1142,7 +1152,66 @@ class Handler(BaseHTTPRequestHandler):
         self.json_out(200, target.read_bytes(), ctype)
 
     # --- GET API ------------------------------------------------------------ #
+    def export_file(self, target):
+        size = target.stat().st_size
+        start, end = 0, size - 1
+        partial = self.headers.get('Range')
+        if partial:
+            match = re.fullmatch(r'bytes=(\d*)-(\d*)', partial)
+            if not match or not any(match.groups()):
+                return self.fail(416, 'Некорректный диапазон файла')
+            if match[1]:
+                start = int(match[1])
+                end = min(end, int(match[2])) if match[2] else end
+            else:
+                start = max(0, size - int(match[2]))
+            if start > end or start >= size:
+                return self.fail(416, 'Диапазон вне файла')
+        self.send_response(206 if partial else 200)
+        self.send_header('Content-Type', 'video/mp4')
+        self.send_header('Accept-Ranges', 'bytes')
+        self.send_header('Content-Length', str(end - start + 1))
+        if partial:
+            self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+        self.end_headers()
+        if self.command == 'HEAD':
+            return
+        try:
+            with target.open('rb') as file:
+                file.seek(start)
+                remaining = end - start + 1
+                while remaining:
+                    chunk = file.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def api_get(self, path: str):
+        export_job = re.fullmatch(r'/api/stories/(\d+)/exports/([a-f0-9]{24})', path)
+        if export_job:
+            try:
+                job = video_export.read(export_job[2])
+            except FileNotFoundError:
+                return self.fail(404, 'Экспорт не найден')
+            if job['storyId'] != int(export_job[1]):
+                return self.fail(404, 'Экспорт не найден')
+            return self.ok(job)
+        audio_file = re.fullmatch(r'/api/stories/(\d+)/audio-files/(\d+)/([123])/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+\.wav)', path)
+        if audio_file:
+            sid, owner, part, job_id, filename = audio_file.groups()
+            target = ROOT / 'server' / 'generated_audio' / owner / part / job_id / filename
+            if sid != owner or not story_row(int(sid)) or not target.is_file():
+                return self.fail(404, 'Аудиофайл не найден')
+            return self.json_out(200, target.read_bytes(), 'audio/wav')
+        export_file = re.fullmatch(r'/api/exports/([A-Za-z0-9_-]+\.mp4)', path)
+        if export_file:
+            target = ROOT / 'server' / 'exports' / export_file[1]
+            if not target.is_file():
+                return self.fail(404, 'Экспорт не найден')
+            return self.export_file(target)
         audio_job = re.fullmatch(r'/api/stories/(\d+)/audio-jobs/([a-f0-9]+)', path)
         if audio_job:
             job = audio_ai.JOBS.get(audio_job[2])
@@ -1258,7 +1327,83 @@ class Handler(BaseHTTPRequestHandler):
     # --- POST API ----------------------------------------------------------- #
     def api_post(self, path: str):
         s = get_settings()
+        music_upload = re.fullmatch(r'/api/stories/(\d+)/music-upload/([123])', path)
+        if music_upload:
+            sid, part = map(int, music_upload.groups())
+            if not story_row(sid):
+                return self.fail(404, 'История не найдена')
+            folder = ROOT / 'server' / 'generated_audio' / str(sid) / str(part) / secrets.token_hex(12)
+            folder.mkdir(parents=True)
+            source, target = folder / 'upload.mp3', folder / 'music.wav'
+            try:
+                source.write_bytes(self.raw_body(limit=50 * 1024 * 1024))
+                info = video_export.probe(source)
+                if not any(stream.get('codec_name') == 'mp3' for stream in info.get('streams', [])):
+                    raise ValueError('Загрузите MP3-файл')
+                duration = float(info['format']['duration'])
+                if not 1 <= duration <= 3600:
+                    raise ValueError('Музыка должна быть от 1 секунды до 1 часа')
+                subprocess.run(['ffmpeg', '-y', '-v', 'error', '-i', str(source), '-vn', '-ar', '48000', '-ac', '2', str(target)], check=True, capture_output=True, timeout=120)
+                variant = {'id': secrets.token_hex(8), 'name': 'Загруженная музыка', 'audioUrl': f'/api/stories/{sid}/audio-files/{sid}/{part}/{folder.name}/music.wav', 'source': 'upload', 'duration': duration}
+                return self.ok({'variant': variant})
+            except (ValueError, OSError, subprocess.SubprocessError) as error:
+                return self.fail(400, 'Не удалось загрузить музыку: ' + str(error)[:500])
+            finally:
+                source.unlink(missing_ok=True)
+        export_upload = re.fullmatch(r'/api/exports/([A-Za-z0-9_-]+)', path)
+        if export_upload:
+            folder = ROOT / 'server' / 'exports'
+            folder.mkdir(exist_ok=True)
+            token = export_upload[1] + '-' + secrets.token_hex(6)
+            source, target = folder / (token + '.webm'), folder / (token + '.mp4')
+            try:
+                source.write_bytes(self.raw_body())
+                subprocess.run(['ffmpeg', '-y', '-i', str(source), '-map', '0:v:0', '-map', '0:a?',
+                                '-vf', 'fps=60', '-r', '60', '-c:v', 'libx264', '-preset', 'veryfast',
+                                '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k',
+                                '-movflags', '+faststart', str(target)], check=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=600)
+                return self.ok({'url': f'/api/exports/{target.name}', 'filename': target.name, 'fps': 60, 'format': 'mp4'})
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                target.unlink(missing_ok=True)
+                return self.fail(422, 'Не удалось преобразовать экспорт в MP4: ' + str(error)[:500])
+            finally:
+                source.unlink(missing_ok=True)
         data = self.body_json()
+        export_start = re.fullmatch(r'/api/stories/(\d+)/exports', path)
+        if export_start:
+            try:
+                return self.json_out(202, video_export.start(sys.modules[__name__], int(export_start[1]), data))
+            except (ValueError, TypeError) as error:
+                return self.fail(400, str(error))
+        export_action = re.fullmatch(r'/api/stories/(\d+)/exports/([a-f0-9]{24})/(cancel|resume)', path)
+        if export_action:
+            try:
+                job = video_export.read(export_action[2])
+                if job['storyId'] != int(export_action[1]):
+                    return self.fail(404, 'Экспорт не найден')
+                if export_action[3] == 'resume':
+                    return self.ok(video_export.resume(job['id']))
+                if job['status'] != 'done':
+                    job = video_export.update(job['id'], status='cancelled', message='Экспорт отменён. Можно продолжить.')
+                return self.ok(job)
+            except FileNotFoundError:
+                return self.fail(404, 'Экспорт не найден')
+            except ValueError as error:
+                return self.fail(409, str(error))
+        details_match = re.fullmatch(r'/api/stories/(\d+)/animation-details/([123])', path)
+        if details_match:
+            sid, part = map(int, details_match.groups())
+            if not story_row(sid):
+                return self.fail(404, 'История не найдена')
+            details = data.get('details', '')
+            if not isinstance(details, str) or len(details) > 8000:
+                return self.fail(400, 'Дополнение должно быть текстом до 8000 символов')
+            with store.lock:
+                settings = json.loads(story_row(sid)['settings_json'])
+                settings.setdefault('animationDetails', {})[str(part)] = details
+                store.x('UPDATE stories SET settings_json=?,updated_at=? WHERE id=?', (json.dumps(settings, ensure_ascii=False), now(), sid))
+            return self.ok({'details': details})
         assignments_match = re.fullmatch(r'/api/stories/(\d+)/voice-assignments/(\d+)', path)
         if assignments_match:
             sid, aid = map(int, assignments_match.groups())
@@ -1347,6 +1492,7 @@ class Handler(BaseHTTPRequestHandler):
             saved_style = json.loads(story_row(sid)['settings_json']).get('visualStyle', '') if story_row(sid) else ''
             options = motion.normalize_options(data)
             options['generationModel'] = str(data.get('model') or s['animModel'])
+            options['styleNotes'] = str(data.get('styleNotes') or '').strip()[:8000]
             try:
                 options['animationReference'] = animation_references.normalize(data.get('animationReference'))
             except ValueError as error:
@@ -1645,7 +1791,7 @@ class Handler(BaseHTTPRequestHandler):
                     store.x('UPDATE stories SET settings_json=?,updated_at=? WHERE id=?', (json.dumps(settings, ensure_ascii=False), now(), sid))
                 return self.ok({'style': text, 'saved': True})
             saved = json.loads(row['settings_json']).get('visualStyle', '')
-            if saved and not data.get('regenerate'):
+            if saved and not data.get('regenerate') and not str(data.get('direction') or '').strip():
                 return self.ok({'style': saved, 'warnings': [], 'saved': True})
             part = int(data.get("part") or 1)
             if part not in (1, 2, 3):
@@ -1653,11 +1799,12 @@ class Handler(BaseHTTPRequestHandler):
             fin = latest_final(sid, part)
             if not fin:
                 return self.fail(400, f"Сначала выберите финальную версию Части {part}")
-            direction = (data.get("direction") or s.get("styleDirection") or "").strip()
-            if direction:
-                save_settings({"styleDirection": direction})
+            direction = str(data.get('direction') or '').strip()[:8000]
             prompt = s["stylePrompt"] + '\nОбязательно опиши: минимум 3 цвета #RRGGBB, персонажей, свет, камеру и анимацию.' + (f"\nДополнительное указание автора: {direction}" if direction else "")
             prompt += '\n' + motion.style_brief(motion.normalize_options(data))
+            prompt += '\nАвтор сообщает только пожелания, а не готовый стиль. Самостоятельно разработай полный согласованный стиль по сценарию, учитывая эти пожелания. Не проси автора заполнять недостающие разделы. Пожелания к палитре, персонажам и свету уточняют базовый стиль, не заменяют технические ограничения.'
+            if saved:
+                prompt += '\nСуществующий общий стиль истории (сохрани неизменённые детали, внеси пожелания автора):\n' + saved
             prompt += f"\n\nСюжет: {story_row(sid)['title']}\n\nСценарий Части {part}:\n{fin['body']}"
             txt = call_terra([{"role": "user", "content": prompt}], temperature=1.0, max_tokens=1200, model=str(data.get('model') or s['chatModel']))
             errors = validate_style(txt)
@@ -1918,6 +2065,7 @@ def main():
     SERVER_DIR.mkdir(parents=True, exist_ok=True)
     store = Store(DB_PATH)
     restore_jobs()
+    video_export.restore()
     load_settings()   # прогрев кеша и создание settings.json
 
     pwd = auth.get_password()

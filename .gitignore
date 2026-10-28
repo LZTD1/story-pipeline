@@ -8,6 +8,8 @@ server/settings.json
 out/
 *.mp4
 *.webm
+server/exports/
+server/generated_audio/
 
 # Кэш Python
 __pycache__/

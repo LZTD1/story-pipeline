@@ -44,10 +44,11 @@ async function api(path, opts = {}) {
   const token = Symbol();
   if (operation) { S.operations.set(token, labels); status(labels + '…', 'busy'); }
   try {
+  const rawBody = opts.raw ? opts.body : null;
   const res = await fetch(path, {
     method: opts.method || 'GET',
-    headers: opts.body ? { 'Content-Type': 'application/json' } : {},
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
+    headers: opts.body ? { 'Content-Type': opts.raw ? (opts.body.type || 'application/octet-stream') : 'application/json' } : {},
+    body: opts.raw ? rawBody : (opts.body ? JSON.stringify(opts.body) : undefined),
   });
   // сессия истекла или был сброс пароля — возвращаем на страницу входа
   if (res.status === 401 && !path.includes('/login')) {
@@ -254,7 +255,9 @@ async function openStory(id) {
   if (S.story?.id !== id && $$('#partsWrap textarea').some((t) => t.value !== t.dataset.savedValue) && !confirm('В сценарии есть несохранённый текст. Открыть другую историю?')) return;
   S.story = await api(`/api/stories/${id}`);
   $('#styleText').value = S.story.visualStyle || '';
+  $('#styleNotes').value = localStorage.getItem(`styleNotes:${id}`) || '';
   $('#scriptDetails').value = S.story.scriptDetails || '';
+  restoreAnimationDetails();
   restoreMotionOptions();
   localStorage.setItem('storyId', String(id));
   S.animHtml = '';
@@ -410,7 +413,7 @@ function renderParts() {
           <span class="muted tiny">${cur.isFinal ? 'Версия утверждена. Можно перейти к стилю.' : 'Сохранится как финальная. Предыдущие версии останутся.'}</span>
         </div>
         <div class="refine-bar">
-          <input type="text" data-role="instr" placeholder="Уточнение для модели: «сделай концовку страшнее», «убери диалоги»…">
+          <input type="text" data-role="instr" data-part="${n}" placeholder="Уточнение для модели: «сделай концовку страшнее», «убери диалоги»…">
           <button class="btn btn-ghost btn-sm" data-act="refine" data-part="${n}">Уточнить у модели</button>
            <button class="btn btn-ghost btn-sm" data-act="save" data-part="${n}">Сохранить новую версию</button>
           <button class="btn btn-ghost btn-sm" data-act="regen" data-part="${n}">Сгенерировать заново</button>
@@ -437,6 +440,9 @@ function renderParts() {
   $$('#partsWrap textarea').forEach((ta) => ta.dataset.savedValue = ta.value);
 
   $$('#partsWrap [data-act]').forEach((b) => b.onclick = () => partAction(b));
+ $$('#partsWrap [data-role="instr"]').forEach((input) => input.onkeydown = (e) => {
+ if (e.key === 'Enter') { e.preventDefault(); input.closest('.refine-bar')?.querySelector('[data-act="refine"]')?.click(); }
+ });
   $$('#partsWrap [data-pick]').forEach((b) => b.onclick = async (e) => {
     e.stopPropagation();
     const part = +b.dataset.part;
@@ -641,10 +647,10 @@ function renderMixer() {
   updateSceneAudio();
 }
 function moveFinalPlayer(n) {
-  if (n === 7 || n === 8 || n === 9) { $(n === 9 ? '#audioPlayerSlot' : n === 8 ? '#subtitlePlayerSlot' : '#finalPlayerSlot').append($('.phone')); renderMixer(); }
+  if (n === 7 || n === 8 || n === 9) { const slot=$(n === 9 ? '#audioPlayerSlot' : n === 8 ? '#subtitlePlayerSlot' : '#finalPlayerSlot'); if(slot.moveBefore)slot.moveBefore($('.phone'),null);else if($('.phone').parentElement!==slot)slot.append($('.phone')); renderMixer(); }
   else { playerHome.after($('.phone')); stopPreviewAudio(); frame().contentWindow?.STA_AUDIO?.pause?.(); }
 }
-$('#musicVolume').oninput = $('#effectsVolume').oninput = () => { saveMix(); updateSceneAudio(); };
+$('#musicVolume').oninput = $('#effectsVolume').oninput = () => { saveMix(); updateSceneAudio(); renderMixer(); };
 const phonePlayer = $('.phone');
 const fullscreenButton = $('#btnFullscreen');
 function syncFullscreenButton() {
@@ -733,7 +739,7 @@ function loadPreview(html) {
       const endCue = S.cues.reduce((m, c) => Math.max(m, c.end || 0), 0);
       if (endCue + 1.5 > +$('#seek').max) $('#seek').max = Math.ceil(endCue + 2.5);
       $('#timeLabel').textContent = `0.0 / ${(+$('#seek').max).toFixed(1)}`;
-      $('#renderStatus').textContent = `Готов к записи · ${S.settings.canvasWidth}×${S.settings.canvasHeight} · 30 fps`;
+      $('#renderStatus').textContent = 'Готов к серверному экспорту · 1080×1920 · 60 FPS';
       $('#seek').value = 0;
       w.STA_RENDER?.(0);
       window.dispatchEvent(new CustomEvent('studio-player-ready'));
@@ -742,7 +748,7 @@ function loadPreview(html) {
       for (const t of [0, Math.min(1, total), Math.max(0, total - 0.01)]) w.STA_RENDER?.(t);
       // Runtime diagnostics must not change the frame shown to the user.
       w.STA_RENDER?.(0);
-      $('#renderStatus').textContent = 'Готов к записи · runtime-проверка кадров пройдена';
+      $('#renderStatus').textContent = 'Готов к серверному экспорту · 1080×1920 · 60 FPS · проверка кадров пройдена';
     } catch (e) {
       parseCuesFromHtml(html);
       $('#renderStatus').textContent = `Ошибка рендера: ${e?.name || 'RuntimeError'}: ${e?.message || e}`;
@@ -879,6 +885,38 @@ async function loadCurrentAnim(id = null) {
 }
 
 let motionStyles = [];
+const animationDetailsTimers = new Map();
+function animationDetailsKey(sid, part) { return `animationDetails:${sid}:${part}`; }
+function restoreAnimationDetails() {
+  const part = $('#animPart').value;
+  const draft = S.story ? localStorage.getItem(animationDetailsKey(S.story.id, part)) : null;
+  $('#animationDetails').value = draft ?? S.story?.animationDetails?.[part] ?? '';
+  $('#animationDetailsStatus').textContent = draft !== null ? 'Есть локальный черновик пожеланий.' : '';
+}
+async function saveAnimationDetails(sid, part, details) {
+  await api(`/api/stories/${sid}/animation-details/${part}`, { method: 'POST', body: { details } });
+  const key = animationDetailsKey(sid, part);
+  if (localStorage.getItem(key) === details) localStorage.removeItem(key);
+  if (S.story?.id === sid) {
+    (S.story.animationDetails ||= {})[part] = details;
+    if ($('#animPart').value === String(part) && $('#animationDetails').value === details) {
+      $('#animationDetailsStatus').textContent = 'Пожелания сохранены.';
+    }
+  }
+}
+$('#animationDetails').oninput = () => {
+  if (!S.story) return;
+  const sid = S.story.id, part = $('#animPart').value, details = $('#animationDetails').value;
+  const key = animationDetailsKey(sid, part);
+  localStorage.setItem(key, details);
+  $('#animationDetailsStatus').textContent = 'Сохраняю пожелания…';
+  clearTimeout(animationDetailsTimers.get(key));
+  animationDetailsTimers.set(key, setTimeout(() => saveAnimationDetails(sid, part, details).catch(() => {
+    if (S.story?.id === sid && $('#animPart').value === part) {
+      $('#animationDetailsStatus').textContent = 'Не удалось сохранить на сервере. Черновик сохранён в браузере.';
+    }
+  }), 600));
+};
 function motionStorageKey() { return `motion:${S.story?.id || 'new'}:${$('#animPart').value}`; }
 function motionOptions() {
   // Не используем устаревшие значения из localStorage/старого DOM.
@@ -910,13 +948,14 @@ $('#motionStyle').onchange = () => {
   localStorage.setItem(motionStorageKey(), JSON.stringify(motionOptions()));
   updateMotionHint();
 };
+$('#styleNotes').oninput = () => { if(S.story)localStorage.setItem(`styleNotes:${S.story.id}`, $('#styleNotes').value); };
 $('#btnGenStyle').onclick = async () => {
   if (!S.story) return toast('Сначала откройте историю', 'warn');
   busy($('#btnGenStyle'), true, 'Думаю…');
   $('#styleStatus').textContent = 'Модель создаёт стиль. Дождитесь ответа…';
   status('Генерируется визуальный стиль…', 'busy');
   try {
-    const r = await api(`/api/stories/${S.story.id}/anim/style`, { method: 'POST', body: { part: +$('#animPart').value, ...motionOptions() } });
+    const r = await api(`/api/stories/${S.story.id}/anim/style`, { method: 'POST', body: { part: +$('#animPart').value, direction: $('#styleNotes').value.trim(), regenerate: true, ...motionOptions() } });
     $('#styleText').value = r.style;
     S.story.visualStyle = r.style;
     $('#styleStatus').textContent = r.warnings?.length
@@ -943,12 +982,16 @@ $('#btnUseReference').onclick = () => {
 };
 $('#btnGenAnim').onclick = async () => {
   if (!S.story) return toast('Сначала создайте историю', 'err');
+  const sid = S.story.id;
   const part = +$('#animPart').value;
+  const direction = $('#animationDetails').value;
+  clearTimeout(animationDetailsTimers.get(animationDetailsKey(sid, part)));
   localStorage.setItem('storyPart', String(part));
   busy($('#btnGenAnim'), true, 'Генерирую…');
   try {
-    await api(`/api/stories/${S.story.id}/anim/start`, {
-      method: 'POST', body: { part, style: $('#styleText').value.trim(), ...motionOptions(),
+    await saveAnimationDetails(sid, part, direction);
+    await api(`/api/stories/${sid}/anim/start`, {
+      method: 'POST', body: { part, direction, style: $('#styleText').value.trim(), styleNotes: $('#styleNotes').value.trim(), ...motionOptions(),
         animationReference: $('#btnUseReference').getAttribute('aria-pressed') === 'true' ? $('#animationReference').value : '' },
     });
     await refreshJob();
@@ -961,6 +1004,7 @@ $('#btnGenAnim').onclick = async () => {
 
 $('#animPart').onchange = async () => {
   localStorage.setItem('storyPart', $('#animPart').value);
+  restoreAnimationDetails();
   restoreMotionOptions();
   if (!S.story) return;
   $('#animProgress').hidden = true;
@@ -1002,6 +1046,7 @@ $('#btnPlay').onclick = () => {
   if (frame().contentWindow?.STA_TIMELINE_PENDING) return toast('Озвучка загружается и синхронизируется — дождитесь завершения', 'warn');
   if (frame().contentWindow?.STA_TIMELINE_ERROR) return toast('Синхронизация озвучки не выполнена. Перезагрузите ролик перед воспроизведением.', 'err');
   playing = !playing;
+  if (playing && +$('#seek').value >= +$('#seek').max) $('#seek').value = 0;
   lastTick = 0;
   const sceneAudio = frame().contentWindow?.STA_AUDIO;
   try {
@@ -1129,7 +1174,9 @@ $('#btnCancelTts').onclick = () => { ttsStop = true; status('Остановка 
    ============================================================ */
 let recorder = null, chunks = [], rafRender = 0, audioCtx = null;
 
-$('#btnRender').onclick = async () => {
+// Retired real-time recorder, retained for reference only. The export-client.js
+// module owns the export controls; it never falls back to MediaRecorder.
+async function legacyBrowserRecording() {
   if (!S.animHtml) return toast('Сначала сгенерируйте анимацию', 'warn');
   if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) return toast('Этот браузер не поддерживает запись видео. Используйте актуальный Chrome или Safari.', 'err');
   playing = false; cancelAnimationFrame(rafId); $('#btnPlay').textContent = '▶';
@@ -1235,7 +1282,8 @@ $('#btnRender').onclick = async () => {
  }
 
  // --- MediaRecorder
- const stream = out.captureStream(30);
+  const exportFps = 60;
+  const stream = out.captureStream(exportFps);
  const videoTrack = stream.getVideoTracks()[0];
  // Явно просим кадр после каждой отрисовки. В Chrome это надёжнее
  // автоматического захвата: статичный первый кадр больше не залипает.
@@ -1244,6 +1292,7 @@ $('#btnRender').onclick = async () => {
 
  const mime = [
     'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=avc1.640028,mp4a.40.2',
     'video/mp4',
     'video/webm;codecs=vp8,opus',
     'video/webm',
@@ -1260,23 +1309,33 @@ $('#btnRender').onclick = async () => {
  }
  chunks = [];
   recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-  recorder.onstop = () => {
+  recorder.onstop = async () => {
  try { sceneAudio?.pause?.(); sceneAudio?.finishExport?.(); } catch {}
  try { audioCtx?.close(); audioCtx = null; } catch {}
  hidden.forEach(([n, d]) => (n.style.display = d));
-    const ext = (recorder.mimeType || '').includes('mp4') ? 'mp4' : 'webm';
     const blob = new Blob(chunks, { type: recorder.mimeType });
-    const url = URL.createObjectURL(blob);
+    if (!blob.size) { toast('Запись пустая. Видео не сохранено.', 'err'); $('#btnRender').disabled = false; return; }
+    $('#renderStatus').textContent = 'Конвертирую запись в MP4 · 60 fps…';
+    status('FFmpeg конвертирует видео в MP4…', 'busy');
+    let converted;
+    try {
+      const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      converted = await api(`/api/exports/${token}`, { method: 'POST', body: blob, raw: true });
+    } catch (e) {
+      $('#btnRender').disabled = false;
+      return toast('Не удалось получить MP4: ' + e.message, 'err', 9000);
+    }
+    const url = converted.url;
+    const ext = 'mp4';
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${(S.story.title || 'story').replace(/[^\wа-яё]+/gi, '_').slice(0, 40)}.${ext}`;
-    if (!blob.size) { toast('Запись пустая. Видео не сохранено.', 'err'); $('#btnRender').disabled = false; return; }
+    a.download = `${(S.story.title || 'story').replace(/[^\wа-яё]+/gi, '_').slice(0, 40)}.mp4`;
     document.body.append(a); a.click(); a.remove();
     const preview = $('#exportPreview');
     if (preview.dataset.url) URL.revokeObjectURL(preview.dataset.url);
     preview.dataset.url = url; preview.src = url; preview.hidden = false;
     $('#exportDownload').href = url; $('#exportDownload').download = a.download; $('#exportDownload').hidden = false;
-    $('#renderStatus').textContent = `Готово · ${(blob.size / 1048576).toFixed(1)} МБ · ${ext.toUpperCase()} · скачивается`;
+    $('#renderStatus').textContent = `Готово · ${converted.fps} fps · MP4 · скачивается`;
     $('#renderBar').style.width = '100%';
     $('#btnStopRender').disabled = true;
     $('#btnRender').disabled = false;
@@ -1298,7 +1357,7 @@ $('#btnRender').onclick = async () => {
  } catch (e) { console.warn('Audio schedule:', e); }
  $('#btnStopRender').disabled = false;
  $('#btnRender').disabled = true;
- $('#renderStatus').textContent = `Запись ${kind.toUpperCase()} · ${audio ? 'со звуком' : 'без звука'} — не переключайте вкладку…`;
+  $('#renderStatus').textContent = `Запись ${kind.toUpperCase()} · ${exportFps} fps · ${audio ? 'со звуком' : 'без звука'} — не переключайте вкладку…`;
  status('Идёт запись…', 'busy');
 
  const start = performance.now() + lead *1000;
@@ -1328,12 +1387,12 @@ $('#btnRender').onclick = async () => {
  $('#renderBar').style.width = `${(t / total *100).toFixed(1)}%`;
  $('#timeLabel').textContent = `${t.toFixed(1)} / ${total.toFixed(1)}`;
  $('#renderStatus').textContent = `Запись · ${t.toFixed(1)} / ${total.toFixed(1)} с`;
- rafRender = setTimeout(loop,1000 /30);
+  rafRender = setTimeout(loop,1000 /exportFps);
  };
  loop();
 };
 
-$('#btnStopRender').onclick = () => {
+function stopLegacyBrowserRecording() {
   frame().contentWindow?.STA_AUDIO?.pause?.();
  clearTimeout(rafRender); cancelAnimationFrame(rafRender);
   if (recorder && recorder.state !== 'inactive') recorder.stop();
@@ -1561,7 +1620,7 @@ async function loadModels() {
   } finally { busy($('#btnRefreshModels'), false); }
 }
 $('#btnRefreshModels').onclick = loadModels;
-$('#styleEditor').append($('#btnGenStyle'), $('#styleText').closest('label'));
+$('#styleEditor').append($('#styleNotes').closest('label'), $('#btnGenStyle'), $('#styleText').closest('label'));
 $('#partSelector').append($('#animPart').closest('label'));
 $('#animPart').value = ['1','2','3'].includes(localStorage.getItem('storyPart')) ? localStorage.getItem('storyPart') : '1';
 $('#cuesEditor').append($('#cuesCard'));

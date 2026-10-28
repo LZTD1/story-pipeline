@@ -24,7 +24,7 @@
   const styleSave=document.createElement('button');styleSave.className='btn btn-primary';styleSave.textContent='Сохранить стиль для всех частей';
   const styleNotice=document.createElement('p');styleNotice.className='muted';styleNotice.setAttribute('role','status');
   $('#styleText').closest('label').after(styleSave,styleNotice);
-  function styleStatus(){styleNotice.textContent=S.story?.visualStyle?'✓ Общий стиль сохранён на сервере и используется во всех частях этой истории.':'Создайте стиль один раз или вставьте свой текст и сохраните для всех частей.';}
+  function styleStatus(){styleNotice.textContent=S.story?.visualStyle?'✓ Общий стиль сохранён для всех частей. Новые пожелания учтутся при генерации.':'Укажите пожелания выше и нажмите «Придумать стиль». Полное описание ИИ напишет сам.';}
   styleSave.onclick=async()=>{if(!S.story)return;try{const r=await api(`/api/stories/${S.story.id}/anim/style`,{method:'POST',body:{saveStyle:$('#styleText').value}});S.story.visualStyle=r.style;styleStatus();toast('Стиль сохранён для всех частей','ok');}catch(e){toast(e.message,'err');}};
   $('#styleText').addEventListener('input',()=>styleNotice.textContent='Есть несохранённые изменения стиля. Нажмите «Сохранить стиль для всех частей».');
   window.addEventListener('studio-context',styleStatus);styleStatus();

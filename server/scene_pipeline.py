@@ -228,7 +228,18 @@ def run(api, sid, part, style, extra, job_id):
             if not final:
                 raise ValueError('Сначала утвердите сценарий')
             options = motion.normalize_options(job)
-            brief = motion.style_brief(options) + '\nУточнения автора:\n' + style + '\n' + extra
+            brief = motion.style_brief(options)
+            if style.strip():
+                brief += '\nОБЩИЙ ВИЗУАЛЬНЫЙ СТИЛЬ ИСТОРИИ:\n' + style.strip()
+            if job.get('styleNotes', '').strip():
+                brief += ('\nПОЖЕЛАНИЯ АВТОРА К ВИЗУАЛЬНОМУ СТИЛЮ (не готовый стиль):\n'
+                          + job['styleNotes'].strip()
+                          + '\nУчти их при разработке style bible и во всех сценах. Сам дополни палитру, '
+                          'дизайн персонажей и свет; не требуй полного описания от автора. '
+                          'Эти пожелания уточняют общий стиль: в указанных деталях используй их, '
+                          'остальные детали сохрани. Сценарий и технический контракт неизменны.')
+            if extra.strip():
+                brief += '\nДОПОЛНЕНИЕ АВТОРА ДЛЯ ВЫБРАННОЙ ЧАСТИ (режиссура, без изменения сценария):\n' + extra.strip()
             brief += animation_references.prompt(job.get('animationReference'))
             update(input={'script': final['body'], 'brief': brief,
                           'duration': float(settings['partDurationSec']), 'model': job.get('generationModel') or settings['animModel']})

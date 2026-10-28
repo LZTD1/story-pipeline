@@ -177,11 +177,20 @@
           <label class="field"><span>Визуальный стиль</span><select id="motionStyle"><option value="vector-cinematic">Кинематографичный векторный Web 2D</option></select></label>
           <button id="btnGenStyle" class="btn btn-ghost">Придумать стиль</button>
           <label class="field field-grow">
-            <span>Уточнения (палитра, персонажи, свет)</span>
-            <textarea id="styleText" rows="2" placeholder="Нажмите «Придумать стиль» или опишите сами"></textarea>
+            <span>Ваши пожелания к стилю (необязательно)</span>
+            <textarea id="styleNotes" rows="3" maxlength="8000" placeholder="Например: тёплая палитра, герой в красной куртке, мягкий вечерний свет. Остальной стиль ИИ придумает сам."></textarea>
+          </label>
+          <label class="field">
+            <span>Готовый общий стиль — создаёт ИИ</span>
+            <textarea id="styleText" rows="5" placeholder="Нажмите «Придумать стиль». Вручную писать полный стиль не нужно."></textarea>
           </label>
           <button id="btnGenAnim" class="btn btn-primary">Нарисовать анимацию</button>
         </div>
+        <label class="field"><span>Дополнение для анимации выбранной части (необязательно)</span>
+         <textarea id="animationDetails" rows="3" maxlength="8000" placeholder="Например: больше крупных планов героя, медленный вход камеры, акцент на красной двери. Не менять сюжет и финал."></textarea>
+         <small class="muted">Сохраняется отдельно для частей 1, 2 и 3. Учитывается при новой генерации выбранной части и не переписывает сценарий.</small>
+         <small id="animationDetailsStatus" class="muted" role="status"></small>
+        </label>
         <div class="row-btns">
           <button id="btnUseReference" type="button" class="btn btn-ghost" aria-pressed="false" aria-controls="animationReferenceField">Использовать референс</button>
           <label id="animationReferenceField" class="field" hidden><span>Выбор референса</span><select id="animationReference"><option value="voice-from-train">Голос из поезда</option></select></label>
@@ -189,7 +198,7 @@
         </div>
         <p id="motionStyleHint" class="muted tiny" role="status"></p>
         <p class="muted tiny">Единый стиль: кинематографичный векторный Web 2D — Canvas-композитинг и inline SVG path-формы, живые персонажи, контактные тени, глубина и движущийся фон. Аудит отклоняет статичную сцену с одним zoom. Three.js не подключается: в текущем standalone-плеере нет его bundle.</p>
-          <p class="muted tiny">До трёх сцен генерируются одновременно по общему плану и стилю, без автоматического ревью и доработок. Готовые сцены доступны в предпросмотре; после ошибки можно продолжить. При сборке выполняется локальная техническая проверка. Ревью всего ролика запускается только по кнопке «Ревью всей анимации (необязательно)» — его можно пропустить. План и код — до 64 000 токенов на ответ; ожидание — до 24 минут. Озвучка — на следующем шаге. Экспорт: 30 fps.</p>
+          <p class="muted tiny">До трёх сцен генерируются одновременно по общему плану и стилю, без автоматического ревью и доработок. Готовые сцены доступны в предпросмотре; после ошибки можно продолжить. При сборке выполняется локальная техническая проверка. Ревью всего ролика запускается только по кнопке «Ревью всей анимации (необязательно)» — его можно пропустить. План и код — до 64 000 токенов на ответ; ожидание — до 24 минут. Озвучка — на следующем шаге. Экспорт: серверный MP4, 1080×1920, 60 FPS.</p>
         <div id="animProgress" class="generation-progress" hidden>
           <div class="generation-progress-head"><b id="animProgressTitle">Sonnet работает</b><span id="animProgressTime">0:00</span></div>
           <div class="render-progress"><div id="animProgressBar"></div></div>
@@ -273,10 +282,10 @@
           <div id="cueMixer"></div>
         </div>
         <div class="render-box">
-          <button id="btnRender" class="btn btn-big">● Записать видео</button>
+          <button id="btnRender" class="btn btn-big">Экспорт MP4 · 1080p60</button>
           <button id="btnStopRender" class="btn btn-big btn-ghost" disabled>■ Остановить</button>
           <div class="render-progress"><div id="renderBar"></div></div>
-          <p id="renderStatus" class="muted">Готов к записи · 540×960 · 30 fps</p>
+          <p id="renderStatus" class="muted">Серверный покадровый экспорт · 1080×1920 · 60 FPS · H.264 / AAC. Вкладку можно закрыть.</p>
           <video id="exportPreview" controls playsinline hidden style="width:100%;max-width:320px;max-height:60vh"></video>
           <a id="exportDownload" class="btn btn-ghost" hidden>Скачать готовое видео</a>
         </div>
@@ -422,8 +431,10 @@
 <script src="/studio-runtime.js"></script>
 <script src="/app.js"></script>
 <script src="/studio-ui.js"></script>
+<script src="/sound-synth.js"></script>
 <script src="/audio-timeline.js"></script>
 <script src="/content-profile.js"></script>
 <script src="/audio-editor.js"></script>
+<script src="/export-client.js"></script>
 </body>
 </html>

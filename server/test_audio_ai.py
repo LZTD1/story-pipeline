@@ -14,6 +14,19 @@ class AudioContractTests(unittest.TestCase):
         self.assertIsNone(result['selected'])
         self.assertEqual(result['effects'][0]['time'], 5)
 
+    def test_effects_only_contract(self):
+        result = audio_ai.validate({'effects': [{'time': 1, 'duration': .3, 'type': 'bell', 'volume': .2}]}, 10)
+        self.assertEqual(result['variants'], [])
+        self.assertEqual(len(result['effects']), 1)
+
+    def test_custom_layered_effect_and_bounds(self):
+        score = {'effects': [{'name':'Стеклянные песчинки', 'time':1,'duration':1,'volume':.3,
+                              'layers':[{'source':'noise','duration':1,'pan':-.5}]}]}
+        self.assertEqual(audio_ai.validate(score,10)['effects'][0]['layers'][0]['pan'],-.5)
+        score['effects'][0]['layers'][0]['pan']=4
+        with self.assertRaises(ValueError):
+            audio_ai.validate(score,10)
+
     def test_reject_unsafe_or_out_of_bounds(self):
         for key, value in [('frequency', float('nan')), ('wave', 'javascript'), ('duration', 20)]:
             score = self.score()

@@ -64,27 +64,35 @@
   });
   function installSound(w){
     if(w.STA_AUDIO){w.STA_AUDIO.pause?.();}
-    let ctx,dest,music,effects,nodes=[],monitor,ownsContext=true;let volumes={music:.25,effects:.5};
-    const pause=()=>{for(const n of nodes){try{n.stop();}catch{}}nodes=[];};
+    let ctx,dest,music,effects,nodes=[],monitor,ownsContext=true,stemBuffers=new Map(),playbackRevision=0;let volumes={music:.25,effects:.5};
+    const pause=()=>{playbackRevision++;for(const n of nodes){try{n.stop();}catch{}}nodes=[];};
     function init(){if(ctx)return;ctx=new AudioContext();ownsContext=true;connect();}
     function connect(target){dest=target||ctx.createMediaStreamDestination();music=ctx.createGain();effects=ctx.createGain();monitor=ctx.createGain();monitor.gain.value=target?0:1;monitor.connect(ctx.destination);for(const gain of [music,effects]){gain.connect(monitor);gain.connect(dest);}setVolumes(volumes);}
-    function prepareExport(context,target){pause();if(ctx&&ownsContext){try{ctx.close().catch(()=>{});}catch{}}ctx=context;ownsContext=false;connect(target);}
+    const decoded=new Map();
+    const synthesized=new Map();
+    async function loadEffects(){const config=window.audioProject?.()||{};await Promise.all((config.effects||[]).filter(e=>e.layers).map(async e=>{const key=JSON.stringify(e);if(!synthesized.has(key))synthesized.set(key,StudioSoundSynth.render(e));try{await synthesized.get(key);}catch(error){synthesized.delete(key);throw error;}}));}
+    async function loadStems(){const project=window.audioProject?.()||{};const urls=[];const track=project.variants?.find(v=>v.id===project.selected);if(track?.audioUrl)urls.push(['music',track.audioUrl]);if(project.stems?.effectsUrl)urls.push(['effects',project.stems.effectsUrl]);await Promise.all(urls.map(async([key,url])=>{try{if(!decoded.has(url))decoded.set(url,(async()=>{const r=await fetch(url);if(!r.ok)throw Error(`HTTP ${r.status}`);return ctx.decodeAudioData(await r.arrayBuffer());})());stemBuffers.set(key,await decoded.get(url));}catch(e){decoded.delete(url);$('#sceneAudioHint').textContent='Не удалось загрузить звук: '+e.message;throw e;}}));}
+    async function prepareExport(context,target){pause();if(ctx&&ownsContext){try{ctx.close().catch(()=>{});}catch{}}ctx=context;ownsContext=false;connect(target);await loadStems();await loadEffects();}
     function finishExport(){pause();ctx=null;dest=null;music=null;effects=null;monitor=null;ownsContext=true;}
-    function setVolumes(v){volumes={...volumes,...v};if(ctx){music.gain.value=volumes.music;effects.gain.value=volumes.effects;}}
-    function play(t=0,options={}){init();ctx.resume().catch(()=>{});pause();const now=options.startAt??ctx.currentTime;
+    function setVolumes(v){volumes={...volumes,...v};if(ctx){music.gain.setValueAtTime(volumes.music,ctx.currentTime);effects.gain.setValueAtTime(volumes.effects,ctx.currentTime);}}
+    async function play(t=0,options={}){init();ctx.resume().catch(()=>{});pause();const revision=playbackRevision;if(ownsContext){stemBuffers.clear();await loadStems();}await loadEffects();if(revision!==playbackRevision)return;if(playing&&options.startAt==null)t=+$('#seek').value;const now=options.startAt??ctx.currentTime;
       const config=window.audioProject?.()||{},track=config.variants?.find(v=>v.id===config.selected);
       const total=Number(w.STA_DURATION)||60;
-      if(track?.notes){for(const note of track.notes){if(note.time+note.duration<=t||note.time>=total)continue;
+        if(stemBuffers.has('music')){const source=ctx.createBufferSource(),gain=ctx.createGain(),buffer=stemBuffers.get('music');if(t<buffer.duration){source.buffer=buffer;gain.gain.value=1;source.connect(gain);gain.connect(music);source.start(now,Math.max(0,t));nodes.push(source);}
+       }else if(track?.notes){for(const note of track.notes){if(note.time+note.duration<=t||note.time>=total)continue;
         const offset=Math.max(0,t-note.time),length=note.duration-offset,start=now+Math.max(0,note.time-t),o=ctx.createOscillator(),gain=ctx.createGain();
         o.type=note.wave;o.frequency.value=note.frequency;gain.gain.setValueAtTime(0,start);gain.gain.linearRampToValueAtTime(note.volume,start+Math.min(.03,length/3));gain.gain.linearRampToValueAtTime(0,start+length);o.connect(gain);gain.connect(music);o.start(start);o.stop(start+length);nodes.push(o);
       }}else if(track){const roots={calm:130.81,warm:146.83,tense:110,space:82.41},root=(roots[track.mood]||110)*Math.pow(2,(track.seed%5)/12);
         for(let at=Math.floor(t/2)*2;at<total;at+=2){const start=now+Math.max(0,at-t),length=Math.min(2,total-Math.max(t,at));if(length<=0)continue;
           for(const ratio of [1,1.5,track.mood==='tense'?1.189:1.26]){const o=ctx.createOscillator(),gain=ctx.createGain();o.type='sine';o.frequency.value=root*ratio*(1+((Math.floor(at/8)+track.seed)%3)*.125);gain.gain.setValueAtTime(0,start);gain.gain.linearRampToValueAtTime(.018,start+.1);gain.gain.linearRampToValueAtTime(0,start+length);o.connect(gain);gain.connect(music);o.start(start);o.stop(start+length);nodes.push(o);}}}
-      for(const effect of config.effects||[]){const length=effect.duration||.5;if(effect.time+length<=t||effect.time>=total)continue;
+       if(stemBuffers.has('effects')){const source=ctx.createBufferSource(),gain=ctx.createGain(),buffer=stemBuffers.get('effects');source.buffer=buffer;gain.gain.value=1;source.connect(gain);gain.connect(effects);source.start(now,Math.max(0,t),Math.max(.01,buffer.duration-t));nodes.push(source);
+        }else for(const effect of config.effects||[]){const length=effect.duration||.5;if(effect.time+length<=t||effect.time>=total)continue;
+         if(effect.layers){const source=ctx.createBufferSource();source.buffer=await synthesized.get(JSON.stringify(effect));source.connect(effects);source.start(now+Math.max(0,effect.time-t),Math.max(0,t-effect.time));nodes.push(source);continue;}
         const start=now+Math.max(0,effect.time-t),remaining=length-Math.max(0,t-effect.time),gain=ctx.createGain();gain.gain.setValueAtTime(.12*(effect.volume??1),start);gain.gain.exponentialRampToValueAtTime(.0001,start+remaining);gain.connect(effects);
         let source;if(['wind','hit','step'].includes(effect.type)){const buffer=ctx.createBuffer(1,Math.ceil(ctx.sampleRate*remaining),ctx.sampleRate),data=buffer.getChannelData(0);let seed=effect.id||1;for(let i=0;i<data.length;i++){seed=(seed*1664525+1013904223)>>>0;data[i]=(seed/4294967296*2-1)*.6;}source=ctx.createBufferSource();source.buffer=buffer;}else{source=ctx.createOscillator();source.type='sine';source.frequency.setValueAtTime(effect.type==='bell'?880:220,start);source.frequency.exponentialRampToValueAtTime(effect.type==='bell'?660:70,start+remaining);}source.connect(gain);source.start(start);source.stop(start+remaining);nodes.push(source);}
     }
-    w.STA_AUDIO={play,pause,prepareExport,finishExport,seek:t=>{if(playing)return play(t);pause();},setVolumes,get stream(){return dest?.stream;}};
+    w.STA_AUDIO={play,pause,prepareExport,finishExport,seek:t=>{if(playing)return play(t);pause();},setVolumes,get stream(){return dest?.stream;},diagnostics:()=>({state:ctx?.state,musicVolume:volumes.music,effectsVolume:volumes.effects,musicLoaded:stemBuffers.has('music'),nodes:nodes.length})};
     updateSceneAudio();$('#sceneAudioHint').textContent='Музыка и эффекты добавляются только во вкладке «Аудио». Без выбранной дорожки музыка не звучит.';
+    window.setTimeout(()=>{if(frame().contentWindow===w){init();Promise.all([loadStems(),loadEffects()]).catch(e=>console.warn('Audio preload:',e));}},0);
   }
 })();
