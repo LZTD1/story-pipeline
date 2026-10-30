@@ -44,6 +44,7 @@
   function draft(){return S.story?.speechDrafts?.[String($('#animPart').value)]||{cues:[],assign:{},tracks:{}};}
   async function update(){
     arrange();
+    $('#btnSplitSpeech').hidden=!editing();
     message.textContent=S.story?.workflowMode==='voice-first'?'Сначала озвучка → анимация под речь':'';
     if(!editing()){if(context){context='';loadCurrentAnim().catch(e=>toast(e.message,'err'));}return;}
     const sid=S.story.id,part=+$('#animPart').value,key=`${sid}:${part}`;
@@ -51,6 +52,16 @@
     const seq=++request;
     try{const result=await api(`/api/stories/${sid}/speech/prepare`,{method:'POST',body:{part}});if(seq!==request||!editing()||S.story?.id!==sid||+$('#animPart').value!==part)return;context=key;install(result.draft);}catch(e){toast(e.message,'err');}
   }
+  $('#btnSplitSpeech').onclick=async()=>{
+    if(!editing()||ttsRunning)return toast('Дождитесь окончания озвучки','warn');
+    if(!confirm('Разбить длинные реплики? Текст сохранится, но изменённые реплики нужно озвучить заново.'))return;
+    const sid=S.story.id,part=+$('#animPart').value;
+    try{
+      await save();
+      const result=await api(`/api/stories/${sid}/speech/split`,{method:'POST',body:{part}});
+      if(S.story?.id===sid&&+$('#animPart').value===part&&editing()){install(result.draft);toast('Длинные реплики разбиты; изменённые реплики нужно озвучить заново','ok');}
+    }catch(e){toast(e.message,'err');}
+  };
   async function save(){
     const sid=S.story.id,part=+$('#animPart').value;
     const result=await api(`/api/stories/${sid}/speech/save`,{method:'POST',body:{part,cues:S.cues,assign:S.assign}});

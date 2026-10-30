@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import voice_first
 import scene_pipeline
+import app
 
 
 class SpeechWorkflowTests(unittest.TestCase):
@@ -24,6 +25,7 @@ class SpeechWorkflowTests(unittest.TestCase):
                                    story_row=lambda sid: self.db.execute('SELECT * FROM stories WHERE id=?', (sid,)).fetchone(),
                                    latest_final=lambda sid, part: {'body': 'Первая. Вторая.'},
                                    split_cues=lambda text: ['Первая.', 'Вторая.'],
+                                   split_speech_chunk=app.split_speech_chunk,
                                    get_settings=lambda: {'fishModel': 'fish'}, FISH_MODELS=['fish'],
                                    call_fish_tts=Mock(return_value=b'audio'))
         self.handler = SimpleNamespace(ok=lambda value: value)
@@ -98,3 +100,23 @@ class SpeechWorkflowTests(unittest.TestCase):
         self.assertIn('3–6', scene_pipeline.plan_prompt('Script', 'Brief', 60, 20, 2, 6))
         with self.assertRaises(ValueError):
             scene_pipeline.parse_plan(json.dumps(plan), 60, 15, 2, 6)
+
+    def test_split_script_long_paragraph_without_losing_words(self):
+        text = ' '.join(f'слово{i}' for i in range(80))
+        chunks = app.split_cues(text)
+        self.assertGreater(len(chunks), 1)
+        self.assertEqual(' '.join(chunks), text)
+        self.assertTrue(all(len(chunk.split()) <= 20 and len(chunk) <= 130 for chunk in chunks))
+
+    def test_split_existing_draft_preserves_text_and_unchanged_tracks(self):
+        self.prepare_audio()
+        draft = self.post('prepare')['draft']
+        text = ' '.join(f'слово{i}' for i in range(45))
+        draft['cues'][0]['text'] = text
+        self.post('save', cues=draft['cues'], assign=draft['assign'])
+        result = self.post('split')['draft']
+        self.assertEqual(' '.join(c['text'] for c in result['cues'][:-1]), text)
+        self.assertTrue(all(len(c['text'].split()) <= 20 for c in result['cues']))
+        self.assertEqual(result['assign']['c1_split1'], 'voice')
+        self.assertNotIn('c1', result['tracks'])
+        self.assertIn('c2', result['tracks'])

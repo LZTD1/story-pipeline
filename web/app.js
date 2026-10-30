@@ -1587,14 +1587,24 @@ $('#btnClearLogs').onclick = async () => {
 
 async function saveVoices() {
   const rows = $$('#voiceList .voice-edit');
+  const ids = new Set(S.voices.map(v => v.id));
+  for (const r of rows.filter(row => row.dataset.draft === 'true')) {
+    const input = $('[data-f=id]', r), id = input.value.trim();
+    if (!/^[A-Za-z0-9_-]+$/.test(id)) { input.focus(); throw Error('Введите корректный Fish Audio Voice ID: латинские буквы, цифры, дефис или подчёркивание'); }
+    if (ids.has(id)) { input.focus(); throw Error('Голос с таким ID уже добавлен'); }
+    ids.add(id);
+  }
   for (const r of rows) {
-    const id = r.dataset.id;
+    const isDraft = r.dataset.draft === 'true';
+    const id = isDraft ? $('[data-f=id]', r).value.trim() : r.dataset.id;
     if (!id) continue;
-    await api(`/api/voices/${id}`, { method: 'POST', body: {
+    await api(isDraft ? '/api/voices' : `/api/voices/${encodeURIComponent(id)}`, { method: 'POST', body: {
+      ...(isDraft ? { id } : {}),
       name: $('[data-f=name]', r).value,
       gender: $('[data-f=gender]', r).value,
       role: $('[data-f=role]', r).value,
     }});
+    if (isDraft) { r.dataset.id = id; delete r.dataset.draft; $('[data-f=id]', r).readOnly = true; S.voices.push({ id, name: $('[data-f=name]', r).value, gender: $('[data-f=gender]', r).value, role: $('[data-f=role]', r).value }); }
   }
 }
 
@@ -1602,7 +1612,7 @@ function renderVoiceEditor() {
   const box = $('#voiceList');
   box.innerHTML = S.voices.map((v) => `
     <div class="voice-edit" data-id="${v.id}">
-      <input data-f="id" value="${v.id}" readonly title="${v.id}">
+      <input data-f="id" value="${esc(v.id)}" readonly title="${esc(v.id)}" aria-label="Fish Audio Voice ID">
       <input data-f="name" value="${esc(v.name)}" placeholder="Название">
       <input data-f="gender" value="${esc(v.gender)}" placeholder="пол">
       <input data-f="role" value="${esc(v.role)}" placeholder="роль">
@@ -1613,10 +1623,14 @@ function renderVoiceEditor() {
     await loadVoices();
   });
 }
-$('#btnAddVoice').onclick = async () => {
-  const id = 'new' + Math.random().toString(36).slice(2, 12);
-  await api('/api/voices', { method: 'POST', body: { id, name: 'Новый голос', gender: '', role: '' } });
-  await loadVoices();
+$('#btnAddVoice').onclick = () => {
+  const row = document.createElement('div');
+  row.className = 'voice-edit'; row.dataset.draft = 'true';
+  row.innerHTML = '<input data-f="id" placeholder="Fish Audio Voice ID" aria-label="Fish Audio Voice ID" autocomplete="off"><input data-f="name" placeholder="Название"><input data-f="gender" placeholder="пол"><input data-f="role" placeholder="роль"><button type="button" class="icon-btn" title="Удалить">🗑</button>';
+  row.querySelector('button').onclick = () => row.remove();
+  $('#voiceList').append(row); S.settingsDirty = true;
+  $('#settingsStatus').textContent = 'Введите ID голоса Fish Audio и сохраните настройки';
+  $('[data-f=id]', row).focus();
 };
 
 $('#btnTestKeys').onclick = async () => {

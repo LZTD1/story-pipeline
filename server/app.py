@@ -461,14 +461,36 @@ REPLICA_RE = re.compile(r"^[—–\-]\s*(.+)$")
 
 
 def split_cues(script: str) -> list[str]:
-    """Реплики озвучки: абзацы сценария без строк «Титры:» и без служебных пометок."""
+    """Split paragraphs into short speech chunks, preferring sentence boundaries."""
     out: list[str] = []
     for block in re.split(r"\n\s*\n", script.replace("\r\n", "\n")):
         b = " ".join(block.split())
         if not b or b.lower().startswith("титры:"):
             continue
-        out.append(b)
+        out.extend(split_speech_chunk(b))
     return out
+
+
+def split_speech_chunk(text: str, max_words: int = 20, max_chars: int = 130) -> list[str]:
+    """Conservative pre-TTS estimate; actual duration depends on the selected voice."""
+    words = text.split()
+    chunks = []
+    while words:
+        limit = 0
+        chars = 0
+        for word in words:
+            if limit and (limit >= max_words or chars + 1 + len(word) > max_chars):
+                break
+            chars += len(word) + (1 if limit else 0)
+            limit += 1
+        if limit < len(words):
+            sentence = [i for i in range(max(1, limit // 2), limit + 1) if re.search(r'[.!?…][»”"\')\]]*$', words[i - 1])]
+            clause = [i for i in range(max(1, limit // 2), limit + 1) if re.search(r'[,;:][»”"\')\]]*$', words[i - 1])]
+            if sentence or clause:
+                limit = (sentence or clause)[-1]
+        chunks.append(' '.join(words[:limit]))
+        words = words[limit:]
+    return chunks
 
 
 def cue_is_speech(cue: str) -> bool:
@@ -1418,7 +1440,7 @@ class Handler(BaseHTTPRequestHandler):
                 settings.setdefault('animationDetails', {})[str(part)] = details
                 store.x('UPDATE stories SET settings_json=?,updated_at=? WHERE id=?', (json.dumps(settings, ensure_ascii=False), now(), sid))
             return self.ok({'details': details})
-        speech_match = re.fullmatch(r'/api/stories/(\d+)/speech/(workflow|prepare|save|tts)', path)
+        speech_match = re.fullmatch(r'/api/stories/(\d+)/speech/(workflow|prepare|save|tts|split)', path)
         if speech_match:
             try:
                 return voice_first.post(sys.modules[__name__], self, int(speech_match[1]), speech_match[2], data)

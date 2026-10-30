@@ -100,6 +100,23 @@ def post(api, handler, sid, action, data):
             if not draft['cues']:
                 draft['cues'] = [dict(key=f'c{i+1}', text=text, start=0, end=0)
                                  for i, text in enumerate(api.split_cues(source['body']))]
+        elif action == 'split':
+            new_cues, new_assign, new_tracks = [], {}, {}
+            used = {c['key'] for c in draft['cues']}
+            for cue in draft['cues']:
+                parts = api.split_speech_chunk(cue['text'])
+                for i, text in enumerate(parts):
+                    key = cue['key'] if i == 0 else f'{cue["key"]}_split{i}'
+                    if i:
+                        while key in used:
+                            key += '_1'
+                        used.add(key)
+                    new_cues.append(dict(key=key, text=text, start=0, end=0))
+                    if cue['key'] in draft['assign']:
+                        new_assign[key] = draft['assign'][cue['key']]
+                    if len(parts) == 1 and cue['key'] in draft['tracks']:
+                        new_tracks[key] = draft['tracks'][cue['key']]
+            draft.update(cues=new_cues, assign=new_assign, tracks=new_tracks)
         elif action == 'save':
             cues, assign = data.get('cues'), data.get('assign')
             known = {row['id'] for row in api.store.q('SELECT id FROM voices')}
