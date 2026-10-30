@@ -29,6 +29,7 @@ from urllib.parse import urlparse
 import auth
 import motion
 import scene_pipeline
+import voice_first
 import animation_references
 import studio
 import audio_ai
@@ -174,6 +175,10 @@ DEFAULT_SETTINGS = {
     "episodes": 3,
     "partsPerEpisode": 3,
     "partDurationSec": 60,
+    "sceneMaxDurationSec": 15,
+    "sceneMinCount": 4,
+    "sceneMaxCount": 12,
+    "scenePlanAttempts": 2,
     "minWords": 120,
     "maxWords": 180,
     "ideaCount": 10,
@@ -594,6 +599,14 @@ def story_payload(row: sqlite3.Row) -> dict:
         "animationDetails": settings.get('animationDetails', {}),
         "audioProjects": settings.get('audioProjects', {}),
         "voiceAssignments": settings.get('voiceAssignments', {}),
+        "cueTexts": settings.get('cueTexts', {}),
+        "workflowMode": settings.get('workflowMode', 'animation-first'),
+        "speechDrafts": settings.get('speechDrafts', {}),
+        "speechSnapshots": settings.get('speechSnapshots', {}),
+        "speechOutdated": [a['id'] for a in anim_full
+                           if settings.get('speechSnapshots', {}).get(str(a['id'])) and
+                           settings['speechSnapshots'][str(a['id'])] != voice_first.fingerprint(
+                               settings.get('speechDrafts', {}).get(str(a['part']), {}))],
         "interactiveFeedback": settings.get('interactiveFeedback', [])[-50:],
         "status": row["status"],
         "createdAt": row["created_at"],
@@ -658,8 +671,11 @@ def generate_script_job(sid, topic, job_id):
         s['interactiveFeedback'] = SCRIPT_JOBS[job_id].get('interactiveFeedback', [])
         parts, previous = {}, SCRIPT_JOBS[job_id].get('previous', '')
         target_part = SCRIPT_JOBS[job_id].get('targetPart')
-        update(status='running', stage='part', message='Пишем Часть 1 из 3', progress={'completed': 0, 'total': 3})
-        for part in (1, 2, 3):
+        requested = [target_part] if target_part else [1, 2, 3]
+        for key in ('minWords', 'maxWords'):
+            s[key] = SCRIPT_JOBS[job_id].get(key, s[key])
+        update(status='running', stage='part', message=f'Пишем часть {requested[0]}', progress={'completed': 0, 'total': len(requested)})
+        for part in requested:
             if target_part and part != target_part:
                 continue
             feedback = ''
@@ -667,13 +683,11 @@ def generate_script_job(sid, topic, job_id):
                 prompt = build_script_part_prompt(s, topic, part, previous)
                 details = SCRIPT_JOBS[job_id].get('details', '')
                 if details:
-                    prompt += ('\n\nДЕТАЛИ И ПОЖЕЛАНИЯ АВТОРА ДЛЯ ВСЕГО СЦЕНАРИЯ:\n' + details
-                               + '\nСоблюдай их на протяжении всех трёх частей. Не раскрывай финал заранее, '
-                               'если он предназначен для третьей части. Не перечисляй пожелания в тексте — воплоти их в сценарии.')
+                    prompt += '\n\nПОЖЕЛАНИЯ АВТОРА К ЭТОЙ ЧАСТИ:\n' + details
                 if feedback:
                     prompt += '\nПредыдущий вариант не принят. Исправь только это:\n' + feedback
                 update(part=part, attempt=attempt, prompt=prompt,
-                       message=f'Пишем Часть {part} из 3 · попытка {attempt}/3')
+                       message=f'Пишем часть {part} · попытка {attempt}/3')
                 started = time.monotonic()
                 text = call_terra([{'role': 'user', 'content': prompt}],
                                   temperature=s['temperature'],
@@ -691,8 +705,8 @@ def generate_script_job(sid, topic, job_id):
                 raise ValueError('Проверка сценария: ' + feedback)
             parts[part] = candidate
             previous = (previous + '\n' + candidate)[-3500:]
-            update(parts=parts, completedPart=part, progress={'completed': part, 'total': 3},
-                   message=f'Часть {part} из 3 готова. Переходим дальше.')
+            update(parts=parts, completedPart=part, progress={'completed': len(parts), 'total': len(requested)},
+                   message=f'Часть {part} готова.')
         errors = [] if target_part else validate_script(parts, int(s['minWords']), int(s['maxWords']))
         if errors:
             raise ValueError('Проверка сценария: ' + '; '.join(errors))
@@ -1404,24 +1418,35 @@ class Handler(BaseHTTPRequestHandler):
                 settings.setdefault('animationDetails', {})[str(part)] = details
                 store.x('UPDATE stories SET settings_json=?,updated_at=? WHERE id=?', (json.dumps(settings, ensure_ascii=False), now(), sid))
             return self.ok({'details': details})
+        speech_match = re.fullmatch(r'/api/stories/(\d+)/speech/(workflow|prepare|save|tts)', path)
+        if speech_match:
+            try:
+                return voice_first.post(sys.modules[__name__], self, int(speech_match[1]), speech_match[2], data)
+            except (ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+                return self.fail(400, str(error))
         assignments_match = re.fullmatch(r'/api/stories/(\d+)/voice-assignments/(\d+)', path)
         if assignments_match:
             sid, aid = map(int, assignments_match.groups())
             if not store.one('SELECT id FROM animations WHERE id=? AND story_id=?', (aid, sid)):
                 return self.fail(404, 'Ролик не найден')
             assignment = data.get('assign')
+            texts = data.get('texts')
+            if texts is not None and (not isinstance(texts, dict) or len(texts) > 1000 or any(not isinstance(k,str) or not isinstance(v,str) or len(v)>12000 for k,v in texts.items())):
+                return self.fail(400, 'Некорректные тексты реплик')
             known = {v['id'] for v in store.q('SELECT id FROM voices')}
             if not isinstance(assignment, dict) or len(assignment) > 1000 or any(not isinstance(k, str) or v not in known for k, v in assignment.items()):
                 return self.fail(400, 'Некорректные назначения голосов')
             with store.lock:
                 settings = json.loads(story_row(sid)['settings_json'])
                 settings.setdefault('voiceAssignments', {})[str(aid)] = assignment
+                if texts is not None:
+                    settings.setdefault('cueTexts', {})[str(aid)] = texts
                 store.x('UPDATE stories SET settings_json=?,updated_at=? WHERE id=?', (json.dumps(settings, ensure_ascii=False), now(), sid))
             return self.ok({'ok': True})
         audio_generate = re.fullmatch(r'/api/stories/(\d+)/audio-generate/(\d+)', path)
         if audio_generate:
             sid, part = map(int, audio_generate.groups())
-            if not story_row(sid) or part not in (1, 2, 3):
+            if not story_row(sid) or not 1 <= part <= 1000:
                 return self.fail(404, 'История или часть не найдена')
             try:
                 return self.json_out(202, audio_ai.start(sys.modules[__name__], sid, part, data))
@@ -1431,7 +1456,7 @@ class Handler(BaseHTTPRequestHandler):
         audio_match = re.fullmatch(r'/api/stories/(\d+)/audio-project/(\d+)', path)
         if audio_match:
             sid, part = map(int, audio_match.groups())
-            if not story_row(sid) or part not in (1, 2, 3):
+            if not story_row(sid) or not 1 <= part <= 1000:
                 return self.fail(404, 'История или часть не найдена')
             project = data.get('project')
             if not isinstance(project, dict) or len(json.dumps(project)) > 100000:
@@ -1493,11 +1518,16 @@ class Handler(BaseHTTPRequestHandler):
             options = motion.normalize_options(data)
             options['generationModel'] = str(data.get('model') or s['animModel'])
             options['styleNotes'] = str(data.get('styleNotes') or '').strip()[:8000]
+            if voice_first.settings(sys.modules[__name__], sid).get('workflowMode') == 'voice-first':
+                try:
+                    options['speechSnapshot'] = voice_first.snapshot(sys.modules[__name__], sid, part)
+                except ValueError as error:
+                    return self.fail(400, str(error))
             try:
                 options['animationReference'] = animation_references.normalize(data.get('animationReference'))
             except ValueError as error:
                 return self.fail(400, str(error))
-            if part not in (1, 2, 3):
+            if not 1 <= part <= 1000:
                 return self.fail(400, "Выберите часть 1, 2 или 3")
             if not latest_final(sid, part):
                 return self.fail(400, f"Сначала сохраните финальный сценарий Части {part} на шаге 2")
@@ -1582,6 +1612,11 @@ class Handler(BaseHTTPRequestHandler):
         # ---- ключи приходят только сюда и остаются в settings.json
         if path == "/api/settings":
             patch = {k: v for k, v in data.items() if k in DEFAULT_SETTINGS}
+            for key, lo, hi in [('sceneMaxDurationSec', 3, 120), ('sceneMinCount', 1, 100), ('sceneMaxCount', 1, 200), ('scenePlanAttempts', 1, 5)]:
+                if key in patch and (isinstance(patch[key], bool) or not isinstance(patch[key], int) or not lo <= patch[key] <= hi):
+                    return self.fail(400, f'Некорректное значение {key}: допустимо {lo}–{hi}')
+            if patch.get('sceneMinCount', s['sceneMinCount']) > patch.get('sceneMaxCount', s['sceneMaxCount']):
+                return self.fail(400, 'Минимум сцен не может превышать максимум')
             for key_field in ("clodexApiKey", "fishApiKey"):
                 if key_field in patch and not str(patch[key_field]).strip():
                     patch.pop(key_field)
@@ -1591,6 +1626,20 @@ class Handler(BaseHTTPRequestHandler):
             saved.pop("clodexApiKey", None)
             saved.pop("fishApiKey", None)
             return self.ok({"ok": True, "settings": saved})
+
+        if path == '/api/logs/clear':
+            with video_export.LOCK:
+                if video_export.ACTIVE:
+                    return self.fail(409, 'Дождитесь окончания экспорта перед очисткой журналов')
+                logs = [ROOT / 'server.log'] + list((SERVER_DIR / 'exports').glob('job-*/*.log'))
+                cleared = 0
+                for log in logs:
+                    if log.is_file() and not log.is_symlink():
+                        with log.open('r+b') as output:
+                            output.truncate(0)
+                        cleared += 1
+            print(f'[{now()}] logs cleared by administrator files={cleared}', flush=True)
+            return self.ok({'ok': True, 'cleared': cleared})
 
         # ---- голоса
         if path == "/api/voices" and data.get("id"):
@@ -1685,8 +1734,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(404, 'История не найдена')
             details = str(data.get('details', json.loads(row['settings_json']).get('scriptDetails', ''))).strip()
             target_part = data.get('targetPart')
+            single_part = data.get('singlePart')
+            try:
+                min_words = int(data.get('minWords', s['minWords']))
+                max_words = int(data.get('maxWords', s['maxWords']))
+            except (TypeError, ValueError):
+                return self.fail(400, 'Некорректная длина части')
+            if not 50 <= min_words <= max_words <= 600:
+                return self.fail(400, 'Укажите диапазон от 50 до 600 слов')
             previous = ''
-            if target_part is not None:
+            if single_part is not None:
+                if isinstance(single_part, bool) or not isinstance(single_part, int) or single_part < 1 or single_part > 1000:
+                    return self.fail(400, 'Некорректный номер части')
+                target_part = single_part
+                if single_part > 1:
+                    source = store.one('SELECT body FROM revisions WHERE story_id=? AND part=? ORDER BY is_final DESC,version DESC LIMIT 1', (sid, single_part - 1))
+                    if not source:
+                        return self.fail(400, 'Сначала создайте предыдущую часть')
+                    previous = source['body']
+            elif target_part is not None:
                 if isinstance(target_part, bool) or target_part not in (1, 2, 3) or (s.get('contentProfile') or {}).get('category') != 'interactive':
                     return self.fail(400, 'Выберите часть интерактивного продолжения')
                 source = latest_final(sid, target_part - 1 if target_part > 1 else 3)
@@ -1706,7 +1772,7 @@ class Handler(BaseHTTPRequestHandler):
                     store.x('UPDATE stories SET settings_json=?,updated_at=? WHERE id=?', (json.dumps(settings, ensure_ascii=False), now(), sid))
                 jid = secrets.token_hex(12)
                 job = {'id': jid, 'storyId': sid, 'topic': topic, 'status': 'queued',
-                        'details': details,
+                        'details': details, 'minWords': min_words, 'maxWords': max_words,
                         'targetPart': target_part, 'previous': previous,
                         'interactiveFeedback': s.get('interactiveFeedback', []),
                        'contentProfile': s.get('contentProfile'),
@@ -1794,7 +1860,7 @@ class Handler(BaseHTTPRequestHandler):
             if saved and not data.get('regenerate') and not str(data.get('direction') or '').strip():
                 return self.ok({'style': saved, 'warnings': [], 'saved': True})
             part = int(data.get("part") or 1)
-            if part not in (1, 2, 3):
+            if not 1 <= part <= 1000:
                 return self.fail(400, "Часть должна быть 1, 2 или 3")
             fin = latest_final(sid, part)
             if not fin:
@@ -1822,7 +1888,7 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             sid = int(m.group(1))
             part = int(data.get("part") or 1)
-            if part not in (1, 2, 3):
+            if not 1 <= part <= 1000:
                 return self.fail(400, "Часть должна быть 1, 2 или 3")
             fin = latest_final(sid, part)
             if not fin:

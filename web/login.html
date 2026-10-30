@@ -3,36 +3,35 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Вход · Конвейер историй</title>
+<title>Вход · Story Studio</title>
 <link rel="stylesheet" href="/styles.css">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>🎬</text></svg>">
 <style>
   body{display:grid;place-items:center;min-height:100vh;padding:24px;
-        background:radial-gradient(900px 520px at 50% -8%,rgba(124,92,255,.12),transparent 65%),var(--bg)}
-  .login{width:min(380px,100%);background:var(--panel);border:1px solid var(--line);
-         border-radius:var(--r-l);padding:34px 32px;box-shadow:var(--sh-3);
+        background:var(--ink)}
+  .login{width:min(380px,100%);background:var(--surface);border:1px solid var(--line);
+          border-radius:var(--r-lg);padding:34px 32px;
          display:flex;flex-direction:column;gap:16px}
   .login-mark{width:52px;height:52px;border-radius:15px;display:grid;place-items:center;
-              background:linear-gradient(140deg,var(--accent),#4d3ae0);font-weight:800;
-              font-size:15px;letter-spacing:.4px;color:#fff;margin:0 auto;
-              box-shadow:0 6px 20px rgba(124,92,255,.4)}
+              background:var(--tint);font-weight:500;
+              font-size:15px;letter-spacing:.4px;color:var(--text);margin:0 auto}
   .login h1{font-size:19px;font-weight:700;text-align:center;letter-spacing:-.3px}
-  .login p.sub{font-size:13px;color:var(--txt-3);text-align:center;margin-top:-8px}
+   .login p.sub{font-size:13px;color:var(--muted);text-align:center;margin-top:-8px}
   .login .field>span{text-align:center}
   .login input{padding:11px 13px;text-align:center;font-size:15px;letter-spacing:.4px}
   .login .btn{padding:12px;font-size:14.5px;margin-top:2px}
-  .err{background:rgba(255,93,93,.11);border:1px solid rgba(255,93,93,.32);border-radius:var(--r-s);
-       padding:9px 12px;font-size:12.5px;color:#ff8a8a;text-align:center;display:none}
+   .err{background:#e6959514;border:0;border-radius:var(--r-sm);
+        padding:12px 14px;font-size:13px;color:var(--danger);text-align:center;display:none}
   .err.show{display:block;animation:shake .3s}
   @keyframes shake{25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
-  .foot{font-size:11.5px;color:var(--txt-3);text-align:center;line-height:1.6}
+   .foot{font-size:11.5px;color:var(--muted);text-align:center;line-height:1.6}
 </style>
 </head>
 <body>
 
 <form class="login" id="f">
   <div class="login-mark">9:16</div>
-  <h1>Конвейер историй</h1>
+   <h1>Story Studio</h1>
   <p class="sub">Введите пароль для доступа к панели</p>
 
   <label class="field">

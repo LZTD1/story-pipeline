@@ -52,7 +52,9 @@ def parse_scene_review(text):
     return review
 
 
-def plan_prompt(script, brief, duration):
+def plan_prompt(script, brief, duration, max_duration=15, min_count=4, max_count=12):
+    minimum = max(min_count, math.ceil(duration / max_duration))
+    maximum = max(max_count, minimum + 1)
     return f'''Составь план вертикального ролика 540×960 длительностью {duration} секунд.
 {brief}
 СЦЕНАРИЙ:\n{script}
@@ -63,7 +65,7 @@ def plan_prompt(script, brief, duration):
 "direction":"выбранная постановка: действие, камера, слои, свет, переход, зона субтитров",
 "beats":[{{"time":0,"action":"подготовка"}},{{"time":3,"action":"действие"}},{{"time":6,"action":"реакция"}}],
 "continuity":"позы, опоры и позиции предметов на входе и выходе"}}]}}
-Разбей ролик на 4–12 последовательных коротких сцен, каждая не длиннее 15 секунд.
+Разбей ролик на {minimum}–{maximum} последовательных коротких сцен, каждая не длиннее {max_duration} секунд.
 Первый start=0, последний end={duration}, никаких пробелов или пересечений.
 Генерация будет идти ПО ОДНОЙ сцене отдельными ответами в этом диалоге.
 Для каждой сцены дай 3–5 beats с локальным временем внутри её длительности.
@@ -73,7 +75,7 @@ def plan_prompt(script, brief, duration):
 Сейчас напиши только план, не код. Не переписывай сюжет и не добавляй титры.'''
 
 
-def parse_plan(text, duration):
+def parse_plan(text, duration, max_duration=15, min_count=4, max_count=12):
     text = re.sub(r'^```(?:json)?\s*|\s*```$', '', text.strip())
     for attempt in range(9):
         try:
@@ -93,17 +95,17 @@ def parse_plan(text, duration):
     if not isinstance(plan, dict) or not isinstance(plan.get('concept'), str) or not isinstance(plan.get('styleBible'), str):
         raise ValueError('В плане нет концепции или style bible')
     scenes = plan.get('scenes')
-    if not isinstance(scenes, list) or not 4 <= len(scenes) <= 12:
-        raise ValueError('План должен содержать 4–12 сцен')
+    if not isinstance(scenes, list) or not max(min_count, math.ceil(duration / max_duration)) <= len(scenes) <= max(max_count, math.ceil(duration / max_duration) + 1, min_count):
+        raise ValueError('Некорректное число сцен для длительности ролика')
     previous = 0
-    for scene in scenes:
+    for index, scene in enumerate(scenes, 1):
         if not isinstance(scene, dict) or not all(isinstance(scene.get(k), str) and scene[k].strip() for k in ('title', 'direction')):
             raise ValueError('В сцене нет названия или режиссёрского задания')
         a, b = scene.get('start'), scene.get('end')
         if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in (a, b)):
             raise ValueError('Некорректное время сцены')
-        if abs(a - previous) > .001 or not a < b <= duration + .001 or b - a > 15.001:
-            raise ValueError('В плане есть разрыв, пересечение или сцена длиннее 15 секунд')
+        if abs(a - previous) > .001 or not a < b <= duration + .001 or b - a > max_duration + .001:
+            raise ValueError(f'Сцена {index}: {a:g}–{b:g} с, длительность {b-a:.3f} с; предыдущая граница {previous:g} с, максимум {max_duration} с')
         scene['start'] = previous
         previous = b
     if abs(previous - duration) > .001:
@@ -218,6 +220,7 @@ def run(api, sid, part, style, extra, job_id):
             steps[index].update(status=state, message=message)
             update(steps=steps, currentStep=index, message=message,
                    progress={'completed': sum(s['status'] == 'done' for s in steps), 'total': len(steps)})
+        print(f'[{api.now()}] animation step job={job_id} story={sid} part={part} step={index} state={state}', flush=True)
 
     try:
         job = api.ANIMATION_JOBS[job_id]
@@ -241,9 +244,15 @@ def run(api, sid, part, style, extra, job_id):
             if extra.strip():
                 brief += '\nДОПОЛНЕНИЕ АВТОРА ДЛЯ ВЫБРАННОЙ ЧАСТИ (режиссура, без изменения сценария):\n' + extra.strip()
             brief += animation_references.prompt(job.get('animationReference'))
+            speech = job.get('speechSnapshot')
+            if speech:
+                brief += '\nОЗВУЧКА УЖЕ ГОТОВА. Её тайминг — обязательный источник истины. Не растягивай речь и не меняй текст. Планируй действия и переходы по смыслу реплик в указанные секунды; короткие сцены могут делить одну длинную реплику. Сохрани паузы. Анимация должна следовать речи, а не наоборот.\nАУДИОТАЙМЛАЙН:\n' + json.dumps(speech['cues'], ensure_ascii=False)
             update(input={'script': final['body'], 'brief': brief,
-                          'duration': float(settings['partDurationSec']), 'model': job.get('generationModel') or settings['animModel']})
+                          'duration': speech['duration'] if speech else float(settings['partDurationSec']), 'model': job.get('generationModel') or settings['animModel'],
+                          'sceneLimits': {k: settings.get(k, v) for k, v in [('sceneMaxDurationSec', 15), ('sceneMinCount', 4), ('sceneMaxCount', 12), ('scenePlanAttempts', 2)]}})
         source = job['input']
+        limits = source.get('sceneLimits', {})
+        plan_args = (limits.get('sceneMaxDurationSec', 15), limits.get('sceneMinCount', 4), limits.get('sceneMaxCount', 12))
         auto_review = job.get('autoSceneReview', False)
         system = motion.system_prompt() + '''
 ПОШАГОВЫЙ РЕЖИМ, ПРИОРИТЕТ НАД КОНТРАКТОМ ПОЛНОГО HTML:
@@ -277,21 +286,30 @@ def run(api, sid, part, style, extra, job_id):
         if not job.get('plan'):
             update(stage='planning')
             step(0, 'running', 'Модель составляет список сцен и единый визуальный план.')
-            prompt = plan_prompt(source['script'], source['brief'], source['duration'])
+            prompt = plan_prompt(source['script'], source['brief'], source['duration'], *plan_args)
             update(planningPrompt=prompt)
             saved_plan = job.get('planResponse')
             if not saved_plan and len(dialogue) >= 2 and dialogue[-2].get('content') == prompt:
                 saved_plan = dialogue[-1].get('content')
             if saved_plan:
                 try:
-                    plan = parse_plan(saved_plan, source['duration'])
+                    plan = parse_plan(saved_plan, source['duration'], *plan_args)
                 except ValueError:
                     saved_plan = None
             if not saved_plan:
-                response = ask(prompt, max_tokens=64000)
-                update(planResponse=response)
-                plan = parse_plan(response, source['duration'])
-            cues = make_cues(api.split_cues(source['script']), source['duration'])
+                for attempt in range(1, limits.get('scenePlanAttempts', 2) + 1):
+                    print(f'[{api.now()}] animation planning job={job_id} story={sid} part={part} attempt={attempt} duration={source["duration"]:.3f} limits={plan_args}', flush=True)
+                    response = ask(prompt, max_tokens=64000)
+                    update(planResponse=response)
+                    try:
+                        plan = parse_plan(response, source['duration'], *plan_args)
+                        break
+                    except ValueError as error:
+                        print(f'[{api.now()}] animation plan rejected job={job_id} attempt={attempt} reason={error}', flush=True)
+                        if attempt >= limits.get('scenePlanAttempts', 2):
+                            raise
+                        prompt = f'Исправь последний JSON плана. Ошибка проверки: {error}. Верни полный исправленный JSON. Каждая сцена не длиннее {plan_args[0]} с; сохрани полную длительность без разрывов.'
+            cues = job['speechSnapshot']['cues'] if job.get('speechSnapshot') else make_cues(api.split_cues(source['script']), source['duration'])
             steps = [{'title': 'Режиссёрский план', 'status': 'done'}] + [
                 {'title': f"Сцена {i+1}: {s['title']} · {s['start']:g}–{s['end']:g} с", 'status': 'pending'}
                 for i, s in enumerate(plan['scenes'])] + [
@@ -420,6 +438,9 @@ def run(api, sid, part, style, extra, job_id):
             version = api.store.one('SELECT COALESCE(MAX(version),0)+1 AS v FROM animations WHERE story_id=? AND part=?', (sid, part))['v']
             cur = api.store.x('INSERT INTO animations(story_id,part,version,html,brief,is_final,created_at) VALUES (?,?,?,?,?,0,?)',
                               (sid, part, version, html, source['brief'], api.now()))
+            if job.get('speechSnapshot'):
+                import voice_first
+                voice_first.attach(api, sid, cur.lastrowid, job['speechSnapshot'])
             api.store.x("UPDATE stories SET updated_at=?, status='rendered' WHERE id=?", (api.now(), sid))
             update(result={'id': cur.lastrowid, 'part': part, 'version': version, 'cues': cues, 'htmlBytes': len(html.encode())})
             step(assembly_index + 1, 'done', 'Новая версия сохранена. Проверьте движение и озвучку в плеере.')

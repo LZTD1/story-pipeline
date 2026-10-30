@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const stages={ideas:['ИИ идей','#btnGenIdeas'],script:['ИИ сценария и правок','#btnGenScript'],style:['ИИ стиля','#btnGenStyle'],legacyMotion:['ИИ прежней анимации','#btnGenAnim'],animationReview:['ИИ ревью ролика','#btnReviewAnim'],voices:['ИИ распределения голосов','#btnAssign'],tts:['Модель озвучки','#btnTts']};
+  const stages={ideas:['Модель','#btnGenIdeas'],script:['Модель сценария','#btnGenScript'],style:['Модель стиля','#btnGenStyle'],legacyMotion:['Модель анимации','#btnGenAnim'],voices:['Модель распределения голосов','#btnAssign'],tts:['Fish Audio','#btnTts']};
   for(const [key,[label,target]] of Object.entries(stages)){
     const field=document.createElement('label');field.className='field stage-model';
     field.innerHTML=`<span>${label}</span><select data-ai="${key}"></select>`;
@@ -28,26 +28,10 @@
   styleSave.onclick=async()=>{if(!S.story)return;try{const r=await api(`/api/stories/${S.story.id}/anim/style`,{method:'POST',body:{saveStyle:$('#styleText').value}});S.story.visualStyle=r.style;styleStatus();toast('Стиль сохранён для всех частей','ok');}catch(e){toast(e.message,'err');}};
   $('#styleText').addEventListener('input',()=>styleNotice.textContent='Есть несохранённые изменения стиля. Нажмите «Сохранить стиль для всех частей».');
   window.addEventListener('studio-context',styleStatus);styleStatus();
-  const modeKey='story-animation-mode';
-  let animationMode=localStorage.getItem(modeKey)||'free';
-  const modeBars=[];
-  for(const target of ['[data-panel="style"]','[data-panel="anim"]']){
-    const bar=document.createElement('section');bar.className='studio-guide animation-mode-picker';
-    bar.innerHTML='<b>Как создать анимацию?</b><div class="row-btns"><button class="btn" data-animation-mode="free">Свободная анимация — как раньше</button><button class="btn" data-animation-mode="rig">Со скелетами — элементы и движение</button></div><p class="animation-mode-hint"></p>';
-    $(target).prepend(bar);modeBars.push(bar);
-  }
-  function applyMode(){
-    const rig=animationMode==='rig';
-    $('#studioWorkspace').hidden=!rig;$('.studio-motion').hidden=!rig;
-    const legacy=$('.legacy-generation');legacy.hidden=rig;legacy.open=!rig;
-    legacy.querySelector('summary').hidden=true;
-    $('#btnToAnimation').textContent=rig?'К движению утверждённых элементов →':'К свободной генерации →';
-    for(const bar of modeBars){
-      bar.querySelector('.animation-mode-hint').textContent=rig?'Создайте элементы, проверьте скелет и утвердите версии, затем создайте движение.':'Модель сама рисует и анимирует сцены кодом. Скелеты и утверждение элементов не требуются. Автоматические субтитры отключены.';
-      bar.querySelectorAll('[data-animation-mode]').forEach(b=>{const chosen=b.dataset.animationMode===animationMode;b.classList.toggle('btn-primary',chosen);b.classList.toggle('btn-ghost',!chosen);b.setAttribute('aria-pressed',String(chosen));b.onclick=()=>{animationMode=b.dataset.animationMode;localStorage.setItem(modeKey,animationMode);applyMode();};});
-    }
-  }
-  applyMode();
+  // The production workspace uses the single approved vector animation flow.
+  // The former elements/skeleton mode is no longer rendered or offered here.
+  $('#studioWorkspace').hidden=true;
+  $('.studio-motion').hidden=true;
   let project=null,context='',assetId=null,versionId=null,pose={},polling=false,request=0,drag=null,subsDirty=false,subsCues=[];
   const canvas=$('#studioCanvas'),g=canvas.getContext('2d');
   const endpoint=()=>`/api/stories/${S.story.id}/studio/${$('#animPart').value}`;
@@ -180,10 +164,10 @@
     try{const r=await api(endpoint()+'/publish',{method:'POST',body:{}});S.story=await api(`/api/stories/${S.story.id}`);renderAnimSide();await loadCurrentAnim(r.id);toast(`Ролик сохранён: v${r.version}`,'ok');}catch(e){toast(e.message,'err');}
   };
   // Reference belongs to production planning as well as the legacy workflow.
-  $('#studioWorkspace').before($('#btnUseReference').parentElement);
+  $('#animationDetails').closest('label').after($('#btnUseReference').parentElement);
   const subsInputs=['subsEnabled','subsFont','subsSize','subsBottom','subsColor','subsBackground','subsOutlineColor','subsBox','subsOutline','subsBold'];
   const subtitleHelp=document.createElement('section');subtitleHelp.className='studio-guide';
-  subtitleHelp.innerHTML='<b>Субтитры: одна строка, максимум 7 слов</b><p>1. Загрузите реплики ролика. 2. Включите субтитры. 3. Выберите оформление и сохраните. Кнопка «Проверить» показывает реплику в плеере. Длинные фразы делятся автоматически.</p><canvas id="subtitleSample" width="540" height="180" style="width:100%;max-width:540px;border-radius:12px"></canvas><div class="row-btns"><button id="subtitleEnable" class="btn btn-primary">Включить и загрузить реплики</button><button id="subtitleSplit" class="btn btn-ghost">Разделить на фрагменты ≤ 7 слов</button></div>';
+  subtitleHelp.innerHTML='<b>Оформление</b><canvas id="subtitleSample" width="540" height="180" hidden></canvas><div class="row-btns"><button id="subtitleEnable" class="btn btn-primary">Включить субтитры</button><button id="subtitleSplit" class="btn btn-ghost">Разделить длинные строки</button></div>';
   $('.subtitle-settings').before(subtitleHelp);
   function renderSubtitleSample(){
     const ctx=$('#subtitleSample').getContext('2d');ctx.fillStyle='#162238';ctx.fillRect(0,0,540,180);
@@ -216,13 +200,13 @@
   }
   function applySubs(){installSubtitleLayer();const w=frame().contentWindow;if(w?.STA_SET_SUBTITLES){w.STA_SET_SUBTITLES(subtitleSettings());w.STA_RENDER(+$('#seek').value);}renderSubtitleSample();}
   function cueEditor(){
-    $('#subsCues').innerHTML='<div class="subtitle-cue"><b>Начало, с</b><b>Конец, с</b><b>Текст · максимум 7 слов</b></div>'+subsCues.map((c,i)=>`<div class="subtitle-cue"><input aria-label="Начало ${i+1}" type="number" min="0" step="0.05" value="${c.start}" data-index="${i}" data-key="start"><input aria-label="Конец ${i+1}" type="number" min="0" step="0.05" value="${c.end}" data-index="${i}" data-key="end"><input aria-label="Текст ${i+1}" value="${esc(c.text)}" data-index="${i}" data-key="text"><button class="btn btn-ghost btn-sm" data-cue-preview="${i}">▶ Проверить ${i+1}</button></div>`).join('');
+    $('#subsCues').innerHTML=subsCues.map((c,i)=>`<div class="subtitle-cue"><span class="tiny muted">${String(i+1).padStart(2,'0')}</span><input aria-label="Текст ${i+1}" value="${esc(c.text)}" data-index="${i}" data-key="text"><label class="field"><span>Начало, с</span><input aria-label="Начало ${i+1}" type="number" min="0" step="0.05" value="${Number(c.start).toFixed(2)}" data-index="${i}" data-key="start"></label><label class="field"><span>Конец, с</span><input aria-label="Конец ${i+1}" type="number" min="0" step="0.05" value="${Number(c.end).toFixed(2)}" data-index="${i}" data-key="end"></label><button class="btn btn-ghost btn-sm" data-cue-preview="${i}">▶</button></div>`).join('');
     $$('#subsCues [data-cue-preview]').forEach(b=>b.onclick=()=>{const c=subsCues[+b.dataset.cuePreview];$('#seek').value=(c.start+c.end)/2;applySubs();});
     $$('#subsCues input').forEach(i=>i.oninput=()=>{subsCues[+i.dataset.index][i.dataset.key]=i.dataset.key==='text'?i.value:+i.value;subsDirty=true;applySubs();});
   }
   function fillSubs(){
     const s=project?.subtitles||{};
-    for(const [id,key,fallback] of [['subsEnabled','enabled',false],['subsFont','font','sans-serif'],['subsSize','size',26],['subsBottom','bottom',65],['subsColor','color','#ffffff'],['subsBackground','background','#080d19'],['subsOutlineColor','outlineColor','#000000'],['subsBox','box',true],['subsOutline','outline',true],['subsBold','bold',true]]){
+    for(const [id,key,fallback] of [['subsEnabled','enabled',false],['subsFont','font','sans-serif'],['subsSize','size',26],['subsBottom','bottom',150],['subsColor','color','#ffffff'],['subsBackground','background','#080d19'],['subsOutlineColor','outlineColor','#000000'],['subsBox','box',true],['subsOutline','outline',true],['subsBold','bold',true]]){
       const el=$('#'+id);el[el.type==='checkbox'?'checked':'value']=s[key]??fallback;
     }subsCues=s.cues?.length?s.cues:structuredClone(S.cues);cueEditor();renderSubtitleSample();
   }
@@ -232,7 +216,7 @@
     if(!S.story)return;try{splitSubtitleCues();await api(endpoint()+'/subtitles',{method:'POST',body:{subtitles:subtitleSettings()}});subsDirty=false;applySubs();$('#subsStatus').textContent='Сохранено. Субтитры применены к текущему плееру и экспорту видео. В каждой строке не более 7 слов.';}catch(e){toast(e.message,'err');}
   };
   window.addEventListener('studio-player-ready',()=>{if(project&&context===endpoint()){if(!subsCues.length)subsCues=structuredClone(S.cues);cueEditor();applySubs();}});
-  window.addEventListener('audio-timeline-ready',e=>{subsCues=structuredClone(e.detail.cues);subsDirty=true;cueEditor();applySubs();$('#subsStatus').textContent='Таймкоды подстроены под озвучку. Сохраните субтитры после проверки.';});
+  window.addEventListener('audio-timeline-ready',e=>{subsCues=structuredClone(e.detail.cues);subsDirty=true;cueEditor();applySubs();$('#subsStatus').textContent='';});
   window.addEventListener('studio-context',()=>{if([3,4,8].includes(S.step))refresh();});
   $('#animPart').addEventListener('change',()=>{subsDirty=false;refresh();});
   window.addEventListener('beforeunload',e=>{if(subsDirty){e.preventDefault();e.returnValue='';}});

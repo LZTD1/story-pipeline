@@ -313,7 +313,7 @@ def get_route(api, h, path):
     if not m:
         return h.fail(404, 'Неизвестный маршрут студии')
     sid, part = int(m[1]), int(m[2])
-    if not api.story_row(sid) or part not in (1, 2, 3):
+    if not api.story_row(sid) or not 1 <= part <= 1000:
         return h.fail(404, 'История или часть не найдена')
     project = load(api, sid, part)
     if m[3]:
@@ -337,7 +337,7 @@ def post_route(api, h, path, data):
     if not m:
         return h.fail(404, 'Неизвестный маршрут студии')
     sid, part, action = int(m[1]), int(m[2]), m[3]
-    if not api.story_row(sid) or part not in (1, 2, 3):
+    if not api.story_row(sid) or not 1 <= part <= 1000:
         return h.fail(404, 'История или часть не найдена')
     with LOCK:
         if (sid, part) in ACTIVE:

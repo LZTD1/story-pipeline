@@ -3,6 +3,7 @@
   let revision=0;
   window.addEventListener('studio-player-ready',async()=>{
     window.voicePlayback?.dispose?.();window.voicePlayback=null;
+    if(window.speechWorkflow?.editing())return;
     const token=++revision,w=frame().contentWindow;
     if(!w?.STA_RENDER)return;
     installSound(w);
@@ -21,7 +22,7 @@
       if(token!==revision||frame().contentWindow!==w)return;
       let shift=0;const segments=[];
       const cues=original.map(c=>{
-        const span=Math.max(.01,c.end-c.start),newSpan=Math.max(span,(lengths.get(c.key)||0)+.12);
+        const span=Math.max(.01,c.end-c.start),newSpan=S.story?.speechSnapshots?.[String(S.viewedAnimId)]?span:Math.max(span,(lengths.get(c.key)||0)+.12);
         const start=c.start+shift,end=start+newSpan;segments.push({oldStart:c.start,oldEnd:c.end,start,end});shift+=newSpan-span;
         return {...c,start,end};
       });

@@ -160,6 +160,13 @@ function showTab(name) {
   if (name === 'content') showStep(S.step);
   if (name === 'library') renderLibrary();
   if (name === 'settings' && !S.settingsDirty) fillSettings();
+  const inProject = name === 'content' && !!S.story;
+  $('#projTitle').hidden = !inProject;
+  $('#crumbSeparator').hidden = !inProject;
+  $('#projectSwitch').hidden = !inProject;
+  $('#steps').hidden = !inProject;
+  $('#partToolbar').hidden = !inProject || S.step < 3;
+  $('#projectBar').hidden = false;
 }
 
 function showStep(n) {
@@ -173,7 +180,7 @@ function showStep(n) {
     el.classList.toggle('is-active', i === n);
     el.classList.toggle('is-done', i < maxStep());
   });
-  $('#projectBar').hidden = !S.story;
+  $('#projectBar').hidden = false;
   $('#partToolbar').hidden = !S.story || n < 3;
   updatePartContext();
   window.dispatchEvent(new CustomEvent('studio-context'));
@@ -227,6 +234,8 @@ async function loadVoices() {
 
 async function loadStories() {
   S.stories = await api('/api/stories');
+  $('#projectSwitch').innerHTML = S.stories.map(s => `<option value="${s.id}">${esc(s.title || 'Без названия')}</option>`).join('');
+  $('#projectSwitch').value = S.story?.id || '';
   const list = $('#storyList');
   if (!S.stories.length) {
     list.innerHTML = '<p class="muted tiny" style="padding:10px 6px">Пока пусто. Нажмите «Новая история».</p>';
@@ -240,7 +249,7 @@ async function loadStories() {
       </div>
       <span class="si-badge">${s.hasAnimation ? '▶' : s.hasScript ? '✎' : '✦'}</span>
     </button><button class="story-delete" data-delete-story="${s.id}" title="Удалить историю">×</button></div>`).join('');
-  $$('.story-item', list).forEach((b) => b.onclick = () => openStory(+b.dataset.id));
+  $$('.story-item', list).forEach((b) => b.onclick = async () => { await openStory(+b.dataset.id); showTab('content'); });
   $$('.story-delete', list).forEach((b) => b.onclick = async (e) => {
     e.stopPropagation();
     const story = S.stories.find((x) => x.id === +b.dataset.deleteStory);
@@ -327,7 +336,7 @@ function renderIdeas() {
       <h4>${esc(i.title)}</h4>
       <div class="idea-foot">
         <span class="pick-tag">✓ выбрано</span>
-        <span class="muted tiny">Читать полностью →</span>
+        <span class="muted tiny">Выбрать →</span>
       </div>
     </article>`).join('');
 
@@ -335,8 +344,8 @@ function renderIdeas() {
     const idea = ideas.find((i) => i.id === +card.dataset.id);
     $('#imTitle').textContent = idea.title;
     $('#imBody').textContent = idea.summary || idea.title;
-    $('#ideaModal').hidden = false;
     $('#imPick').dataset.id = idea.id;
+    $('#imPick').click();
   });
 }
 
@@ -386,11 +395,16 @@ $('#btnGenIdeas').onclick = async () => {
 function renderParts() {
   const wrap = $('#partsWrap');
   const revs = S.story?.revisions || {};
+  const numbers=Object.keys(revs).map(Number).sort((a,b)=>a-b), selectedPart=$('#animPart').value;
+  $('#btnGenScript').textContent=numbers.length?'＋ Добавить часть':'Написать часть 1';
+  $('#partDescriptionLabel').textContent=numbers.length?`Пожелания к части ${Math.max(...numbers)+1} · необязательно`:'Пожелания к части 1 · необязательно';
+  $('#animPart').innerHTML=(numbers.length?numbers:[1]).map(n=>`<option value="${n}">Часть ${n}</option>`).join('');
+  if(numbers.includes(+selectedPart))$('#animPart').value=selectedPart;
   if (!Object.keys(revs).length) {
     wrap.innerHTML = '<div class="empty">Сценарий ещё не написан. Вставьте тему и нажмите «Написать сценарий».</div>';
     return;
   }
-  wrap.innerHTML = [1, 2, 3].map((n) => {
+  wrap.innerHTML = Object.keys(revs).map(Number).sort((a,b)=>a-b).map((n) => {
     const list = revs[String(n)] || [];
     if (!list.length) {
       return `<section class="part" data-part="${n}">
@@ -549,7 +563,8 @@ $('#btnGenScript').onclick = async () => {
   busy($('#btnGenScript'), true, 'Пишу план…');
   status('Сценарий генерируется по частям…', 'busy');
   try {
-    const created = await api(`/api/stories/${S.story.id}/script/generate`, { method: 'POST', body: { topic, details: $('#scriptDetails').value.trim() } });
+    const targetPart = Math.max(0,...Object.keys(S.story.revisions || {}).map(Number)) + 1;
+    const created = await api(`/api/stories/${S.story.id}/script/generate`, { method: 'POST', body: { topic, details: $('#scriptDetails').value.trim(), singlePart: targetPart, minWords:+$('#partMinWords').value, maxWords:+$('#partMaxWords').value } });
     const jobId = created.id;
     $('#scriptProgress').hidden = false;
     let finished = false;
@@ -558,8 +573,8 @@ $('#btnGenScript').onclick = async () => {
       const data = await api(`/api/stories/${S.story.id}/script/jobs`);
       const job = data.jobs.find((j) => j.id === jobId);
       if (!job) continue;
-      const done = job.progress?.completed || 0, total = job.progress?.total || 3;
-      $('#scriptProgressTitle').textContent = `Сценарий · часть ${Math.min(done + (job.status === 'running' ? 1 : 0), total)} из ${total}`;
+      const done = job.progress?.completed || 0, total = job.progress?.total || 1;
+      $('#scriptProgressTitle').textContent = `Часть ${targetPart}`;
       $('#scriptProgressPercent').textContent = `${Math.floor(done / total * 100)}%`;
       $('#scriptProgressBar').style.width = `${Math.floor(done / total * 100)}%`;
       $('#scriptProgressText').textContent = job.message || 'Модель отвечает…';
@@ -567,7 +582,8 @@ $('#btnGenScript').onclick = async () => {
         finished = true;
         await openStory(S.story.id);
         status('Сценарий готов', '');
-        toast('Сценарий на 3 части готов. Проверьте и сохраните нужное.', 'ok');
+        $('#scriptDetails').value='';
+        toast(`Часть ${targetPart} готова`, 'ok');
       } else if (job.status === 'error') {
         finished = true;
         throw new Error(job.message || 'Ошибка генерации сценария');
@@ -578,6 +594,7 @@ $('#btnGenScript').onclick = async () => {
     toast(e.message, 'err', 8000);
   }
   busy($('#btnGenScript'), false);
+  $('#btnGenScript').textContent = Object.keys(S.story?.revisions || {}).length ? '＋ Добавить часть' : 'Написать часть 1';
 };
 
 /* ============================================================
@@ -727,7 +744,10 @@ function loadPreview(html) {
       const sizing = doc.createElement('style');
       sizing.textContent = 'html,body{width:540px!important;height:960px!important;margin:0!important;padding:0!important;overflow:hidden!important;min-width:0!important;min-height:0!important}';
       doc.head.append(sizing);
+      if(window.speechWorkflow?.editing())return;
       if (w.STA_CUES) S.cues = w.STA_CUES();
+      const editedTexts=S.story?.cueTexts?.[String(S.viewedAnimId)] || {};
+      S.cues=S.cues.map(c=>({...c,text:editedTexts[c.key] ?? c.text}));
       if (!S.cues.length) parseCuesFromHtml(html);
       for (const track of S.story?.voiceTracks || []) {
         if (track.animId === S.viewedAnimId && track.ok) S.assign[track.cueKey] = track.voiceId;
@@ -806,7 +826,7 @@ function renderCueList() {
   box.innerHTML = S.cues.map((c, i) => `
     <div class="cue-row">
       <span class="cue-time">${c.start.toFixed(1)}–${c.end.toFixed(1)}</span>
-      <span class="cue-txt" title="${esc(c.text)}">${esc(plainCue(c.text))}</span>
+      <textarea class="cue-txt" rows="2" data-edit-cue="${esc(c.key)}" aria-label="Текст реплики">${esc(plainCue(c.text))}</textarea>
       <span class="cue-voice">
         <span class="vdot" style="background:${voiceColor(S.assign[c.key] || '#555')}"></span>
         <select data-cue="${esc(c.key)}">
@@ -815,12 +835,23 @@ function renderCueList() {
       </span>
     </div>`).join('');
   $$('#cueList select').forEach((sel) => sel.onchange = () => changeCueVoice(sel.dataset.cue, sel.value));
+  $$('#cueList [data-edit-cue]').forEach(input=>input.onchange=()=>saveCueText(input.dataset.editCue,input.value));
+}
+
+async function saveCueText(key,text) {
+  if(ttsRunning)return toast('Остановите озвучку перед редактированием','warn');
+  const cue=S.cues.find(c=>c.key===key);if(!cue || !text.trim())return toast('Реплика не может быть пустой','warn');
+  cue.text=text.trim();
+  try{await saveVoiceAssignments();renderVoiceTable();toast('Реплика сохранена','ok');}catch(error){toast(error.message,'err');}
 }
 
 async function saveVoiceAssignments() {
+  if(window.speechWorkflow?.editing())return window.speechWorkflow.save();
   if (!S.story || !S.viewedAnimId) throw Error('Сначала откройте сохранённый ролик');
   const sid=S.story.id,aid=S.viewedAnimId,assign={...S.assign};
-  await api(`/api/stories/${sid}/voice-assignments/${aid}`,{method:'POST',body:{assign}});
+  const texts=Object.fromEntries(S.cues.map(c=>[c.key,c.text]));
+  await api(`/api/stories/${sid}/voice-assignments/${aid}`,{method:'POST',body:{assign,texts}});
+  if(S.story?.id===sid){S.story.cueTexts||={};S.story.cueTexts[String(aid)]=texts;}
   if(S.story?.id===sid){S.story.voiceAssignments||={};S.story.voiceAssignments[String(aid)]=assign;}
 }
 async function changeCueVoice(key, voice) {
@@ -852,7 +883,7 @@ function renderAnimSide() {
   box.innerHTML = list.slice().reverse().map((a) => `
     <div class="ver-row ${a.isFinal ? 'is-final' : ''}" data-anim="${a.id}">
       <span class="vn">v${a.version}</span>
-      <span class="vs">${a.hasAudio ? '● озвучка есть' : 'без озвучки'}</span>
+      <span class="vs">${S.story.speechOutdated?.includes(a.id) ? 'Изменена озвучка — обновите анимацию' : a.hasAudio ? '● озвучка есть' : 'без озвучки'}</span>
       <button class="btn btn-ghost btn-sm" data-view="${a.id}">Смотреть</button>
       ${a.isFinal ? '<span class="part-chip final">финальная</span>' : `<button class="btn btn-ghost btn-sm" data-final="${a.id}">Утвердить</button>`}
     </div>`).join('');
@@ -866,6 +897,7 @@ function renderAnimSide() {
 }
 
 async function loadCurrentAnim(id = null) {
+  if(window.speechWorkflow?.editing())return window.speechWorkflow.update();
   $('#manualAnimReview').textContent = '';
   const part = +($('#animPart')?.value || 1);
   const list = (S.story?.animations || []).filter((a) => a.part === part);
@@ -1071,16 +1103,36 @@ $('#seek').addEventListener('input', (e) => {
    ШАГ 4 · Озвучка
    ============================================================ */
 function renderVoiceTable() {
+  const durationBadge=$('#voiceDuration');
+  const durationToken=String(Date.now())+Math.random();durationBadge.dataset.token=durationToken;durationBadge.hidden=true;
+  const narrator=$('#narratorControls');
+  narrator.innerHTML=`<label class="field"><span>Один голос для всех реплик</span><select id="allNarrator">${S.voices.map(v=>`<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')}</select></label><button type="button" class="btn btn-ghost" id="applyNarrator">Применить ко всем</button>`;
+  $('#applyNarrator').onclick=async()=>{if(ttsRunning)return toast('Остановите озвучку перед сменой голоса','warn');const voice=$('#allNarrator').value;if(!voice)return;S.assign=Object.fromEntries(S.cues.map(c=>[c.key,voice]));try{await saveVoiceAssignments();renderCueList();renderVoiceTable();toast('Голос применён ко всем репликам','ok');}catch(e){toast(e.message,'err');}};
   const box = $('#voiceTable');
   if (!S.cues.length) {
     box.innerHTML = '<div class="empty">Сначала сгенерируйте анимацию — из неё берутся реплики для озвучки.</div>';
     $('#voiceSummary').textContent = '';
     return;
   }
-  const tracks = (S.story?.voiceTracks || []).filter((t) => t.animId === S.viewedAnimId);
+  const tracks = window.speechWorkflow?.editing() ? window.speechWorkflow.tracks() : (S.story?.voiceTracks || []).filter((t) => t.animId === S.viewedAnimId);
+  const currentTracks=S.cues.map(c=>tracks.find(t=>t.ok&&t.cueKey===c.key&&t.voiceId===S.assign[c.key]&&plainCue(t.stressed||'')===plainCue(c.text))).filter(Boolean);
+  if(currentTracks.length){
+    const sid=S.story.id;
+    Promise.all(currentTracks.map(t=>Number.isFinite(t.duration)?Promise.resolve(t.duration):new Promise(resolve=>{
+      const audio=new Audio();const timer=setTimeout(()=>resolve(0),15000);audio.preload='metadata';audio.onloadedmetadata=()=>{clearTimeout(timer);resolve(Number.isFinite(audio.duration)?audio.duration:0);};audio.onerror=()=>{clearTimeout(timer);resolve(0);};audio.src=`/api/stories/${sid}/voices/audio/${t.id}`;
+    }))).then(lengths=>{
+      if(durationBadge.dataset.token!==durationToken||S.story?.id!==sid)return;
+      const total=lengths.reduce((a,b)=>a+b,0);if(!total)return;
+      const seconds=Math.round(total),minutes=Math.floor(seconds/60);
+      const measured=lengths.filter(n=>n>0).length;
+      durationBadge.textContent=`Озвучено: ${minutes} мин ${String(seconds%60).padStart(2,'0')} с · измерено ${measured}/${S.cues.length} реплик`;
+      durationBadge.className='voice-duration '+(total>=240?'danger':total>=180?'warning':'success');durationBadge.hidden=false;
+    });
+  }
   box.innerHTML = S.cues.map((c, i) => {
     const vid = S.assign[c.key] || '';
-    const tr = tracks.find((t) => t.cueKey === c.key && t.voiceId === vid && t.ok);
+    const normalizeText=text=>plainCue(text).replace(/\b[А-Яа-яЁё]+\b/g,w=>w[0]+w.slice(1).toLowerCase());
+    const tr = tracks.find((t) => t.cueKey === c.key && t.voiceId === vid && t.ok && normalizeText(t.stressed||'')===normalizeText(c.text));
     const err = tracks.find((t) => t.cueKey === c.key && !t.ok);
     const state = tr ? '<span class="state ok">готово</span>'
       : err ? `<span class="state err" title="${esc(err.error)}">ошибка</span>`
@@ -1089,7 +1141,7 @@ function renderVoiceTable() {
     return `<div class="vt-row">
       <span class="vt-idx">${c.start.toFixed(1)}–${c.end.toFixed(1)}</span>
       <span class="vt-text">
-        <span class="raw">${esc(stripStress(c.text))}</span>
+        <textarea rows="2" data-edit-cue="${esc(c.key)}" aria-label="Текст реплики ${i+1}">${esc(c.text)}</textarea>
       </span>
       <span class="vt-audio">
         ${tr ? `<audio controls preload="none" src="${url}"></audio>` : '<span class="muted tiny">аудио ещё нет</span>'}
@@ -1103,6 +1155,7 @@ function renderVoiceTable() {
   }).join('');
   $$('[data-tts-cue]', box).forEach((b) => b.onclick = () => runTts([S.cues[+b.dataset.ttsCue]], true));
   $$('[data-voice-cue]', box).forEach(sel=>sel.onchange=()=>changeCueVoice(sel.dataset.voiceCue,sel.value));
+  $$('[data-edit-cue]',box).forEach(input=>input.onchange=()=>saveCueText(input.dataset.editCue,input.value));
   const done = S.cues.filter((c) => tracks.some((t) => t.ok && t.cueKey === c.key && t.voiceId === S.assign[c.key])).length;
   $('#voiceSummary').textContent = `Реплик: ${S.cues.length} · готово: ${done}`;
 }
@@ -1128,6 +1181,7 @@ $('#btnAssign').onclick = async () => {
 
 let ttsRunning = false, ttsStop = false;
 async function runTts(cues, force = false) {
+  if(window.speechWorkflow?.editing())return window.speechWorkflow.tts(cues,force);
   if (!S.story || !S.cues.length) return toast('Сначала создайте анимацию', 'warn');
   if (ttsRunning) return toast('Остановите текущую очередь и дождитесь завершения реплики', 'warn');
   ttsRunning = true; ttsStop = false;
@@ -1459,6 +1513,10 @@ function fillSettings() {
   $('#setTtsConc').value = s.ttsConcurrency;
   $('#setEpisodes').value = s.episodes;
   $('#setDuration').value = s.partDurationSec;
+  $('#setSceneMaxDuration').value = s.sceneMaxDurationSec;
+  $('#setSceneMinCount').value = s.sceneMinCount;
+  $('#setSceneMaxCount').value = s.sceneMaxCount;
+  $('#setScenePlanAttempts').value = s.scenePlanAttempts;
   $('#setIdeaCount').value = s.ideaCount;
   $('#setMinWords').value = s.minWords;
   $('#setMaxWords').value = s.maxWords;
@@ -1491,6 +1549,10 @@ $('#btnSaveSettings').onclick = async () => {
       ttsConcurrency: +$('#setTtsConc').value,
       episodes: +$('#setEpisodes').value,
       partDurationSec: +$('#setDuration').value,
+      sceneMaxDurationSec: +$('#setSceneMaxDuration').value,
+      sceneMinCount: +$('#setSceneMinCount').value,
+      sceneMaxCount: +$('#setSceneMaxCount').value,
+      scenePlanAttempts: +$('#setScenePlanAttempts').value,
       ideaCount: +$('#setIdeaCount').value,
       minWords: +$('#setMinWords').value,
       maxWords: +$('#setMaxWords').value,
@@ -1515,6 +1577,12 @@ $('#btnSaveSettings').onclick = async () => {
     toast('Настройки сохранены', 'ok');
   } catch (e) { toast(e.message, 'err', 8000); }
   busy($('#btnSaveSettings'), false);
+};
+
+$('#btnClearLogs').onclick = async () => {
+  if(!confirm('Очистить все журналы сервера и экспорта?'))return;
+  try{await api('/api/logs/clear',{method:'POST',body:{}});toast('Журналы очищены','ok');}
+  catch(error){toast(error.message,'err');}
 };
 
 async function saveVoices() {
@@ -1587,15 +1655,9 @@ for (const [id,key] of [['pIdeas','ideasPrompt'],['pScript','scriptPrompt'],['pV
     } catch (e) { toast(e.message,'err'); }
   };
 }
-const mobileStories = document.createElement('button');
-mobileStories.className = 'btn btn-ghost btn-sm mobile-stories-toggle';
-mobileStories.textContent = 'Мои истории ▾';
-mobileStories.setAttribute('aria-expanded', 'false');
-mobileStories.onclick = () => {
-  const open = $('#sidebar').classList.toggle('mobile-stories-open');
-  mobileStories.setAttribute('aria-expanded', String(open));
-};
-$('#btnNewStory').after(mobileStories);
+$('#btnProjects').onclick = () => showTab('library');
+$('#topSettings').onclick = () => showTab('settings');
+$('#projectSwitch').onchange = async e => { try { await openStory(+e.target.value); showTab('content'); } catch(error) { toast(error.message,'err'); } };
 function fillModelSelects(preserve = false) {
   window.dispatchEvent(new CustomEvent('studio-models'));
   for (const [id, key] of [['setChatModel','chatModel'], ['setAnimModel','animModel']]) {
@@ -1775,15 +1837,15 @@ $('#btnNewStory').onclick = async () => {
   const r = await api('/api/stories', { method: 'POST', body: { title: 'Новая история' } });
   await openStory(r.id);
   showTab('content');
-  showStep(1);
+  showStep(2);
   $('#projTitle').textContent = 'Новая история';
-  toast('История создана — генерируем идеи', 'ok');
+  toast('Проект создан', 'ok');
 };
 
 $('#btnReloadStories').onclick = () => loadStories();
 
 $$('.nav-item').forEach((b) => b.onclick = () => showTab(b.dataset.tab));
-$$('.step').forEach((b) => b.onclick = () => showStep(+b.dataset.step));
+  $$('.step').forEach((b) => b.onclick = () => { if (!S.story) return showTab('library'); showTab('content'); showStep(+b.dataset.step); });
 $$('[data-close]').forEach((b) => b.onclick = () => b.closest('.modal').hidden = true);
 $$('.modal').forEach((m) => m.onclick = (e) => { if (e.target === m) m.hidden = true; });
 
@@ -1805,6 +1867,7 @@ document.addEventListener('keydown', (e) => {
       await openStory(saved);
     }
     await loadCurrentAnim();
+    showTab('library');
     status('Готов');
   } catch (e) {
     status('Ошибка', 'err');

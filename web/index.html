@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Конвейер историй · 9:16</title>
-<link rel="stylesheet" href="/styles.css">
+<title>Story Studio</title>
+<link rel="stylesheet" href="/styles.css?v=2">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>🎬</text></svg>">
 </head>
 <body>
@@ -16,56 +16,33 @@
     <header class="brand">
       <div class="brand-mark">9:16</div>
       <div class="brand-text">
-        <b>Конвейер историй</b>
-        <span>сюжет → сценарий → анимация → озвучка</span>
+        <b>Story Studio</b>
+        <span>короткие видео</span>
       </div>
     </header>
 
     <button id="btnNewStory" class="btn btn-primary btn-block">
-      <span>＋</span> Новая история
+      <span>＋</span> Новый проект
     </button>
-
-    <div class="side-section">
-      <div class="side-title">
-        <span>Мои истории</span>
-        <button id="btnReloadStories" class="icon-btn" title="Обновить">⟳</button>
-      </div>
-      <div id="storyList" class="story-list"></div>
-    </div>
 
     <nav class="side-nav">
       <button class="nav-item is-active" data-tab="content">
-        <i>✦</i><span>Генерация контента</span>
+        <i>✦</i><span>Текущий проект</span>
       </button>
       <button class="nav-item" data-tab="library">
-        <i>▤</i><span>Библиотека</span>
+        <i>▤</i><span>Проекты</span>
       </button>
       <button class="nav-item" data-tab="settings">
         <i>⚙</i><span>Настройки</span>
       </button>
     </nav>
-
-    <div id="statusBar" class="status-bar">
-      <span class="dot"></span><span id="statusText">Готов</span>
-      <button id="btnLogout" class="icon-btn" title="Выйти" style="margin-left:auto">⏻</button>
-    </div>
-  </aside>
-
-  <!-- ======================= ОСНОВНАЯ ОБЛАСТЬ ======================= -->
-  <main id="main">
-
-    <!-- ---------- ХЛЕБНЫЕ КРОШКИ + ШАПКА ПРОЕКТА ---------- -->
-    <div id="projectBar" class="project-bar" hidden>
-      <div class="crumbs">
-        <b id="projTitle">—</b>
-        <span id="projMeta" class="muted"></span>
-      </div>
+    <div class="side-title">Рабочая область</div>
       <div class="steps" id="steps">
         <span class="step is-done"  data-step="1"><i>1</i>Идеи</span>
         <span class="step-line"></span>
         <span class="step" data-step="2"><i>2</i>Сценарий</span>
         <span class="step-line"></span>
-        <span class="step" data-step="3"><i>3</i>План и элементы</span>
+        <span class="step" data-step="3"><i>3</i>Стиль</span>
         <span class="step-line"></span>
         <span class="step" data-step="4"><i>4</i>Анимация</span>
         <span class="step-line"></span>
@@ -76,7 +53,27 @@
         <span class="step" data-step="8"><i>✎</i>Субтитры</span>
         <span class="step" data-step="7"><i>7</i>Видео</span>
       </div>
+    <div class="side-section" hidden>
+      <button id="btnReloadStories" class="icon-btn" title="Обновить">⟳</button>
+      <div id="storyList" class="story-list"></div>
     </div>
+    <div id="statusBar" class="status-bar">
+      <span class="dot"></span><span id="statusText">Готов</span>
+      <button id="btnLogout" class="icon-btn" title="Выйти" style="margin-left:auto">⏻</button>
+    </div>
+  </aside>
+
+  <main id="main">
+    <header id="projectBar" class="project-bar">
+      <div class="crumbs">
+        <button id="btnProjects" class="crumb-home" type="button">Проекты</button>
+        <span id="crumbSeparator" hidden>/</span>
+        <b id="projTitle" hidden>—</b>
+        <span id="projMeta" class="muted" hidden></span>
+      </div>
+      <select id="projectSwitch" aria-label="Переключить проект" hidden></select>
+      <button class="btn btn-ghost btn-sm" id="topSettings" type="button">Настройки</button>
+    </header>
 
     <!-- ============================================================ -->
     <!-- ВКЛАДКА: ГЕНЕРАЦИЯ КОНТЕНТА                                -->
@@ -123,8 +120,9 @@
             <textarea id="topic" rows="2" placeholder="Вставьте идею или опишите тему своими словами"></textarea>
           </label>
           <div class="script-actions">
-            <label class="field"><span>Детали и пожелания к сценарию (необязательно)</span><textarea id="scriptDetails" rows="5" maxlength="12000" placeholder="Например: герой — студент Артём; действие в современном городе. Остановка времени длится ровно секунду, способность нельзя использовать подряд. Добавь бытовой юмор, без мистики. В третьей части — добрый финал."></textarea><small class="muted">Будут учтены во всех трёх частях. Можно указать персонажей, правила мира, обязательные события, финал и запреты.</small></label>
-            <button id="btnGenScript" class="btn btn-primary">Написать сценарий — 3 части</button>
+            <label class="field"><span id="partDescriptionLabel">Пожелания к части 1 · необязательно</span><textarea id="scriptDetails" rows="3" maxlength="12000" placeholder="Что должно произойти в этой части? Персонажи, события, настроение…"></textarea></label>
+            <div class="two-col part-length"><label class="field"><span>Слов от</span><input id="partMinWords" type="number" min="50" max="600" value="120"></label><label class="field"><span>до</span><input id="partMaxWords" type="number" min="50" max="600" value="180"></label></div>
+            <button id="btnGenScript" class="btn btn-primary">Написать часть 1</button>
             <div id="scriptProgress" class="generation-progress" hidden>
               <div class="generation-progress-head"><b id="scriptProgressTitle">Сценарий</b><span id="scriptProgressPercent">0%</span></div>
               <div class="render-progress"><div id="scriptProgressBar"></div></div>
@@ -143,18 +141,18 @@
       </div>
 
       <div class="panel" data-panel="style">
-        <div class="panel-head"><h2>План, стиль и элементы</h2><p>Сначала подготовьте персонажей, локации и предметы. Проверьте версии и утвердите элементы до создания движения.</p></div>
+          <div class="panel-head"><h2>Стиль</h2><p>Выберите единый визуальный язык ролика и подготовьте его для анимации.</p></div>
         <button class="btn btn-ghost" id="btnBackToScript">← К сценарию: выбрать финальную версию</button>
         <div id="styleEditor"></div>
         <p id="styleStatus" class="muted tiny" role="status" aria-live="polite"></p>
         <section id="studioWorkspace" class="studio-workspace">
-          <div class="panel-head"><h2>Студия элементов</h2><p>План → рисунки со стандартным скелетом → проверка и утверждение → движение. Исправления сохраняются новыми версиями.</p></div>
+          <div class="panel-head"><h2>Параметры анимации</h2><p>Дополнительные параметры проекта сохраняются вместе с его версиями.</p></div>
           <div class="studio-toolbar"><label class="field"><span>ИИ планирования</span><select data-ai="studioPlan"></select></label><button id="studioPlan" class="btn btn-primary">Создать план и список элементов</button><button id="studioReload" class="btn btn-ghost">Обновить</button></div>
           <p id="studioStatus" role="status" aria-live="polite" class="muted"></p>
           <details><summary>План сцен</summary><div id="studioPlanView"></div></details>
           <div class="studio-layout">
             <aside><label class="field"><span>Элементы</span><select id="studioFilter"><option value="all">Все</option><option value="character">Персонажи</option><option value="location">Локации</option><option value="prop">Предметы</option><option value="pending">Не утверждены</option></select></label><div id="studioAssets"></div></aside>
-            <div class="studio-preview"><h3 id="studioAssetTitle">Выберите элемент из плана</h3><canvas id="studioCanvas" width="540" height="960"></canvas><div class="row-btns"><label><input id="studioSkeleton" type="checkbox" checked> Скелет и опоры</label><button id="studioResetPose" class="btn btn-ghost btn-sm">Сбросить позу</button></div><p class="muted tiny">Перетаскивайте белые точки кистей и стоп. Это тест позы, он не меняет рисунок.</p><div id="studioPoseControls"></div></div>
+             <div class="studio-preview"><h3 id="studioAssetTitle">Предпросмотр параметров</h3><canvas id="studioCanvas" width="540" height="960"></canvas><div class="row-btns"><label hidden><input id="studioSkeleton" type="checkbox" checked></label><button id="studioResetPose" class="btn btn-ghost btn-sm" hidden>Сбросить</button></div><p class="muted tiny">Предпросмотр проекта обновится после создания анимации.</p><div id="studioPoseControls"></div></div>
             <aside class="studio-properties"><label class="field"><span>Версия для просмотра</span><select id="studioVersion"></select></label><p id="studioApproval" class="muted tiny"></p><label class="field"><span>ИИ создания / исправления</span><select data-ai="studioAsset"></select></label><button id="studioGenerate" class="btn btn-primary">Нарисовать элемент</button><label class="field"><span>Что изменить? (необязательно)</span><textarea id="studioComment" rows="3" placeholder="Например: укороти руки, сохрани лицо и одежду"></textarea></label><button id="studioRepair" class="btn btn-ghost">Исправить новой версией</button><label class="field"><span>ИИ ревью элемента</span><select data-ai="studioReview"></select></label><button id="studioReview" class="btn btn-ghost">Ревью данных (необязательно)</button><pre id="studioReviewText" class="prompt-box"></pre><button id="studioApprove" class="btn btn-primary">Утвердить эту версию</button><button id="studioApprovedVersion" class="btn btn-ghost">Показать утверждённую</button></aside>
           </div>
         </section>
@@ -164,10 +162,10 @@
       <!-- ===== ШАГ 4 · АНИМАЦИЯ ===== -->
       <div class="panel" data-panel="anim">
         <section class="card studio-motion"><h2>Движение готовых элементов</h2><p>Используются только утверждённые версии. Модель задаёт ключевые позы, рисунки не меняет. Субтитры добавляются отдельно.</p><div class="studio-toolbar"><label class="field"><span>ИИ анимации</span><select data-ai="studioMotion"></select></label><button id="studioMotion" class="btn btn-primary">Создать / переделать движение</button><button id="studioPreviewMotion" class="btn btn-ghost">Предпросмотр сборки</button><button id="studioPublish" class="btn btn-primary">Сохранить ролик новой версией</button></div><label class="field"><span>Указания для движения (необязательно)</span><textarea id="studioMotionComment" rows="2"></textarea></label><p id="studioMotionStatus" class="muted" role="status"></p></section>
-        <details class="legacy-generation"><summary>Прежний режим: генерация всей графики кодом (без гарантии скелета)</summary>
+         <section class="animation-controls">
         <div class="panel-head">
           <h2>Анимация выбранной части</h2>
-          <p>Общий план → до трёх сцен параллельно → сборка ролика. Ревью всей анимации — отдельно, по желанию.</p>
+           <p>Создайте анимацию выбранной части и проверьте результат в большом предпросмотре.</p>
         </div>
 
         <div class="gen-bar">
@@ -197,8 +195,7 @@
           <span id="animationReferenceHint" class="muted tiny">Без референса — анимация по сценарию и выбранному стилю.</span>
         </div>
         <p id="motionStyleHint" class="muted tiny" role="status"></p>
-        <p class="muted tiny">Единый стиль: кинематографичный векторный Web 2D — Canvas-композитинг и inline SVG path-формы, живые персонажи, контактные тени, глубина и движущийся фон. Аудит отклоняет статичную сцену с одним zoom. Three.js не подключается: в текущем standalone-плеере нет его bundle.</p>
-          <p class="muted tiny">До трёх сцен генерируются одновременно по общему плану и стилю, без автоматического ревью и доработок. Готовые сцены доступны в предпросмотре; после ошибки можно продолжить. При сборке выполняется локальная техническая проверка. Ревью всего ролика запускается только по кнопке «Ревью всей анимации (необязательно)» — его можно пропустить. План и код — до 64 000 токенов на ответ; ожидание — до 24 минут. Озвучка — на следующем шаге. Экспорт: серверный MP4, 1080×1920, 60 FPS.</p>
+           <p class="muted tiny">Анимация создаётся в выбранном визуальном стиле. После генерации её можно просмотреть, озвучить и экспортировать.</p>
         <div id="animProgress" class="generation-progress" hidden>
           <div class="generation-progress-head"><b id="animProgressTitle">Sonnet работает</b><span id="animProgressTime">0:00</span></div>
           <div class="render-progress"><div id="animProgressBar"></div></div>
@@ -211,7 +208,7 @@
           <details class="job-prompt"><summary>Режиссёрский план и проверка черновика</summary><pre id="motionStoryboard" class="prompt-box"></pre><pre id="motionReview" class="prompt-box"></pre></details>
         </div>
 
-        </details>
+         </section>
         <div class="anim-stage">
           <div class="phone">
             <div class="phone-screen">
@@ -239,7 +236,7 @@
 
             <div class="card">
               <h3>Версии анимации</h3>
-              <button id="btnReviewAnim" class="btn btn-ghost btn-sm">Ревью всей анимации (необязательно)</button>
+               <button id="btnReviewAnim" class="btn btn-ghost btn-sm" hidden>Проверить анимацию</button>
               <pre id="manualAnimReview" class="prompt-box" role="status" aria-live="polite"></pre>
               <div id="animVersions" class="versions"></div>
               <details class="animation-editor"><summary>Изменить HTML текущей версии</summary><textarea id="animSourceEditor" rows="12" spellcheck="false"></textarea><div class="row-btns"><button id="btnLoadAnimSource" class="btn btn-ghost btn-sm">Загрузить исходник</button><button id="btnSaveAnimSource" class="btn btn-primary btn-sm">Сохранить новой версией</button></div><p id="animEditStatus" class="muted tiny"></p></details>
@@ -249,7 +246,7 @@
       </div>
 
       <div class="panel" data-panel="cues"><div class="panel-head"><h2>Реплики и голоса</h2><p>Проверьте таймкоды и назначьте голоса для выбранной части.</p></div><div id="cuesEditor"></div></div>
-      <div class="panel" data-panel="subtitles"><div class="panel-head"><h2>Субтитры — отдельный инструмент</h2><p>Без ИИ. Только одна строка снизу. Длинные реплики автоматически делятся на последовательные фрагменты по фактической ширине текста. После изменения озвучки проверьте таймкоды.</p></div><div id="subtitlePlayerSlot"></div><div class="card subtitle-settings"><label><input id="subsEnabled" type="checkbox"> Показывать субтитры</label><label class="field"><span>Шрифт</span><select id="subsFont"><option value="sans-serif">Без засечек</option><option value="serif">С засечками</option></select></label><label class="field"><span>Размер</span><input id="subsSize" type="number" min="14" max="48" value="26"></label><label class="field"><span>Отступ снизу</span><input id="subsBottom" type="number" min="20" max="200" value="65"></label><label class="field"><span>Текст</span><input id="subsColor" type="color" value="#ffffff"></label><label class="field"><span>Подложка</span><input id="subsBackground" type="color" value="#080d19"></label><label class="field"><span>Обводка</span><input id="subsOutlineColor" type="color" value="#000000"></label><label><input id="subsBox" type="checkbox" checked> Подложка</label><label><input id="subsOutline" type="checkbox" checked> Обводка</label><label><input id="subsBold" type="checkbox" checked> Жирный</label></div><div class="row-btns"><button id="subsFromCues" class="btn btn-ghost">Взять реплики текущего ролика</button><button id="subsSave" class="btn btn-primary">Сохранить оформление и таймкоды</button></div><p id="subsStatus" class="muted" role="status"></p><div id="subsCues"></div><p class="muted tiny">Для роликов новой студии настройки применяются к текущему предпросмотру и экспорту. Встроенные субтитры старых HTML-роликов автоматически не удаляются.</p></div>
+       <div class="panel" data-panel="subtitles"><div class="panel-head"><h2>Субтитры</h2><p>Оформление и таймкоды субтитров для текущего ролика. ИИ не используется.</p></div><div id="subtitlePlayerSlot"></div><div class="card subtitle-settings"><label><input id="subsEnabled" type="checkbox"> Показывать субтитры</label><label class="field"><span>Шрифт</span><select id="subsFont"><option value="sans-serif">Без засечек</option><option value="serif">С засечками</option></select></label><label class="field"><span>Размер</span><input id="subsSize" type="number" min="14" max="48" value="26"></label><label class="field"><span>Отступ от нижнего края, px</span><input id="subsBottom" type="number" min="20" max="200" value="150"></label><label class="field"><span>Текст</span><input id="subsColor" type="color" value="#ffffff"></label><label class="field"><span>Подложка</span><input id="subsBackground" type="color" value="#080d19"></label><label class="field"><span>Обводка</span><input id="subsOutlineColor" type="color" value="#000000"></label><label><input id="subsBox" type="checkbox" checked> Подложка</label><label><input id="subsOutline" type="checkbox" checked> Обводка</label><label><input id="subsBold" type="checkbox" checked> Жирный</label></div><div class="row-btns"><button id="subsFromCues" class="btn btn-ghost">Загрузить реплики</button><button id="subsSave" class="btn btn-primary">Сохранить оформление</button></div><p id="subsStatus" class="muted" role="status"></p><div id="subsCues"></div></div>
 
       <!-- ===== ШАГ 4 · ОЗВУЧКА ===== -->
       <div class="panel" data-panel="voice">
@@ -257,9 +254,11 @@
           <h2>Озвучка</h2>
           <p>Модель разметила ударения сама — прописными на ударных слогах. Проверьте распределение голосов, поправьте текст при необходимости.</p>
         </div>
+        <div id="narratorControls" class="narrator-controls"></div>
         <div id="voiceTable" class="voice-table"></div>
         <div class="sticky-bar">
           <span id="voiceSummary" class="muted"></span>
+          <span id="voiceDuration" class="voice-duration" hidden></span>
           <button id="btnTts" class="btn btn-primary">Озвучить / продолжить недостающие</button>
           <button id="btnCancelTts" class="btn btn-ghost" hidden>Остановить после реплики</button>
         </div>
@@ -298,10 +297,9 @@
     <!-- ============================================================ -->
     <section class="tab" data-tab="library">
       <div class="panel-head">
-        <h2>Библиотека</h2>
-        <p>Все истории и их состояние. Нажмите, чтобы продолжить с любого шага.</p>
+        <h2>Проекты</h2>
       </div>
-      <div class="gen-bar"><input id="librarySearch" placeholder="Поиск истории…" aria-label="Поиск истории"><select id="libraryFilter" aria-label="Фильтр историй"><option value="all">Все истории</option><option value="script">Со сценарием</option><option value="anim">С анимацией</option><option value="voice">С озвучкой</option><option value="unfinished">Незавершённые</option></select></div>
+      <div class="project-filters"><input id="librarySearch" placeholder="Поиск проекта…" aria-label="Поиск проекта"><select id="libraryFilter" aria-label="Фильтр проектов"><option value="all">Все проекты</option><option value="script">Со сценарием</option><option value="anim">С анимацией</option><option value="voice">С озвучкой</option><option value="unfinished">Незавершённые</option></select></div>
       <div class="lib-grid" id="libGrid"></div>
     </section>
 
@@ -354,6 +352,15 @@
             <label class="field"><span>Высота кадра</span><input type="number" id="setCH" min="640" max="1920" step="20"></label>
           </div>
           <p id="ratioHint" class="muted tiny"></p>
+          <details class="animation-limits"><summary>Анимация · ограничения и повторы</summary>
+            <p class="muted tiny">Для длинной озвучки допустимое число сцен увеличивается автоматически, чтобы покрыть весь ролик.</p>
+            <label class="field"><span>Максимум секунд на сцену</span><input type="number" id="setSceneMaxDuration" min="3" max="120" step="1"></label>
+            <label class="field"><span>Минимум сцен</span><input type="number" id="setSceneMinCount" min="1" max="100" step="1"></label>
+            <label class="field"><span>Обычный максимум сцен</span><input type="number" id="setSceneMaxCount" min="1" max="200" step="1"></label>
+            <label class="field"><span>Попыток исправления плана</span><input type="number" id="setScenePlanAttempts" min="1" max="5" step="1"></label>
+          </details>
+          <button id="btnClearLogs" type="button" class="btn btn-ghost btn-sm">Очистить все журналы</button>
+          <p class="muted tiny">Очищает журнал сервера и журналы экспорта. Во время экспорта очистка недоступна.</p>
         </div>
 
         <div class="card card-wide">
@@ -436,5 +443,9 @@
 <script src="/content-profile.js"></script>
 <script src="/audio-editor.js"></script>
 <script src="/export-client.js"></script>
+<script src="/model-picker.js"></script>
+<script src="/workspace-layout.js"></script>
+<script src="/speech-workflow.js?v=2"></script>
+<script src="/stage-sort.js?v=2"></script>
 </body>
 </html>
