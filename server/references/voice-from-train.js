@@ -17,13 +17,14 @@ const st=Array.from({length:18},(_,i)=>`<circle cx="${(i*97+30)%450}" cy="${(i*5
 return `<rect width="450" height="800" fill="url(#sky)"/>${st}<circle cx="322" cy="187" r="86" fill="url(#glow)"/><circle cx="322" cy="187" r="54" fill="#c8cdb7"/><ellipse cx="${f((T*4*R+60)%600-100)}" cy="175" rx="120" ry="15" fill="#101a28" opacity=".7"/><path d="M0 304Q140 230 450 311V800H0" fill="#12222a"/>${woods(T,off,500,90,'#0f1f27',.25)}<ellipse cx="${f((T*7*R)%700-120)}" cy="520" rx="200" ry="22" fill="#8fa7b0" opacity=".07"/>${woods(T,off,560,140,'#112428',.55)}${woods(T,off,640,215,'#0a1619',1.1,9)}<ellipse cx="${f(560-(T*9*R)%700)}" cy="610" rx="220" ry="26" fill="#8fa7b0" opacity=".06"/>`}
 
 /* ---- человек: пропорции фиксированы, руки на IK, дыхание, моргание, речь ---- */
+/* limb: sd выбирает сторону локтя. Ось Y вниз: левая на экране рука sd=1, правая sd=-1 — локти вниз и наружу. */
 const LOOK={max:{h:'#1e232b',sk:'#c89d84',top:'#526b6e',bot:'#273240'},bro:{h:'#3b2f26',sk:'#d0a58b',top:'#8a7b52',bot:'#2f3a47'},cond:{h:'#2b2224',sk:'#d1ab96',top:'#344f59',bot:'#26363f',f:1},mom:{h:'#3a2a2a',sk:'#c9a089',top:'#a3614d',bot:'#3a3140',f:1,long:1}};
 function limb(sx,sy,hx,hy,a,b,sd,col,w){const dx=hx-sx,dy=hy-sy,d=Math.min(Math.hypot(dx,dy),a+b-1)||1,an=Math.atan2(dy,dx),k=Math.acos(cl((a*a+d*d-b*b)/(2*a*d),-1,1)),e=an+sd*k,ex=sx+a*C(e),ey=sy+a*S(e),x=sx+d*C(an),y=sy+d*S(an);
 return[`<path d="M${f(sx)} ${f(sy)}L${f(ex)} ${f(ey)}L${f(x)} ${f(y)}" fill="none" stroke="${col}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`,x,y]}
 function P(T,o){
 const L=LOOK[o.k],ph=o.ph||0,sk=o.pale?'#dccfb6':L.sk,b=R*S(T*2.2+ph)*1.6,bl=(o.shut||(T+ph*1.7)%3.9<.13)?1:0,
 mo=o.talk?.15+.85*Math.abs(S(T*13+ph)*S(T*5+ph)):(o.mo||0),lx=o.lx||0,br=o.br||0,H=o.hand||[-52,-132,52,-132],
-A=limb(-40,-250,H[0],H[1],64,58,-1,L.top,22),B=limb(40,-250,H[2],H[3],64,58,1,L.top,22),
+A=limb(-40,-250,H[0],H[1],64,58,1,L.top,22),B=limb(40,-250,H[2],H[3],64,58,-1,L.top,22),
 hand=p=>`<circle cx="${f(p[1])}" cy="${f(p[2])}" r="10" fill="${sk}"/>`,
 legs=o.legs===0?'':(L.f?`<path d="M-17 -64V-12M17 -64V-12" stroke="#1c2630" stroke-width="19" stroke-linecap="round"/><path d="M-36 -146L-48 -60Q0 -48 48 -60L36 -146Z" fill="${L.bot}"/>`:`<path d="M-17 -148L-18 -14M17 -148L18 -14" stroke="${L.bot}" stroke-width="28" stroke-linecap="round"/>`)+'<rect x="-34" y="-13" width="30" height="13" rx="6" fill="#0f141a"/><rect x="4" y="-13" width="30" height="13" rx="6" fill="#0f141a"/>',
 back=L.long?`<path d="M-31 -296Q-42 -236 -26 -224H26Q42 -236 31 -296Z" fill="${L.h}"/>`:(o.k==='cond'?`<ellipse cy="-276" rx="19" ry="12" fill="${L.h}"/>`:''),

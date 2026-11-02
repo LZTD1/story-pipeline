@@ -365,32 +365,9 @@
         </div>
 
         <div class="card card-wide">
-          <h3>Промпты <span class="muted tiny">цифры подставляются из настроек выше</span></h3>
-
-          <details open>
-            <summary>Промпт генерации идей</summary>
-            <textarea id="pIdeas" rows="9" class="mono-area"></textarea>
-          </details>
-
-          <details>
-            <summary>Промпт генерации сценария</summary>
-            <textarea id="pScript" rows="14" class="mono-area"></textarea>
-          </details>
-
-          <details>
-            <summary>Промпт режиссёра озвучки (выбор голосов)</summary>
-            <textarea id="pVoice" rows="7" class="mono-area"></textarea>
-          </details>
-
-          <details>
-            <summary>Промпт стиля анимации</summary>
-            <textarea id="pStyle" rows="6" class="mono-area"></textarea>
-          </details>
-
-          <details>
-            <summary>Промпт генерации SVG-анимации</summary>
-            <textarea id="pSvg" rows="12" class="mono-area"></textarea>
-          </details>
+          <h3>Промпты <span class="muted tiny">все запросы к моделям по этапам; {переменные} подставляются автоматически, пустое поле — стандартный текст</span></h3>
+          <input type="search" id="promptFilter" placeholder="Найти промпт по названию или тексту">
+          <div id="promptGroups" class="prompt-groups"><p class="muted tiny">Загрузка промптов…</p></div>
         </div>
 
         <div class="card card-wide">

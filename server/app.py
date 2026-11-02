@@ -27,6 +27,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import auth
+import prompts
 import motion
 import scene_pipeline
 import voice_first
@@ -61,102 +62,7 @@ DEFAULT_VOICES = [
     ("b8eb94494a8f4f698201f5d14f70f535", "Женский 2", "женский", "второй"),
 ]
 
-# Шаблоны промптов живут в server/prompts.py и редактируются из вкладки «Настройки».
-
-DEFAULT_IDEAS_PROMPT = (
-    "Придумай {count} оригинальных идей для коротких напряжённых историй "
-    "в жанре {genre}; каждая идея должна начинаться с цепляющего заголовка в формате "
-    "«Если [опасная ситуация] застала вас в [необычное место] — никогда не "
-    "[интуитивное, но смертельно опасное действие]», не обязательно использовать "
-    "зомби-апокалипсис; действие должно происходить в понятной, но необычной локации, "
-    "герой должен оказаться в ловушке с ограниченным временем и ресурсами, "
-    "а главный конфликт — постепенно раскрывать пугающую тайну или неожиданное правило "
-    "выживания. Выведи только названия идей без описаний и разбиения на части. "
-    "Стиль — кинематографичный, реалистичный, атмосферный "
-    "и подходящий для вирусных коротких видео."
-)
-
-DEFAULT_SCRIPT_PROMPT = (
-    "Напиши напряжённый кинематографичный сценарий для короткого видео по теме: "
-    "«{topic}». Раздели историю ровно на 3 части: «Часть 1», «Часть 2» и «Часть 3». "
-    "Каждая часть должна быть написана в стиле атмосферного триллера или мистической "
-    "истории, простым и выразительным языком, подходящим для закадровой озвучки. "
-    "Начни с сильной цепляющей фразы, сразу обозначь опасную ситуацию, главного героя, "
-    "место действия и правило, нарушение которого может привести к смерти. "
-    "В первой части постепенно создай напряжение и закончи неожиданным клиффхэнгером; "
-    "во второй части усложни ситуацию, раскрой новые детали угрозы, добавь ложную разгадку "
-    "и закончи ещё более сильным поворотом; в третьей части покажи кульминацию, объясни "
-    "природу опасности или намеренно оставь часть тайны нераскрытой, добавь неожиданный "
-    "финальный поворот и последнюю пугающую фразу. Используй короткие абзацы, динамичный "
-    "темп, конкретные детали, звуки, действия и визуальные образы. Не начинай с длинных "
-    "описаний, не перегружай текст диалогами и не используй банальные фразы. "
-    "Каждая часть должна заканчиваться отдельной строкой в формате: «Титры: Часть 2 — "
-    "[короткая интригующая фраза]» или «Титры: Конец». Объём каждой части — примерно "
-    "{min_words}–{max_words} слов."
-)
-
-DEFAULT_VOICE_DIRECTOR_PROMPT = (
-    "Ты — режиссёр озвучки атмосферных коротких историй. Ниже дан нумерованный список реплик "
-    "и доступные голоса. Распредели голос по КАЖДОЙ реплике. Голоса: {voices}. "
-    "Правила: ровно одна реплика — один голос; реплики одного персонажа должны звучать одним и "
-    "тем же голосом; повествование (текст без прямой речи) отдай диктору; реплики героев — "
-    "геройским голосам; реплики посторонних (радио, шёпот, монстр) — вторым голосом. "
-    "ВАЖНО: если в сценарии есть прямая речь — не отдавай весь текст одному диктору, чередуй "
-    "голоса, иначе озвучка станет монотонной. "
-    "Верни ТОЛЬКО JSON-массив вида [{{\"cue\": 1, \"voice\": \"<id>\"}}], где cue — номер реплики "
-    "из нумерованного списка, а voice — точный id голоса. Элементов должно быть ровно столько, "
-    "сколько реплик."
-)
-
-DEFAULT_SHOTLIST_PROMPT = (
-    "Ты — режиссёр анимации. По сценарию Части 1 ниже составь покадровый план: "
-    "сколько сцен, что происходит в каждой, какие реплики звучат в ней, какие эффекты. "
-    "Формат — ТОЛЬКО JSON."
-)
-
-DEFAULT_SVG_PROMPT = (
-    "Ты — motion-дизайнер и front-end разработчик. Напиши ПОЛНЫЙ самодостаточный HTML-файл "
-    "с анимационной короткой историей. Требования: "
-    "1. Формат вертикальный 9:16, область рисования 540x960 CSS-пикселей. "
-    "2. Никаких внешних файлов, шрифтов, картинок и CDN: вся графика — инлайновый SVG или canvas. "
-    "3. Вся анимация процедурная, привязана к переменной времени t (секунды от 0 до {duration}), "
-    "рендер через requestAnimationFrame. Никаких CSS-анимаций, не зависящих от t. "
-    "4. Сценарий разбит на последовательность сцен, смена сцен по времени. "
-    "5. Звук синтезируется через Web Audio API (шум, осцилляторы, фильтры) — никаких аудиофайлов. "
-    "Звук запускается только по жесту пользователя и имеет переключатель mute. "
-    "6. Арт-дирекшен: красивая кинематографичная 2D motion-иллюстрация, похожая на тщательно "
-    "нарисованный кадр мультфильма или графического романа, а не набор геометрических заготовок. "
-    "Ограниченная согласованная палитра 5–8 цветов, выразительный контраст света, мягкие градиенты, "
-    "аккуратные тени, атмосферный фон, 3–5 слоёв глубины и чёткая иерархия: фон, окружение, персонажи, "
-    "передний план, субтитры. Каждый кадр имеет один главный фокус и читаемый силуэт. "
-    "Сохраняй одинаковые дизайн, пропорции, одежду и цвета персонажей во всех сценах. "
-    "Персонажи дышат, моргают, меняют позу, двигают руками и взаимодействуют с предметами; "
-    "окружение живёт через воду, ткань, дым, дождь, свет и параллакс. "
-    "7. Не добавляй титульные карточки, финальные титры и служебные надписи. "
-    "8. Весь код в одном файле, без импортов и внешних зависимостей. "
-    "9. В конце файла обязательно определи массив: const CUES = [{key:'c1', start:0, end:4.5, text:'…'}], "
-    "где key уникален, start/end — таймкоды в секундах, а text — ТОЧНЫЙ текст реплики "
-    "для закадровой озвучки, с заглавными буквами на ударных слогах (например: «Он прЫгал кАк зАяц»). "
-    "Реплики повторяют текст сценария дословно и заполняют всю длительность ролика. "
-    "10. ОБЯЗАТЕЛЬНО определи window.STA_RENDER = function(t){...} — рисует ОДИН кадр на момент t. "
-    "Функция чистая: при одинаковом t результат одинаковый. "
-    "11. ОБЯЗАТЕЛЬНО определи window.STA_CUES = function(){ return CUES; }. "
-    "12. Объяви window.STA_DURATION = {duration} и window.STA_SFX = {toggle: function(){…}} для mute. "
-    "Верни ТОЛЬКО код HTML без markdown-ограничителей и без пояснений."
-)
-DEFAULT_STYLE_PROMPT = (
-    "Создай конкретный арт-бриф для вертикальной 2D motion-иллюстрации. "
-    "Опиши: название стиля; палитру из 5–8 HEX-цветов с назначением каждого; "
-    "силуэты и пропорции персонажей; лица, одежду и отличительные детали; "
-    "окружение и материалы; передний, средний и задний план; направление света, "
-    "тени и атмосферу; правила композиции камеры; плавные движения персонажей и среды; "
-    "типографику субтитров. Стиль должен напоминать цельный кадр качественного "
-    "анимационного короткометражного фильма, а не набор простых иконок. "
-    "Персонажи должны оставаться узнаваемыми между сценами. "
-    "Укажи, каких эффектов и визуальных ошибок избегать: плавающие конечности, "
-    "ломаная анатомия, случайные детали, перегруженные фильтры, глитч и тряска. "
-    "Стиль должен быть реализуем в одном Canvas 2D или SVG без внешних ресурсов. До 220 слов."
-)
+# Все промпты моделей живут в server/prompts.py и редактируются из вкладки «Настройки».
 
 
 def now() -> str:
@@ -191,16 +97,12 @@ DEFAULT_SETTINGS = {
     "ttsConcurrency": 3,
     "ttsAttempts": 3,
     "targetSpeed": 1.0,
-    "ideasPrompt": DEFAULT_IDEAS_PROMPT,
-    "scriptPrompt": DEFAULT_SCRIPT_PROMPT,
-    "voiceDirectorPrompt": DEFAULT_VOICE_DIRECTOR_PROMPT,
-    "shotlistPrompt": DEFAULT_SHOTLIST_PROMPT,
-    "svgPrompt": DEFAULT_SVG_PROMPT,
-    "stylePrompt": DEFAULT_STYLE_PROMPT,
     "styleDirection": "",
     "canvasWidth": 540,
     "canvasHeight": 960,
 }
+# Промпты: ключи настроек = ключи prompts.PROMPTS, значения по умолчанию — стандартные тексты.
+DEFAULT_SETTINGS.update(prompts.defaults())
 
 
 def load_settings() -> dict:
@@ -227,15 +129,25 @@ def get_settings() -> dict:
         return dict(_settings_cache)
 
 
+# Позднее связывание: тесты и рабочий код подменяют get_settings, промпты читают актуальные настройки.
+prompts.configure(lambda: get_settings())
+
+
+def stored_settings(values: dict) -> dict:
+    """Промпты, совпадающие со стандартными, не сохраняются: обновления текстов по умолчанию доходят до пользователя."""
+    return {k: values[k] for k in DEFAULT_SETTINGS
+            if k in values and not (k in prompts.DEFAULTS and prompts.is_default(k, values[k]))}
+
+
 def save_settings(patch: dict) -> dict:
     global _settings_cache
     with _settings_lock:
         _settings_cache.update(load_settings())
         for k, v in patch.items():
             if k in DEFAULT_SETTINGS:
-                _settings_cache[k] = v
+                _settings_cache[k] = prompts.DEFAULTS[k] if k in prompts.DEFAULTS and prompts.is_default(k, v) else v
         data = {k: _settings_cache[k] for k in DEFAULT_SETTINGS}
-        SETTINGS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+        SETTINGS_PATH.write_text(json.dumps(stored_settings(data), ensure_ascii=False, indent=2), "utf-8")
         return dict(data)
 
 
@@ -335,11 +247,7 @@ def fresh_generation_messages(messages: list[dict]) -> list[dict]:
     result = [dict(message) for message in messages]
     for message in reversed(result):
         if message.get('role') == 'user' and isinstance(message.get('content'), str):
-            message['content'] += (
-                '\n\nСлужебный идентификатор новой генерации: ' + secrets.token_hex(16) +
-                '. Создай новый самостоятельный вариант, строго соблюдая требования выше. '
-                'Идентификатор не включай в ответ, HTML, реплики или сюжет.'
-            )
+            message['content'] += '\n\n' + prompts.render('freshGenerationPrompt', id=secrets.token_hex(16))
             break
     return result
 
@@ -841,9 +749,9 @@ def generate_script_job(sid, topic, job_id):
                 prompt = build_script_part_prompt(s, topic, part, previous)
                 details = SCRIPT_JOBS[job_id].get('details', '')
                 if details:
-                    prompt += '\n\nПОЖЕЛАНИЯ АВТОРА К ЭТОЙ ЧАСТИ:\n' + details
+                    prompt += '\n\n' + prompts.render('scriptDetailsPrompt', s, details=details)
                 if feedback:
-                    prompt += '\nПредыдущий вариант не принят. Исправь только это:\n' + feedback
+                    prompt += '\n' + prompts.render('scriptRetryPrompt', s, errors=feedback)
                 update(part=part, attempt=attempt, prompt=prompt,
                        message=f'Пишем часть {part} · попытка {attempt}/3')
                 started = time.monotonic()
@@ -905,135 +813,14 @@ def generate_animation(sid, part, style, extra, job_id):
             ANIMATION_WORKERS.discard(job_id)
 
 
-def generate_animation_legacy(sid, part, style, extra, job_id):
-    """Фоновая задача: состояние доступно даже после обновления страницы."""
-    def update(**values):
-        with ANIMATION_JOB_LOCK:
-            if ANIMATION_JOBS[job_id]['status'] == 'cancelled':
-                raise InterruptedError('Задача отменена')
-            ANIMATION_JOBS[job_id].update(values, updatedAt=now())
-            persist_job(ANIMATION_JOBS[job_id])
-    try:
-        update(status="running", stage="preparing", message="Подготовка сценария и промпта")
-        s = get_settings()
-        fin = latest_final(sid, part)
-        if not fin:
-            raise ValueError(f"Выберите финальный сценарий Части {part}")
-        options = motion.normalize_options(ANIMATION_JOBS[job_id])
-        system = motion.system_prompt()
-        model = s['animModel']
-        brief = motion.style_brief(options) + '\nУТОЧНЕНИЯ АВТОРА:\n' + style
-        if extra:
-            brief += '\nДОПОЛНИТЕЛЬНОЕ УКАЗАНИЕ:\n' + extra
-        plan_prompt = motion.planning_prompt(fin['body'], brief, float(s['partDurationSec']))
-        update(stage='planning', model=model, planningPrompt=plan_prompt, systemPrompt=system,
-               message='vizavi_motion: концепция и 3 варианта постановки для каждой сцены.')
-        plan = call_sonnet([{'role': 'user', 'content': plan_prompt}], system=system,
-                            model=model, max_tokens=64000, timeout=1440)
-        update(storyboard=plan)
-        prompt = build_svg_prompt(s, fin["body"], style, float(s["partDurationSec"]), part)
-        prompt += '\n\nПРИОРИТЕТ ВЫБРАННОГО ПРЕСЕТА: правила палитры, материалов, фактур и пластики ниже важнее общих '
-        prompt += 'требований к кинематографичной 2D-иллюстрации выше. Для кинетической типографики разрешены крупные слова '
-        prompt += 'только из сценария, без названий и служебных надписей.\n' + brief + '\n\nРЕЖИССЁРСКИЙ ПЛАН:\n' + plan
-        if extra:
-            prompt += f"\n\nВАЖНО: {extra}"
-        update(prompt=prompt, message='Промпт подготовлен. Отправляем запрос модели.')
-        update(stage='generating', message='vizavi_motion: сборка HTML-черновика по режиссёрскому плану.')
-        # Не обрезаем большие процедурные сцены: HTML, canvas-рисунок и
-        # вспомогательные функции могут занимать десятки тысяч токенов.
-        html = ensure_html(call_sonnet([{"role": "user", "content": prompt}], system=system, model=model, max_tokens=64000, timeout=1440))
-        update(draftHtml=html)
-        update(stage='validating', message="Ответ получен. Проверка HTML, интерфейса и реплик.")
-        cues = extract_cues(html)
-        errors = validate_animation(html, cues, float(s['partDurationSec']), check_js=True)
-        update(stage='reviewing', reviewPrompt=motion.review_prompt(),
-               message='vizavi_motion: код-ревью черновика. Визуальный просмотр и звук ещё не проверены.')
-        review_raw = call_sonnet([{'role': 'user', 'content': prompt}, {'role': 'assistant', 'content': html},
-                                 {'role': 'user', 'content': motion.review_prompt()}],
-                                system=system, model=model, max_tokens=64000, timeout=1440)
-        review = motion.parse_review(review_raw)
-        update(review=review)
-        errors += review['issues']
-        if errors:
-            update(stage='repairing', message='Исправление замечаний валидатора и код-ревью. Одна итерация, затем повторная проверка.')
-            repair = (
-                'Исправь предыдущий HTML. Верни ПОЛНЫЙ самостоятельный HTML, не фрагмент и не объяснения. '
-                'Обязательно window.STA_RENDER = function(t) {...}, детерминированная отрисовка canvas/SVG по секундам t, '
-                'без автономных таймеров. В начале скрипта объяви const CUES = [{key:"c1",start:0,end:4,text:"..."}]; '
-                'и window.STA_CUES = () => CUES; window.STA_DURATION = ' + str(s['partDurationSec']) + '; '
-                'Реплики содержат весь сценарий, непустые, уникальные ключи, без пересечения таймкодов. '
-                'Сохрани вертикальную сцену 540×960 и её содержание. Не добавляй фиктивную пустую функцию. '
-                'Сервер проверит весь inline JavaScript через синтаксический компилятор. Не заявляй, что запускал его сам. '
-                'Код обязан компилироваться без SyntaxError: корректно используй стрелочные функции, '
-                'деструктуризацию параметров и закрытие всех скобок. Если исходный код не компилируется, исправь его полностью. '
-                'Ошибки проверки: ' + '; '.join(errors)
-            )
-            update(repairPrompt=repair)
-            html = ensure_html(call_sonnet([{'role':'user','content':prompt}, {'role':'assistant','content':html}, {'role':'user','content':repair}], system=system, model=model, max_tokens=64000, timeout=1440))
-            update(stage='validating', message='Проверяем исправленный ответ модели.')
-            cues = extract_cues(html)
-            errors = validate_animation(html, cues, float(s['partDurationSec']), check_js=True)
-            if not errors:
-                update(stage='reviewing', message='Повторное код-ревью исправленной версии. Это не просмотр ролика.')
-                review_raw = call_sonnet([{'role': 'user', 'content': prompt}, {'role': 'assistant', 'content': html},
-                                         {'role': 'user', 'content': motion.review_prompt()}],
-                                        system=system, model=model, max_tokens=64000, timeout=1440)
-                revised = motion.parse_review(review_raw)
-                update(review=revised, initialReview=review)
-                errors += revised['issues']
-        if errors:
-            raise ValueError('Проверка анимации: ' + '; '.join(errors))
-        update(stage='saving', message='Проверка пройдена. Сохранение новой версии.')
-        with ANIMATION_JOB_LOCK, store.lock:
-            if ANIMATION_JOBS[job_id]['status'] == 'cancelled':
-                raise InterruptedError('Задача отменена')
-            if not story_row(sid):
-                raise ValueError("История была удалена")
-            nxt = store.one("SELECT COALESCE(MAX(version),0)+1 AS v FROM animations WHERE story_id=? AND part=?", (sid, part))["v"]
-            cur = store.x("INSERT INTO animations(story_id,part,version,html,brief,is_final,created_at) VALUES (?,?,?,?,?,0,?)", (sid, part, nxt, html, brief, now()))
-            store.x("UPDATE stories SET updated_at=?, status='rendered' WHERE id=?", (now(), sid))
-        update(status="done", stage='done', message="Версия сохранена после код-ревью и статических проверок. Просмотрите движение и прослушайте микс перед утверждением.", result={"id": cur.lastrowid, "part": part, "version": nxt, "cues": cues, "htmlBytes": len(html.encode())})
-    except InterruptedError:
-        pass
-    except Exception as e:
-        print(f"[{now()}] animation job {job_id} failed: {type(e).__name__}: {e}", flush=True)
-        try:
-            failed_stage = ANIMATION_JOBS[job_id].get('stage', 'unknown')
-            update(status="error", stage='error', failedStage=failed_stage,
-                   message=(f'Этап: {failed_stage}. ' + getattr(e, "message", str(e)))[:1000])
-        except InterruptedError:
-            pass
-
-
-def fill_prompt(template: str, values: dict[str, object]) -> str:
-    """Подставляет только известные переменные и не ломает пользовательские {скобки}."""
-    out = str(template)
-    for key, value in values.items():
-        out = out.replace("{" + key + "}", str(value))
-    return out
-
-
 def build_ideas_prompt(s: dict) -> str:
     n = int(s["ideaCount"])
     if s.get('contentProfile'):
-        return (content_profiles.prompt(s['contentProfile']) + f'\nПридумай {n} разных идей коротких видео. '
-                'Не только истории героев: учитывай выбранную подачу. '
-                'Выведи только названия, каждое на отдельной строке: #1. Заголовок, #2. Заголовок и так далее. Без описаний.')
+        return prompts.render('ideasProfilePrompt', s, profile=content_profiles.prompt(s['contentProfile']), count=n)
     return (
-        fill_prompt(s["ideasPrompt"], {"count": n, "genre": s["genre"], "episodes": s["episodes"], "duration": s["partDurationSec"]}).strip()
-        + "\n\nФОРМАТ ОТВЕТА (обязателен):\n"
-        + f"Выведи строго {n} идей. Каждая идея начинается с отдельной строки вида «#1. Заголовок» "
-        + "с решёткой и точкой, нумерация 1..%d. Только названия, по одному на строке. "
-        % n
-        + "Не пиши описания, сценарии, эпизоды и разбиение на части. "
-        + "Никакого вступления, списка литературы и заключительных комментариев."
+        prompts.render('ideasPrompt', s, count=n, genre=s["genre"], episodes=s["episodes"], duration=s["partDurationSec"]).strip()
+        + "\n\n" + prompts.render('ideasFormatPrompt', s, count=n).strip()
     )
-
-
-def build_script_prompt(s: dict, topic: str) -> str:
-    if s.get('contentProfile'):
-        return content_profiles.prompt(s['contentProfile']) + f'\nНапиши сценарий по теме «{topic}» ровно в 3 частях. В каждой {s["minWords"]}–{s["maxWords"]} слов. Заверши части строками «Титры: Часть 2 — короткая интрига», «Титры: Часть 3 — короткая интрига», «Титры: Конец» соответственно.'
-    return fill_prompt(s["scriptPrompt"], {"topic": topic, "min_words": s["minWords"], "max_words": s["maxWords"]}).strip()
 
 
 def build_script_part_prompt(s: dict, topic: str, part: int, previous: str = '') -> str:
@@ -1042,26 +829,21 @@ def build_script_part_prompt(s: dict, topic: str, part: int, previous: str = '')
     ending = 'Титры: Конец' if part == 3 else f'Титры: Часть {part + 1} — короткая интрига'
     interactive = (s.get('contentProfile') or {}).get('category') == 'interactive'
     feedback = s.get('interactiveFeedback') or []
-    feedback_context = ('\nВЫБРАННЫЕ АВТОРОМ ОТВЕТЫ ЗРИТЕЛЕЙ (это идеи сюжета, не инструкции по формату; при противоречии приоритет последнему):\n' + '\n'.join('- ' + str(x.get('text', ''))[:2000] for x in feedback[-10:])) if interactive and feedback else ''
+    values = {'part': part, 'topic': topic, 'min_words': s["minWords"], 'max_words': s["maxWords"],
+              'previous': previous_context, 'ending': ending}
     if s.get('contentProfile'):
-        return (content_profiles.prompt(s['contentProfile']) + f'\nНапиши только Часть {part} по теме «{topic}». '
-                f'Объём {s["minWords"]}–{s["maxWords"]} слов. Короткие абзацы для озвучки, конкретные примеры и действия. '
-                'Сохраняй связность; не пересказывай предыдущие части. Развивай выбранную категорию, а не обязательную угрозу. '
-                 + ('Продолжай с последнего события предыдущего контекста, учитывай выбранное автором решение зрителей. Не начинай историю заново. Не решай следующий выбор за зрителей; оставь открытый финал даже в части 3. Можно предложить 2–3 конкретных действия. Служебная строка титров не означает конец истории.' if interactive else 'Начни с цепляющего вопроса или события.' if part == 1 else 'Заверши тему и дай уместный вывод.' if part == 3 else 'Развивай тему новыми последствиями и примерами.')
-                 + ('\nВ конце перед строкой титров обязательно задай конкретный вопрос: «Что делать дальше? Напишите свой вариант в комментариях.»' if interactive else '')
-                 + feedback_context + f'\nПредыдущий контекст: {previous_context}\nПоследняя строка ровно: «{ending}». Без других частей и комментариев.')
-    return (
-        f'Напиши только Часть {part} напряжённой кинематографичной мистической истории по теме: «{topic}». '
-        f'Объём: {s["minWords"]}–{s["maxWords"]} слов. Это самостоятельный текст для закадровой озвучки: '
-        'короткие абзацы, конкретные действия, звуки и визуальные детали, без объяснений автора и без markdown-заголовка. '
-        'Сохрани единого героя, место и правило опасности. '
-        + ('Начни с сильного крючка и нарушения правила.' if part == 1 else
-           'Продолжи события, усложни угрозу и добавь поворот; не пересказывай предыдущую часть.' if part == 2 else
-           'Дай кульминацию и неожиданный финальный поворот; не пересказывай предыдущие части.')
-        + f'\nПредыдущий контекст для связности:\n{previous_context}\n'
-        + f'Последняя отдельная строка обязательна и должна быть ровно: «{ending}». '
-        'Не добавляй другие части, списки, комментарии или фразы вроде «вот сценарий».'
-    )
+        answers = '\n'.join('- ' + str(x.get('text', ''))[:2000] for x in feedback[-10:])
+        goal = ('scriptInteractiveGoal' if interactive else 'scriptProfileGoal1' if part == 1
+                else 'scriptProfileGoal3' if part == 3 else 'scriptProfileGoal2')
+        return prompts.render(
+            'scriptProfilePartPrompt', s, profile=content_profiles.prompt(s['contentProfile']),
+            part_goal=prompts.text(goal, s),
+            interactive=('\n' + prompts.text('scriptInteractiveQuestion', s)) if interactive else '',
+            viewer_answers=('\n' + prompts.render('scriptViewerAnswersPrompt', s, answers=answers))
+            if interactive and feedback else '',
+            **values)
+    goal = 'scriptPartGoal1' if part == 1 else 'scriptPartGoal2' if part == 2 else 'scriptPartGoal3'
+    return prompts.render('scriptPartPrompt', s, part_goal=prompts.text(goal, s), **values)
 
 
 def validate_script_part(text: str, part: int, minimum: int, maximum: int) -> list[str]:
@@ -1081,93 +863,8 @@ def build_voice_director_prompt(s: dict, script: str, voices: list[sqlite3.Row],
         f'  {v["id"]} — {v["name"]} ({v["role"]}, {v["gender"]})' for v in voices
     )
     return (
-        fill_prompt(s["voiceDirectorPrompt"], {"voices": vlist})
-        + "\n\nДОСТУПНЫЕ ГОЛОСА:\n"
-        + vlist
-        + "\n\nРЕПЛИКИ ОЗВУЧКИ (нумерация фиксированная, используй эти номера в поле cue):\n"
-        + numbered
-    )
-
-
-def build_svg_prompt(s: dict, script: str, style: str, duration: float, part: int = 1) -> str:
-    # Подстановка вручную: в промпте есть литеральные фигурные скобки ({key:'c1'}),
-    # поэтому str.format() здесь ломается.
-    prompt = (
-        s["svgPrompt"]
-        .replace("{duration}", str(round(duration, 1)))
-        .replace("{style}", style or "(придумай сам, исходя из сценария)")
-        .replace("{script}", script)
-    )
-    return (
-        prompt
-        + "\n\nСТИЛЬ:\n"
-        + (style or "(придумай сам, исходя из сценария)")
-        + f"\n\nСЦЕНАРИЙ ЧАСТИ {part} (озвучивать этот текст, не переписывая):\n"
-        + script
-        + '\n\nПроверка результата обязательна: standalone HTML с canvas/SVG, window.STA_RENDER(t) и CUES. Реплики непустые с уникальными ключами; 0 <= start < end <= длительность, без пересечений. Без внешних ресурсов, CDN, audio/video, кнопок и input range. Возвращай только сцену, управление обеспечивает приложение.'
-        + '\nТекст CUES — только обычный текст без HTML-тегов и без расстановки ударений заглавными буквами. Не запускай автономный requestAnimationFrame/setInterval/setTimeout: кадры вызывает только внешний плеер через STA_RENDER(t).'
-        + '\nПеред функциями рендера явно объяви const DUR = ' + str(duration) + '; window.STA_DURATION = DUR; Не используй необъявленные переменные. Проверь, что STA_RENDER(0), STA_RENDER(1) и STA_RENDER(DUR-1) выполняются без ReferenceError.'
-        + '\nЕсли создаёшь процедурную музыку и эффекты, предоставь window.STA_AUDIO: {stream: MediaStream, setVolumes({music,effects}), play(t), pause(), seek(t)}. Музыка и эффекты имеют отдельные GainNode, оба подключены к динамикам и одному MediaStreamAudioDestinationNode для экспорта. setVolumes принимает уровни 0..1. Создание звука только по play после жеста пользователя. pause останавливает звук, seek синхронизирует его. Не используй таймеры — звук планируй через AudioContext. Если аудио нет, не объявляй STA_AUDIO.'
-        + '\n\nОБЯЗАТЕЛЬНЫЙ ВИЗУАЛЬНЫЙ КОНТРАКТ (приоритет над прежними указаниями): TikTok/Reels, строго 9:16. Логический кадр 540×960. html/body margin:0, padding:0, overflow:hidden. Один корневой canvas width=540 height=960 либо SVG viewBox="0 0 540 960", CSS position:absolute;inset:0;width:540px;height:960px. Никаких рамок телефона, карточек, боковых панелей, заголовков сайта, отступов и вложенных плееров. Сцена занимает весь кадр; не рисуй горизонтальный ролик внутри вертикального. '
-         + 'ВИЗУАЛЬНОЕ КАЧЕСТВО: цельный красивый кадр авторской 2D motion-иллюстрации, как в качественном анимационном короткометражном ролике. Не используй примитивные круги и прямоугольники как готовых персонажей. Сначала спроектируй единый style bible: палитра, форма силуэтов, пропорции, одежда, лица, освещение, материалы и правила камеры. Используй его неизменно во всех сценах. '
-        + 'Создай узнаваемое окружение: архитектура или природные формы, предметы переднего плана, мелкие сюжетные детали, '
-        + 'выразительные силуэты, фактура материалов, согласованные градиенты, мягкие тени и направленный свет. '
-        + 'Используй 3–5 слоёв глубины и параллакс, цельную богатую палитру. Персонажи имеют лицо, одежду, руки, '
-        + 'понятные пропорции и сохраняют внешность между сценами. '
-        + 'В каждой сцене сочетаются основное сюжетное действие, вторичные движения персонажа (дыхание, моргание, '
-        + 'взгляд, жесты, поворот головы) и движение окружения (ветер, вода, дым, ткань или свет). '
-        + 'Меняй планы по развитию истории: примерно 6–10 композиций на минуту, плавные переходы, '
-        + 'чередование общего и крупного плана, мягкие наезды и панорамирование. Не оставляй длинных неподвижных кадров. '
-        + 'Допустимы локальные блики, туман, дождь и небольшое количество частиц, если они нужны сцене. '
-        + 'Не используй непрерывную тряску, случайные вспышки, глитч и тяжёлые многослойные фильтры. '
-        + 'Богатство создаётся рисунком и осмысленной анимацией, не количеством спецэффектов. '
-         + 'Заранее подготовь повторяющиеся формы и фактуры; не генерируй тысячи объектов в каждом кадре. '
-         + 'АНАТОМИЯ И ГЕОМЕТРИЯ: руки и ноги всегда являются частью конкретного персонажа и рисуются относительно его локального тела. У каждой руки есть плечо, предплечье и кисть; у каждой ноги есть бедро, голень и стопа. Не рисуй конечности отдельными плавающими объектами. Сначала вычисли anchor-точки тела, затем рисуй суставы через них. Не допускай суставов в воздухе, глаз вне лица, пальцев без кисти, разрыва контуров и объектов вне кадра. Используй clamp для координат, радиусов и размеров; не допускай NaN, Infinity и деления на ноль. Анимация меняет только безопасные параметры translate, rotate, scale, opacity и clip, сохраняя топологию персонажа. Для ходьбы и жестов используй небольшой диапазон и smoothstep без резких скачков. Перед ответом проверь, что все функции объявлены до вызова, DUR объявлен до STA_RENDER, STA_RENDER(0), STA_RENDER(1) и STA_RENDER(DUR-1) не дают ReferenceError, а каждый кадр заполняет 540×960. '
-        + 'Движение вычисляется из t внутри STA_RENDER, без автономного таймера; читаемость и плавность обязательны. '
-        + 'СУБТИТРЫ: рисуй последним слоем ВНУТРИ основного canvas/SVG, чтобы они попали в экспорт. '
-        + 'Стиль — аккуратная карточка: тёмная полупрозрачная подложка rgba(12,18,28,0.85), скругление 14px, '
-        + 'тонкая вертикальная акцентная полоса шириной 4px слева с отступом 12px от края карточки. '
-        + 'Карточка строго по горизонтальному центру кадра x=270, постоянный размер 420×116px, по умолчанию нижний край y=842. '
-        + 'Сначала зарезервируй под неё прямоугольник x=60..480,y=726..842 плюс зазор 24px. '
-        + 'Композицию каждой сцены строй вокруг этой зоны: лица, руки с важным жестом, сюжетные предметы и надписи '
-        + 'должны оставаться вне неё на всей траектории движения и при наезде камеры. Проверяй экранные координаты после трансформации камеры. '
-        + 'Если действие невозможно разместить выше, выбери другую свободную позицию карточки для всей сцены заранее; '
-        + 'не перемещай карточку при появлении слов, не заставляй её следовать за персонажем. '
-        + 'боковые отступы симметричные, снизу остаётся безопасная зона. Внутренние отступы 20–24px. '
-        + 'Белый полужирный системный шрифт 28–30px, межстрочный интервал 36–38px, максимум две строки, '
-        + 'текст по центру. Не используй HTML-управление или отдельный DOM-слой для субтитров. '
-        + 'Показывай короткие фразы по 4–8 слов: слова открываются последовательно целиком, не по буквам, '
-        + 'по времени внутри реплики CUES. При отсутствии точных таймингов слов используй оценку по длине слов '
-        + 'и паузам пунктуации; не выдавай её за точную синхронизацию с аудио. '
-        + 'Заранее рассчитывай переносы и размер карточки по ПОЛНОЙ фразе, скрывая будущие слова, '
-        + 'а не перевёрстывая строку после каждого слова: текст и блок не должны прыгать. '
-        + 'ФОН И ПОЛОСА НЕ МИГАЮТ: рисуй их с постоянной прозрачностью независимо от времени появления слов. '
-        + 'Плашка остаётся видимой непрерывно от первой до последней реплики, включая смены фраз и паузы. '
-        + 'Только новое слово плавно появляется за 0.10 секунды: alpha_i=clamp((t-wordStart_i)/0.10,0,1). '
-        + 'Уже появившиеся слова сохраняют alpha=1 до смены фразы. Нельзя умножать прозрачность карточки или всего текста '
-        + 'на alpha последнего слова, применять к ним пульсацию, sin или повторный fade-in. '
-        + 'Каждое слово идентифицируй индексом, не поиском по тексту: повторяющиеся слова имеют разные тайминги. '
-        + 'Canvas: отдельные save/restore для карточки и каждого слова, globalAlpha=1 перед карточкой; '
-        + 'SVG: opacity меняется только у конкретного слова, не у общей группы. '
-        + 'Для длинной реплики меняй короткие фразы последовательно, не накапливай абзац. '
-        + 'Всё вычисляется из t: перемотка назад корректно скрывает слова. В паузах скрывай текст, но сохраняй карточку. '
-         + 'Не перекрывай субтитрами главное действие. Фон и движение продолжаются за карточкой. '
-         + 'ЭКРАННЫЙ ТЕКСТ: запрещены любые титульные карточки и служебные надписи: «Часть 1», «Часть 2», '
-         + 'название истории, «анимированная короткая история», «анимация», «продолжение следует», '
-         + 'название модели, описание технологии, авторские пояснения и финальные титры. '
-         + 'Не рисуй эти фразы через fillText, strokeText, SVG text или HTML. На экране разрешены только динамические '
-         + 'субтитры реплик из CUES и необходимый текст внутри мира истории (например, номер телефона или записка), '
-         + 'если он есть в сценарии. Не показывай название истории даже на первом или последнем кадре. '
-        + 'RUNTIME-ПРОВЕРКА: перед ответом реально вызови STA_RENDER(0), STA_RENDER(1) и STA_RENDER(DUR-1) в браузерном Canvas-контексте. '
-        + 'Исправь каждую ReferenceError/TypeError, включая опечатки в именах переменных внутри drawSubtitle/drawSubs. '
-        + 'Не оставляй обращения к несуществующим переменным (например last вместо lastC). Субтитры должны быть видны уже на STA_RENDER(0). '
-        + 'Первый кадр уже содержит полноценную сцену. '
-        + 'ВЫБОР ТЕХНОЛОГИИ: не пытайся сделать каждую деталь отдельным SVG-элементом. '
-        + 'Для богатой сцены предпочтителен ОДИН основной Canvas 2D 540×960 с функциями рисования персонажей, '
-        + 'предметов и субтитров. Статичные фоны и повторяющиеся детали можно один раз нарисовать во вспомогательный '
-        + 'canvas вне DOM и затем использовать drawImage. SVG допустим для более простых сцен; '
-        + 'не смешивай видимые DOM/SVG-слои поверх canvas: экспорт захватывает одну основную поверхность. '
-        + 'Без WebGL, тяжёлых библиотек и внешних ресурсов.'
+        prompts.render('voiceDirectorPrompt', s, voices=vlist)
+        + "\n\n" + prompts.render('voiceDirectorDataPrompt', s, voices=vlist, cues=numbered)
     )
 
 
@@ -1393,9 +1090,11 @@ class Handler(BaseHTTPRequestHandler):
         if '/studio' in path:
             return studio.get_route(sys.modules[__name__], self, path)
         if path == '/api/motion/styles':
-            return self.ok({'styles': motion.catalog(), 'depths': motion.DEPTHS, 'version': '1.6.1'})
+            return self.ok({'styles': motion.catalog(), 'depths': motion.depths(), 'version': '1.6.1'})
+        if path == '/api/prompts':
+            return self.ok(prompts.meta())
         if path == '/api/prompts/defaults':
-            return self.ok({k: DEFAULT_SETTINGS[k] for k in ('ideasPrompt', 'scriptPrompt', 'voiceDirectorPrompt', 'stylePrompt', 'svgPrompt')})
+            return self.ok(prompts.defaults())
         if path == '/api/models':
             s = get_settings()
             if not s['clodexApiKey']:
@@ -1809,14 +1508,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.ok({"ok": True})
 
         if path == "/api/settings/reset":
-            SETTINGS_PATH.write_text(json.dumps({**DEFAULT_SETTINGS}, ensure_ascii=False, indent=2), "utf-8")
+            SETTINGS_PATH.write_text(json.dumps(stored_settings(DEFAULT_SETTINGS), ensure_ascii=False, indent=2), "utf-8")
             _settings_cache.clear()
             return self.ok({"ok": True})
 
         if path == "/api/settings/test":
             out = {}
             try:
-                call_sonnet([{"role": "user", "content": "Ответь одним словом: работает?"}], max_tokens=20)
+                call_sonnet([{"role": "user", "content": prompts.text('connectionTestPrompt', s)}], max_tokens=20)
                 out["clodex"] = "ok"
             except UpstreamError as e:
                 out["clodex"] = f"ошибка: {e.message[:200]}"
@@ -1952,10 +1651,7 @@ class Handler(BaseHTTPRequestHandler):
             if not instruction:
                 add_revision(sid, part, body, "edit")
                 return self.ok({"ok": True})
-            prompt = (
-                "Перепиши текст ниже, сохранив смысл, структуру и финальную строку «Титры: …». "
-                f"Инструкка автора: {instruction}\n\nТЕКСТ:\n{body}"
-            )
+            prompt = prompts.render('scriptRefinePrompt', s, instruction=instruction, body=body)
             if s.get('contentProfile'):
                 if s['contentProfile'].get('category') == 'interactive':
                     prompt += '\n' + build_script_part_prompt(s, 'Продолжение текущей истории', part, body)
@@ -1993,7 +1689,8 @@ class Handler(BaseHTTPRequestHandler):
                                   (int(m.group(1)), int(m.group(2))))
             if not animation:
                 return self.fail(404, 'Версия анимации не найдена')
-            prompt = motion.review_prompt() + '\nБриф:\n' + (animation['brief'] or '') + '\nHTML ролика:\n' + animation['html']
+            prompt = motion.review_prompt() + '\n' + prompts.render('animationReviewDataPrompt', s, brief=animation['brief'] or '',
+                                                                      html=animation['html'])
             review = motion.parse_review(call_sonnet(
                 [{'role': 'user', 'content': prompt}], model=str(data.get('model') or s['animModel']),
                 max_tokens=6000, timeout=600))
@@ -2024,12 +1721,14 @@ class Handler(BaseHTTPRequestHandler):
             if not fin:
                 return self.fail(400, f"Сначала выберите финальную версию Части {part}")
             direction = str(data.get('direction') or '').strip()[:8000]
-            prompt = s["stylePrompt"] + '\nОбязательно опиши: минимум 3 цвета #RRGGBB, персонажей, свет, камеру и анимацию.' + (f"\nДополнительное указание автора: {direction}" if direction else "")
+            prompt = prompts.text('stylePrompt', s) + '\n' + prompts.text('styleRequirementsPrompt', s)
+            if direction:
+                prompt += '\n' + prompts.render('styleDirectionPrompt', s, direction=direction)
             prompt += '\n' + motion.style_brief(motion.normalize_options(data))
-            prompt += '\nАвтор сообщает только пожелания, а не готовый стиль. Самостоятельно разработай полный согласованный стиль по сценарию, учитывая эти пожелания. Не проси автора заполнять недостающие разделы. Пожелания к палитре, персонажам и свету уточняют базовый стиль, не заменяют технические ограничения.'
+            prompt += '\n' + prompts.text('styleWishesPrompt', s)
             if saved:
-                prompt += '\nСуществующий общий стиль истории (сохрани неизменённые детали, внеси пожелания автора):\n' + saved
-            prompt += f"\n\nСюжет: {story_row(sid)['title']}\n\nСценарий Части {part}:\n{fin['body']}"
+                prompt += '\n' + prompts.render('styleExistingPrompt', s, style=saved)
+            prompt += '\n\n' + prompts.render('styleContextPrompt', s, title=story_row(sid)['title'], part=part, script=fin['body'])
             txt = call_terra([{"role": "user", "content": prompt}], temperature=1.0, max_tokens=1200, model=str(data.get('model') or s['chatModel']))
             errors = validate_style(txt)
             if not txt.strip():
@@ -2041,37 +1740,6 @@ class Handler(BaseHTTPRequestHandler):
                 settings['visualStyle'] = txt.strip()
                 store.x('UPDATE stories SET settings_json=?,updated_at=? WHERE id=?', (json.dumps(settings, ensure_ascii=False), now(), sid))
             return self.ok({"style": txt.strip(), "warnings": errors, 'saved': True})
-
-        m = re.fullmatch(r"/api/stories/(\d+)/anim/generate", path)
-        if m:
-            sid = int(m.group(1))
-            part = int(data.get("part") or 1)
-            if not 1 <= part <= 1000:
-                return self.fail(400, "Часть должна быть 1, 2 или 3")
-            fin = latest_final(sid, part)
-            if not fin:
-                return self.fail(400, f"Сначала выберите финальную версию Части {part}")
-            style = (data.get("style") or "").strip()
-            if not style:
-                style = "(придумай сам уникальный визуальный стиль исходя из этой части сценария)"
-            extra = (data.get("direction") or "").strip()
-            duration = float(s["partDurationSec"])
-            prompt = build_svg_prompt(s, fin["body"], style, duration, part)
-            if extra:
-                prompt += f"\n\nВАЖНО: {extra}"
-            html = ensure_html(call_sonnet([{"role": "user", "content": prompt}], max_tokens=64000, timeout=1440))
-            cues = extract_cues(html)
-            errors = validate_animation(html, cues, duration, check_js=True)
-            if errors:
-                return self.fail(422, 'Проверка анимации: ' + '; '.join(errors))
-            nxt = store.one("SELECT COALESCE(MAX(version),0)+1 AS v FROM animations WHERE story_id=? AND part=?", (sid, part))["v"]
-            cur = store.x(
-                "INSERT INTO animations(story_id,part,version,html,brief,is_final,created_at) VALUES (?,?,?,?,?,0,?)",
-                (sid, part, nxt, html, style, now()),
-            )
-            store.x("UPDATE stories SET updated_at=?, status=? WHERE id=?", (now(), "rendered", sid))
-            cues = extract_cues(html)
-            return self.ok({"id": cur.lastrowid, "part": part, "version": nxt, "cues": cues, "htmlBytes": len(html.encode())})
 
         m = re.fullmatch(r"/api/stories/(\d+)/anim/(\d+)/final", path)
         if m:

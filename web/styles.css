@@ -388,3 +388,10 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:14px;b
 .export-mix{width:100%;min-width:0;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#1b1b1d85}
 .export-mix>summary{padding:18px 24px;cursor:pointer;color:var(--text);font-size:12px}.export-mix>.card{width:100%;min-width:0;border:0;background:transparent;padding:0 24px 24px;max-height:480px;overflow:auto}.export-mix .mixer-cue span{overflow-wrap:anywhere}
 @media(max-width:800px){.export-layout{grid-template-columns:minmax(0,1fr);gap:16px}.export-player-card{width:100%}.export-player-card .phone{width:min(100%,380px)}.export-sidebar{width:100%}.export-sidebar>.card{padding:20px}}
+.prompt-groups{display:flex;flex-direction:column;gap:10px}
+.settings-grid .prompt-group>summary{color:var(--text)}
+.prompt-group-body{display:flex;flex-direction:column;gap:8px;padding:0 12px 12px}
+.settings-grid .prompt-item{border-color:var(--line)}
+.prompt-item-body{display:flex;flex-direction:column;gap:8px;padding:0 12px 12px}
+.prompt-item-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.prompt-badge{margin-left:6px;color:var(--active);font-size:10px}

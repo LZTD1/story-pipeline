@@ -4,6 +4,7 @@ import secrets
 import threading
 import math
 import audio_render
+import prompts
 
 JOBS = {}
 LOCK = threading.RLock()
@@ -79,41 +80,13 @@ def start(api, sid, part, data):
                 level = data.get('effectsLevel','medium')
                 if level not in ('low','medium','high'):
                     raise ValueError('Неизвестный уровень эффектов')
-                prompt = '''Ты саунд-дизайнер. Сам придумай уникальные звуки под конкретные события сюжета.
-НЕТ каталога готовых эффектов. Не выбирай hit/whoosh/bell и не повторяй одинаковый звук.
-Создай ТОЛЬКО эффекты, без музыки, нот, вокала и исполняемого кода.
-Верни JSON {"effects":[{"name":"авторское название звука", "time":4,"duration":1.2,"volume":0.5,"reason":"конкретное действие", "layers":[{"source":"noise","offset":0,"duration":1.2,"frequency":220,"endFrequency":80,"gain":0.3,"pan":-0.3,"attack":0.02,"release":0.8,"lowpass":3000,"modRate":8,"modDepth":0.2,"echo":0.15,"echoDelay":0.12}]}]}.
-Слои — низкоуровневые строительные блоки, НЕ готовые эффекты. Создавай собственные сочетания
-фактуры, резонансов, шорохов, тела, движения и хвостов. 1–8 слоёв на событие.
-source: noise|sine|triangle|sawtooth; offset 0..duration эффекта; duration слоя .01..15 и не выходит за конец эффекта;
-frequency/endFrequency 20..16000 Hz (плавный сдвиг), gain 0..1, pan -1..1,
-attack .001..5, release .005..15 секунд, lowpass 40..20000 Hz,
-modRate 0..100 Hz, modDepth 0..1, echo 0..0.7, echoDelay .02..1 секунд.
-Громкость эффекта 0..1, длительность .05..15 секунд, максимум 80 событий.
-Все времена относятся к итоговому таймлайну после озвучки;
-конец эффекта не позже конца видео. Привязывай эффекты к действиям сценария и
-коду анимации, а не случайным моментам. Не мешай диктору, оставляй тишину.
-Это анализ сценария и кода, не просмотр видео. Не выдумывай проверку синхронизации.
-'''
-                prompt += {'low':'Низкий уровень: редкие деликатные акценты, 1–2 слоя, много тишины.', 'medium':'Средний уровень: выразительные ситуационные эффекты, 2–4 слоя, умеренная ширина и детализация.', 'high':'Высокий уровень: широкие, сложные, красивые, кинематографичные звуки. 4–8 осмысленных слоёв, стереопространство, фактура, глубина, богатые резонансы и плавные хвосты. Высокий уровень означает качество и насыщенность, НЕ чрезмерную громкость. Не заглушай речь.'}[level]
-                prompt += '''Название name: по-русски, 2–5 слов, максимум 80 символов, без технических объяснений.
-Синтез выполняется в браузере Web Audio API из шума и осцилляторов с фильтрами.
-Рассчитывай пропорции gain между слоями: отчётливая короткая атака для хлопка/удара,
-отдельное тело и затухание. Не заменяй удар протяжным тоном. Сумма gain слоёв <= 1.
-Для широкого звука разнеси разные фактуры по pan, не просто дублируй громкость.
-Обязательные хлопки и столкновения привязывай к действиям, оставляй паузы.
-'''
+                level_prompt = {'low': 'soundLevelLow', 'medium': 'soundLevelMedium', 'high': 'soundLevelHigh'}[level]
+                prompt = '\n'.join(prompts.text(key).strip() for key in
+                                   ('soundEffectsPrompt', level_prompt, 'soundEffectsRulesPrompt'))
             if prompt_only:
-                prompt = '''Write a concise English Suno music generation prompt based on the story below.
-Return ONLY JSON {"musicPrompt":"..."}. Specify instrumental background score: no vocals,
-no lyrics, no spoken words. Interesting musical identity and subtle development, but restrained
-and supportive under narration, never attention-grabbing. Match the story's setting, emotional arc,
-pace and visual atmosphere with specific instrumentation and tempo. Avoid named artists,
-overpowering leads, dramatic drops and excessive percussion. Aim for a seamless background
-bed for the supplied duration. Do not compose notes, sound effects or executable code.
-'''
+                prompt = prompts.text('musicPrompt').strip()
                 context.pop('animationHtml', None)
-            raw = api.call_sonnet([{'role': 'user', 'content': prompt + json.dumps(context, ensure_ascii=False)}],
+            raw = api.call_sonnet([{'role': 'user', 'content': prompt + '\n' + json.dumps(context, ensure_ascii=False)}],
                                   model=job['model'], max_tokens=2000 if prompt_only else 8000, timeout=300)
             if prompt_only:
                 text = api.studio.decode(raw).get('musicPrompt')
