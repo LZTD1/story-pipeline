@@ -90,8 +90,9 @@ def parse_plan(text, duration, max_duration=15, min_count=4, max_count=12):
 
 
 def scene_prompt(scene, number, cue_list):
-    return prompts.render('sceneCodePrompt', number=number, scene=json.dumps(scene, ensure_ascii=False),
-                          cues=json.dumps(cue_list, ensure_ascii=False))
+    return (prompts.render('sceneCodePrompt', number=number, scene=json.dumps(scene, ensure_ascii=False),
+                           cues=json.dumps(cue_list, ensure_ascii=False))
+            + '\n' + prompts.text('sceneAnatomyPrompt'))
 
 
 def strip_comments(code):
