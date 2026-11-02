@@ -86,6 +86,11 @@
       toast(ttsStop?'Очередь озвучки остановлена':'Озвучка сохранена. Теперь можно создать анимацию под её темп.',ttsStop?'warn':'ok');
     }catch(e){toast(e.message,'err');}finally{ttsRunning=false;$('#btnCancelTts').hidden=true;busy($('#btnTts'),false);}
   }
-  window.speechWorkflow={editing,save,tts,update,tracks:()=>Object.entries(draft().tracks).map(([key,t])=>({id:t.id,cueKey:key,voiceId:t.voice,stressed:t.text,duration:t.duration,ok:true}))};
+  function apply(value,fingerprint){
+    if(!editing())return;install(value);
+    const part=+$('#animPart').value;
+    S.story.speechOutdated=[...(S.story.speechOutdated||[]).filter(id=>!(S.story.animations||[]).some(a=>a.id===id&&a.part===part)),...(S.story.animations||[]).filter(a=>a.part===part&&S.story.speechSnapshots?.[String(a.id)]&&S.story.speechSnapshots[String(a.id)]!==fingerprint).map(a=>a.id)];renderAnimSide();
+  }
+  window.speechWorkflow={editing,save,tts,update,apply,tracks:()=>Object.entries(draft().tracks).map(([key,t])=>({id:t.id,cueKey:key,voiceId:t.voice,stressed:t.text,duration:t.duration,ok:true}))};
   window.addEventListener('studio-context',update);$('#animPart').addEventListener('change',()=>{context='';update();});
 })();

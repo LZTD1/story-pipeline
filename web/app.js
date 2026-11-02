@@ -1107,11 +1107,57 @@ $('#seek').addEventListener('input', (e) => {
 /* ============================================================
    ШАГ 4 · Озвучка
    ============================================================ */
+/* Скорость речи всех реплик: 1×, 1,5× или 2×, применяется сразу после отпускания ползунка. */
+const speedLabel=v=>`${String(v).replace('.',',')}×`;
+function voiceSpeedContext(){
+  const part=+($('#animPart')?.value||1);
+  if(window.speechWorkflow?.editing())return {part,speed:+(S.story?.speechDrafts?.[String(part)]?.speed||1)};
+  const aid=S.viewedAnimId;
+  return {part,animationId:aid,speed:+(S.story?.voiceSpeeds?.[String(aid)]||1),locked:!!(aid&&S.story?.speechSnapshots?.[String(aid)])};
+}
+function voiceSpeedControl(){
+  return '<label class="field voice-speed"><span>Скорость речи <b data-voice-speed-label>1×</b></span><input type="range" min="1" max="2" step="0.5" value="1" data-voice-speed aria-label="Скорость всех реплик"><span class="voice-speed-scale"><i>1×</i><i>1,5×</i><i>2×</i></span></label>';
+}
+let voiceSpeedBusy=false;
+function syncVoiceSpeed(value){
+  const ctx=voiceSpeedContext(),speed=value??ctx.speed;
+  document.querySelectorAll('[data-voice-speed]').forEach(input=>{
+    input.value=speed;input.disabled=voiceSpeedBusy||!!ctx.locked;
+    input.title=ctx.locked?'Ролик собран под готовую озвучку: скорость меняется на этапе озвучки до создания анимации':'';
+    input.closest('.voice-speed')?.querySelector('[data-voice-speed-label]')?.replaceChildren(speedLabel(speed));
+  });
+}
+async function applyVoiceSpeed(speed){
+  const ctx=voiceSpeedContext();
+  if(!S.story)return syncVoiceSpeed();
+  if(ttsRunning){toast('Дождитесь окончания озвучки','warn');return syncVoiceSpeed();}
+  if(ctx.locked)return syncVoiceSpeed();
+  if(ctx.animationId===null){toast('Сначала откройте сохранённый ролик','warn');return syncVoiceSpeed();}
+  if(speed===ctx.speed)return syncVoiceSpeed();
+  const sid=S.story.id;
+  stopPreviewAudio();previewAudio.clear();window.voicePlayback?.dispose?.();window.voicePlayback=null;
+  voiceSpeedBusy=true;syncVoiceSpeed(speed);
+  try{
+    const body={part:ctx.part,speed};if(ctx.animationId!==undefined)body.animationId=ctx.animationId;
+    const result=await api(`/api/stories/${sid}/voice-speed`,{method:'POST',body});
+    if(S.story?.id!==sid)return;
+    S.story.voiceSpeeds=result.voiceSpeeds||{};
+    if(result.draft){S.story.speechDrafts||={};S.story.speechDrafts[String(ctx.part)]=result.draft;window.speechWorkflow?.apply?.(result.draft,result.fingerprint);}
+    else{renderVoiceTable();await loadCurrentAnim(ctx.animationId);}
+    if(result.applied)toast(`Скорость речи ${speedLabel(speed)} применена ко всем репликам`,'ok');
+  }catch(e){toast(e.message,'err');}
+  finally{voiceSpeedBusy=false;syncVoiceSpeed();}
+}
+document.addEventListener('input',e=>{if(e.target.matches?.('[data-voice-speed]'))e.target.closest('.voice-speed')?.querySelector('[data-voice-speed-label]')?.replaceChildren(speedLabel(+e.target.value));});
+document.addEventListener('change',e=>{if(e.target.matches?.('[data-voice-speed]'))applyVoiceSpeed(+e.target.value);});
+window.addEventListener('studio-context',()=>syncVoiceSpeed());
+
 function renderVoiceTable() {
   const durationBadge=$('#voiceDuration');
   const durationToken=String(Date.now())+Math.random();durationBadge.dataset.token=durationToken;durationBadge.hidden=true;
   const narrator=$('#narratorControls');
-  narrator.innerHTML=`<label class="field"><span>Один голос для всех реплик</span><select id="allNarrator">${S.voices.map(v=>`<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')}</select></label><button type="button" class="btn btn-ghost" id="applyNarrator">Применить ко всем</button>`;
+  narrator.innerHTML=`<label class="field"><span>Один голос для всех реплик</span><select id="allNarrator">${S.voices.map(v=>`<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')}</select></label><button type="button" class="btn btn-ghost" id="applyNarrator">Применить ко всем</button>${voiceSpeedControl()}`;
+  syncVoiceSpeed();
   $('#applyNarrator').onclick=async()=>{if(ttsRunning)return toast('Остановите озвучку перед сменой голоса','warn');const voice=$('#allNarrator').value;if(!voice)return;S.assign=Object.fromEntries(S.cues.map(c=>[c.key,voice]));try{await saveVoiceAssignments();renderCueList();renderVoiceTable();toast('Голос применён ко всем репликам','ok');}catch(e){toast(e.message,'err');}};
   const box = $('#voiceTable');
   if (!S.cues.length) {

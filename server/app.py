@@ -32,6 +32,7 @@ import motion
 import scene_pipeline
 import voice_first
 import animation_references
+import speech_speed
 import studio
 import audio_ai
 import video_export
@@ -668,6 +669,7 @@ def story_payload(row: sqlite3.Row) -> dict:
         "cueTexts": settings.get('cueTexts', {}),
         "workflowMode": settings.get('workflowMode', 'animation-first'),
         "speechDrafts": settings.get('speechDrafts', {}),
+        "voiceSpeeds": settings.get('voiceSpeeds', {}),
         "speechSnapshots": settings.get('speechSnapshots', {}),
         "speechOutdated": [a['id'] for a in anim_full
                            if settings.get('speechSnapshots', {}).get(str(a['id'])) and
@@ -1281,6 +1283,15 @@ class Handler(BaseHTTPRequestHandler):
                 return voice_first.post(sys.modules[__name__], self, int(speech_match[1]), speech_match[2], data)
             except (ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
                 return self.fail(400, str(error))
+        speed_match = re.fullmatch(r'/api/stories/(\d+)/voice-speed', path)
+        if speed_match:
+            try:
+                state, applied = speech_speed.change(sys.modules[__name__], int(speed_match[1]), data, voice_first.duration)
+            except (ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+                return self.fail(400, str(error))
+            draft = state.get('speechDrafts', {}).get(str(data.get('part')), {}) if data.get('animationId') is None else None
+            return self.ok({'applied': applied, 'voiceSpeeds': state.get('voiceSpeeds', {}), 'draft': draft,
+                            'fingerprint': voice_first.fingerprint(draft) if draft is not None else None})
         assignments_match = re.fullmatch(r'/api/stories/(\d+)/voice-assignments/(\d+)', path)
         if assignments_match:
             sid, aid = map(int, assignments_match.groups())
@@ -1821,6 +1832,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(400, "Нет реплик для озвучки")
             done, failed = [], []
             anim = store.one("SELECT * FROM animations WHERE id=? AND story_id=?", (aid, sid)) if aid else None
+            speech_settings = json.loads(story_row(sid)['settings_json']) if story_row(sid) else {}
             part = int(anim["part"]) if anim else int(data.get("part") or 1)
             existing = {
                 (t["cue_key"], t["voice_id"]): t
@@ -1841,7 +1853,11 @@ class Handler(BaseHTTPRequestHandler):
                     done.append({"key": key, "cached": True})
                     continue
                 try:
-                    audio = call_fish_tts(text, vid, model)
+                    original = call_fish_tts(text, vid, model)
+                    audio = speech_speed.tempo(original, speech_settings.get('voiceSpeeds', {}).get(str(aid), 1))
+                except subprocess.SubprocessError as e:
+                    failed.append({"key": key, "error": f"Не удалось изменить скорость речи: {e}"[:300]})
+                    continue
                 except UpstreamError as e:
                     store.x(
                         "INSERT INTO voicetracks(story_id,part,anim_id,cue_key,voice_id,model,stressed,raw,bytes,ok,error,created_at)"
@@ -1860,7 +1876,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 done.append({"key": key, "bytes": len(audio)})
                 track = store.one('SELECT id FROM voicetracks WHERE story_id=? AND anim_id=? AND cue_key=? AND voice_id=?', (sid, aid, key, vid))
-                store.x('INSERT OR REPLACE INTO voice_audio(track_id,audio) VALUES (?,?)', (track['id'], audio))
+                speech_speed.write(store, track['id'], original, audio)
             if not failed:
                 store.x("UPDATE stories SET status='voiced', updated_at=? WHERE id=?", (now(), sid))
             return self.ok({"done": done, "failed": failed})

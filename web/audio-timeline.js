@@ -11,7 +11,7 @@
     const tracks=(S.story?.voiceTracks||[]).filter(t=>t.ok&&t.animId===S.viewedAnimId&&S.assign[t.cueKey]===t.voiceId);
     if(!tracks.length)return;
     w.STA_TIMELINE_PENDING=true;
-    $('#renderStatus').textContent='Измеряем озвучку и подстраиваем таймлайн. Скорость речи 100%…';
+    $('#renderStatus').textContent=`Измеряем озвучку и подстраиваем таймлайн. Скорость речи ${String(S.story?.voiceSpeeds?.[String(S.viewedAnimId)]||1).replace('.',',')}×…`;
     const ctx=new AudioContext();let retained=false;
     try{
       const lengths=new Map(),buffers=new Map();

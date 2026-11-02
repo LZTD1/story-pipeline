@@ -5,6 +5,8 @@ import math
 import subprocess
 import tempfile
 
+import speech_speed
+
 
 def settings(api, sid):
     row = api.story_row(sid)
@@ -141,7 +143,9 @@ def post(api, handler, sid, action, data):
         model = data.get('model') or api.get_settings()['fishModel']
         if model not in api.FISH_MODELS:
             raise ValueError('Выберите модель Fish Audio')
-        audio = api.call_fish_tts(cue['text'], voice, model)
+        speed = float(captured.get('speed', 1))
+        original = api.call_fish_tts(cue['text'], voice, model)
+        audio = speech_speed.tempo(original, speed)
         length = duration(audio)
         print(f'[{api.now()}] speech synthesized story={sid} part={part} cue={key} duration={length:.3f}s bytes={len(audio)} model={model}', flush=True)
         with api.store.lock:
@@ -150,9 +154,11 @@ def post(api, handler, sid, action, data):
             current = next((c for c in draft['cues'] if c['key'] == key), None)
             if current != cue or draft['assign'].get(key) != voice:
                 raise ValueError('Реплика изменилась во время озвучки. Повторите генерацию')
+            if float(draft.get('speed', 1)) != speed:
+                raise ValueError('Скорость речи изменилась во время озвучки. Повторите генерацию')
             cur = api.store.x('INSERT INTO voicetracks(story_id,part,anim_id,cue_key,voice_id,model,stressed,raw,bytes,ok,created_at) VALUES (?,?,NULL,?,?,?,?,?,?,1,?)',
                               (sid, part, key, voice, model, cue['text'], cue['text'], len(audio), api.now()))
-            api.store.x('INSERT INTO voice_audio(track_id,audio) VALUES (?,?)', (cur.lastrowid, audio))
-            draft['tracks'][key] = dict(id=cur.lastrowid, text=cue['text'], voice=voice, model=model, duration=length)
+            speech_speed.write(api.store, cur.lastrowid, original, audio)
+            draft['tracks'][key] = dict(id=cur.lastrowid, text=cue['text'], voice=voice, model=model, duration=length, speed=speed)
             save(api, sid, state)
     return handler.ok({'draft': draft, 'fingerprint': fingerprint(draft)})

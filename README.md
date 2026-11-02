@@ -204,6 +204,7 @@ POST /api/stories/<id>/anim/style | /anim/start
 POST /api/stories/<id>/anim/<animId>/final
 GET  /api/stories/<id>/animations/<animId>      HTML анимации
 POST /api/stories/<id>/voices/assign | /voices/tts
+POST /api/stories/<id>/voice-speed        скорость всех реплик 1× / 1,5× / 2× (ffmpeg atempo, исходник сохраняется)
 GET  /api/stories/<id>/voices/audio/<trackId>   mp3
 ```
 # Высококачественный серверный экспорт

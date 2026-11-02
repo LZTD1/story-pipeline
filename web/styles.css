@@ -395,3 +395,8 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:14px;b
 .prompt-item-body{display:flex;flex-direction:column;gap:8px;padding:0 12px 12px}
 .prompt-item-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .prompt-badge{margin-left:6px;color:var(--active);font-size:10px}
+
+.voice-speed{flex:0 0 190px;max-width:220px}.voice-speed span b{color:var(--warm);font-weight:600;margin-left:4px}
+.voice-speed input[type=range]{width:100%;accent-color:var(--accent);margin:6px 0 0}
+.voice-speed .voice-speed-scale{display:flex;justify-content:space-between;font-size:11px;opacity:.6}.voice-speed .voice-speed-scale i{font-style:normal}
+.voice-speed input:disabled{opacity:.5}

@@ -44,7 +44,7 @@
     const controls=document.createElement('div');controls.className='narrator-controls';
     const field=document.createElement('label');field.className='field';field.innerHTML='<span>Один голос для всех реплик</span>';
     const select=document.createElement('select');select.setAttribute('aria-label','Общий диктор');field.append(select);
-    const apply=document.createElement('button');apply.className='btn btn-ghost';apply.textContent='Применить ко всем';controls.append(field,apply);cues.prepend(controls);
+    const apply=document.createElement('button');apply.className='btn btn-ghost';apply.textContent='Применить ко всем';controls.append(field,apply);controls.insertAdjacentHTML('beforeend',voiceSpeedControl());cues.prepend(controls);syncVoiceSpeed();
     const fill=()=>{const selected=select.value;select.innerHTML=S.voices.map(v=>`<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('');if(S.voices.some(v=>v.id===selected))select.value=selected;};
     window.addEventListener('studio-context',fill);fill();
     apply.onclick=async()=>{if(ttsRunning)return toast('Остановите озвучку перед сменой голоса','warn');if(!select.value)return;S.assign=Object.fromEntries(S.cues.map(c=>[c.key,select.value]));try{await saveVoiceAssignments();renderCueList();renderVoiceTable();toast('Голос применён ко всем репликам','ok');}catch(e){toast(e.message,'err');}};
