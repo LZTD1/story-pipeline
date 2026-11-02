@@ -1132,10 +1132,27 @@ function tick(now = performance.now()) {
   try { syncPreviewAudio(t); } catch (e) { console.warn('Preview audio:', e); }
   rafId = requestAnimationFrame(tick);
 }
-$('#btnPlay').onclick = () => {
+let audioWait = null;
+$('#btnPlay').onclick = async () => {
+  if (audioWait) { audioWait.cancelled = true; audioWait = null; $('#btnPlay').textContent = '▶'; return; }
   if (frame().contentWindow?.STA_TIMELINE_PENDING) return toast('Озвучка загружается и синхронизируется — дождитесь завершения', 'warn');
   if (frame().contentWindow?.STA_TIMELINE_ERROR) return toast('Синхронизация озвучки не выполнена. Перезагрузите ролик перед воспроизведением.', 'err');
+  const waitingAudio = frame().contentWindow?.STA_AUDIO;
+  if (!playing && waitingAudio?.pending?.()) {
+    // Start video only together with the music: otherwise the first seconds
+    // play silently and it looks as if the track is missing.
+    const wait = audioWait = {cancelled: false};
+    waitingAudio.unlock?.();
+    $('#btnPlay').textContent = '⏳';
+    toast('Музыка ещё загружается — ролик запустится, как только она будет готова. Повторное нажатие отменит запуск.', 'warn');
+    try { await waitingAudio.ready(); }
+    catch (e) { toast('Музыка не загрузилась: ' + e.message + '. Ролик играет без неё.', 'err'); }
+    if (audioWait === wait) audioWait = null;
+    $('#btnPlay').textContent = playing ? '❚❚' : '▶';
+    if (wait.cancelled || playing || frame().contentWindow?.STA_AUDIO !== waitingAudio) return;
+  }
   playing = !playing;
+  if (playing) $$('audio[data-stem-volume]').forEach((a) => a.pause());
   if (playing && +$('#seek').value >= +$('#seek').max) $('#seek').value = 0;
   lastTick = 0;
   const sceneAudio = frame().contentWindow?.STA_AUDIO;

@@ -321,6 +321,7 @@ def post_route(api, h, path, data):
                         raise ValueError('Некорректный цвет субтитров')
                 number(value.get('size', 26), 14, 48)
                 number(value.get('bottom', 65), 20, 200)
+                number(value.get('boxOpacity', .85), 0, 1)
                 for cue in value.get('cues', []):
                     number(cue['start'], 0, 10000)
                     number(cue['end'], cue['start'] + .001, 10000)

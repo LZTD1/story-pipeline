@@ -36,9 +36,34 @@
     const approved=(S.story?.revisions?.[part]||[]).some(r=>r.isFinal);
     const animation=!!S.viewedAnimId;
     const voiced=S.cues.length>0&&S.cues.every(c=>(S.story?.voiceTracks||[]).some(t=>t.animId===S.viewedAnimId&&t.cueKey===c.key&&t.voiceId===S.assign[c.key]&&t.ok));
-    checklist.innerHTML='<h3>Проверка перед экспортом</h3>'+[['Сценарий утверждён',approved],['Анимация сохранена',animation],['Озвучка готова',voiced]].map(([label,ready])=>`<div class="export-check"><span>${label}</span><b class="${ready?'ready':''}">${ready?'✓':'—'}</b></div>`).join('')+'<div class="export-check"><span>Субтитры</span><span class="muted tiny">по желанию</span></div><div class="export-check"><span>Музыка и эффекты</span><span class="muted tiny">по желанию</span></div>';
+    checklist.innerHTML='<h3>Проверка перед экспортом</h3>'+[['Сценарий утверждён',approved],['Анимация сохранена',animation],['Озвучка готова',voiced]].map(([label,ready])=>`<div class="export-check"><span>${label}</span><b class="${ready?'ready':''}">${ready?'✓':'—'}</b></div>`).join('')+optional('Субтитры',subtitleState())+optional('Музыка и эффекты',audioState());
   }
-  window.addEventListener('studio-context',readiness);window.addEventListener('studio-player-ready',readiness);readiness();
+  // Optional layers show their live state instead of a static «по желанию».
+  function optional(label,[kind,text]){return `<div class="export-check" data-state="${kind}"><span>${label}</span><span class="export-state ${kind}">${esc(text)}</span></div>`;}
+  function plural(n,one,few,many){const m=n%10,h=n%100;return `${n} ${m===1&&h!==11?one:m>=2&&m<=4&&(h<10||h>=20)?few:many}`;}
+  function subtitleState(){
+    const s=window.subtitleStatus?.();
+    if(!S.viewedAnimId)return ['off','по желанию'];
+    if(!s?.loaded)return ['loading','⏳ загружаются…'];
+    if(!s.enabled)return ['off','выключены · по желанию'];
+    if(frame().contentWindow?.STA_TIMELINE_PENDING)return ['loading','⏳ подстраиваются под озвучку…'];
+    return ['ready',`✓ включены · ${plural(s.lines,'строка','строки','строк')}`];
+  }
+  function audioState(){
+    const s=window.sceneAudioStatus?.();
+    if(!s||!S.viewedAnimId)return ['off','по желанию'];
+    const {music,effects}=s,parts=[];
+    if(music.state==='error'||effects.state==='error')return ['error','⚠ не загрузились: '+(music.error||effects.error||'ошибка сети')+'. Нажмите ▶ ещё раз'];
+    if(music.state==='loading')return ['loading',music.progress>=1?'⏳ музыка обрабатывается…':`⏳ музыка загружается ${Math.round((music.progress||0)*100)}%`];
+    if(effects.state==='loading')return ['loading','⏳ эффекты загружаются…'];
+    if(music.state==='ready')parts.push(`музыка «${music.name||'трек'}»`);
+    if(effects.count)parts.push(plural(effects.count,'эффект','эффекта','эффектов'));
+    return parts.length?['ready','✓ '+parts.join(' · ')]:['off','нет · по желанию'];
+  }
+  window.addEventListener('studio-context',readiness);window.addEventListener('studio-player-ready',readiness);
+  for(const name of ['scene-audio-status','subtitles-status','audio-timeline-ready'])window.addEventListener(name,readiness);
+  window.addEventListener('scene-audio-status',()=>{const hint=document.querySelector('#sceneAudioHint'),[kind,text]=audioState();if(hint&&kind!=='off')hint.textContent='Музыка и эффекты: '+text;});
+  readiness();
   const cues=document.querySelector('[data-panel="cues"] #cuesCard');
   if(cues){
     const controls=document.createElement('div');controls.className='narrator-controls';

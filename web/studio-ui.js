@@ -165,7 +165,7 @@
   };
   // Reference belongs to production planning as well as the legacy workflow.
   $('#animationDetails').closest('label').after($('#btnUseReference').parentElement);
-  const subsInputs=['subsEnabled','subsFont','subsSize','subsBottom','subsColor','subsBackground','subsOutlineColor','subsBox','subsOutline','subsBold'];
+  const subsInputs=['subsEnabled','subsFont','subsSize','subsBottom','subsColor','subsBackground','subsBoxOpacity','subsOutlineColor','subsBox','subsOutline','subsBold'];
   const subtitleHelp=document.createElement('section');subtitleHelp.className='studio-guide';
   subtitleHelp.innerHTML='<b>Оформление</b><canvas id="subtitleSample" width="540" height="180" hidden></canvas><div class="row-btns"><button id="subtitleEnable" class="btn btn-primary">Включить субтитры</button><button id="subtitleSplit" class="btn btn-ghost">Разделить длинные строки</button></div>';
   $('.subtitle-settings').before(subtitleHelp);
@@ -183,7 +183,7 @@
   }
   $('#subtitleEnable').onclick=()=>{if(!subsCues.length)subsCues=structuredClone(S.cues);$('#subsEnabled').checked=true;splitSubtitleCues();$('#subsStatus').textContent=subsCues.length?'Субтитры включены. Нажмите «Проверить» у реплики или запустите плеер. Не забудьте сохранить.':'В текущем плеере нет реплик. Сначала откройте готовый ролик на шаге «Анимация».';};
   $('#subtitleSplit').onclick=splitSubtitleCues;
-  function subtitleSettings(){return {enabled:$('#subsEnabled').checked,font:$('#subsFont').value,size:+$('#subsSize').value,bottom:+$('#subsBottom').value,color:$('#subsColor').value,background:$('#subsBackground').value,outlineColor:$('#subsOutlineColor').value,box:$('#subsBox').checked,outline:$('#subsOutline').checked,bold:$('#subsBold').checked,cues:subsCues};}
+  function subtitleSettings(){return {enabled:$('#subsEnabled').checked,font:$('#subsFont').value,size:+$('#subsSize').value,bottom:+$('#subsBottom').value,color:$('#subsColor').value,background:$('#subsBackground').value,boxOpacity:+$('#subsBoxOpacity').value,outlineColor:$('#subsOutlineColor').value,box:$('#subsBox').checked,outline:$('#subsOutline').checked,bold:$('#subsBold').checked,cues:subsCues};}
   function installSubtitleLayer(){
     const w=frame().contentWindow;if(!w?.STA_RENDER||w.__subtitleLayer)return;
     const c=w.document.querySelector('canvas');if(!c)return;
@@ -198,7 +198,9 @@
       StudioRuntime.subtitles(overlay.getContext('2d'),w.__subtitleLayer.settings,S.cues,t);
       ctx.drawImage(overlay,0,0);ctx.restore();};
   }
-  function applySubs(){installSubtitleLayer();const w=frame().contentWindow;if(w?.STA_SET_SUBTITLES){w.STA_SET_SUBTITLES(subtitleSettings());w.STA_RENDER(+$('#seek').value);}renderSubtitleSample();}
+  function applySubs(){installSubtitleLayer();const w=frame().contentWindow;if(w?.STA_SET_SUBTITLES){w.STA_SET_SUBTITLES(subtitleSettings());w.STA_RENDER(+$('#seek').value);}renderSubtitleSample();showBoxOpacity();window.dispatchEvent(new CustomEvent('subtitles-status'));}
+  function showBoxOpacity(){$('#subsBoxOpacityValue').textContent=Math.round(+$('#subsBoxOpacity').value*100)+'%';$('#subsBoxOpacity').disabled=!$('#subsBox').checked;}
+  window.subtitleStatus=()=>({loaded:!!S.story&&!!project&&context===endpoint(),enabled:$('#subsEnabled').checked,lines:subsCues.length});
   function cueEditor(){
     $('#subsCues').innerHTML=subsCues.map((c,i)=>`<div class="subtitle-cue"><span class="tiny muted">${String(i+1).padStart(2,'0')}</span><input aria-label="Текст ${i+1}" value="${esc(c.text)}" data-index="${i}" data-key="text"><label class="field"><span>Начало, с</span><input aria-label="Начало ${i+1}" type="number" min="0" step="0.05" value="${Number(c.start).toFixed(2)}" data-index="${i}" data-key="start"></label><label class="field"><span>Конец, с</span><input aria-label="Конец ${i+1}" type="number" min="0" step="0.05" value="${Number(c.end).toFixed(2)}" data-index="${i}" data-key="end"></label><button class="btn btn-ghost btn-sm" data-cue-preview="${i}">▶</button></div>`).join('');
     $$('#subsCues [data-cue-preview]').forEach(b=>b.onclick=()=>{const c=subsCues[+b.dataset.cuePreview];$('#seek').value=(c.start+c.end)/2;applySubs();});
@@ -206,9 +208,9 @@
   }
   function fillSubs(){
     const s=project?.subtitles||{};
-    for(const [id,key,fallback] of [['subsEnabled','enabled',false],['subsFont','font','sans-serif'],['subsSize','size',26],['subsBottom','bottom',150],['subsColor','color','#ffffff'],['subsBackground','background','#080d19'],['subsOutlineColor','outlineColor','#000000'],['subsBox','box',true],['subsOutline','outline',true],['subsBold','bold',true]]){
+    for(const [id,key,fallback] of [['subsEnabled','enabled',false],['subsFont','font','sans-serif'],['subsSize','size',26],['subsBottom','bottom',150],['subsColor','color','#ffffff'],['subsBackground','background','#080d19'],['subsBoxOpacity','boxOpacity',.85],['subsOutlineColor','outlineColor','#000000'],['subsBox','box',true],['subsOutline','outline',true],['subsBold','bold',true]]){
       const el=$('#'+id);el[el.type==='checkbox'?'checked':'value']=s[key]??fallback;
-    }subsCues=s.cues?.length?s.cues:structuredClone(S.cues);cueEditor();renderSubtitleSample();
+    }subsCues=s.cues?.length?s.cues:structuredClone(S.cues);cueEditor();renderSubtitleSample();showBoxOpacity();
   }
   subsInputs.forEach(id=>$('#'+id).oninput=()=>{subsDirty=true;applySubs();$('#subsStatus').textContent='Есть несохранённые изменения.';});
   $('#subsFromCues').onclick=()=>{subsCues=structuredClone(S.cues);splitSubtitleCues();};
@@ -217,7 +219,9 @@
   };
   window.addEventListener('studio-player-ready',()=>{if(project&&context===endpoint()){if(!subsCues.length)subsCues=structuredClone(S.cues);cueEditor();applySubs();}});
   window.addEventListener('audio-timeline-ready',e=>{subsCues=structuredClone(e.detail.cues);subsDirty=true;cueEditor();applySubs();$('#subsStatus').textContent='';});
-  window.addEventListener('studio-context',()=>{if([3,4,8].includes(S.step))refresh();});
+  // Subtitles are drawn by the shared player on the video/audio steps too, so
+  // the studio project must be loaded there, not only on the subtitle step.
+  window.addEventListener('studio-context',()=>{if([3,4,7,8,9].includes(S.step)||(S.story&&context!==endpoint()))refresh();});
   $('#animPart').addEventListener('change',()=>{subsDirty=false;refresh();});
   window.addEventListener('beforeunload',e=>{if(subsDirty){e.preventDefault();e.returnValue='';}});
   setInterval(async()=>{if(polling||!S.story||!taskBusy())return;polling=true;try{await refresh();}finally{polling=false;}},3000);

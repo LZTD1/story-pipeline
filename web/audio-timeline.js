@@ -1,6 +1,38 @@
 'use strict';
 (() => {
   let revision=0;
+  // Decoded music/effects stems live in the parent page, so reloading the
+  // player iframe or switching steps never downloads and decodes them again.
+  const AUDIO_CACHE=window.__studioAudioCache||(window.__studioAudioCache=new Map());
+  let notifyTimer=0;
+  function notifyAudio(){if(notifyTimer)return;notifyTimer=setTimeout(()=>{notifyTimer=0;window.dispatchEvent(new CustomEvent('scene-audio-status',{detail:sceneAudioStatus()}));},60);}
+  async function download(url,entry){
+    const r=await fetch(url);if(!r.ok)throw Error(`HTTP ${r.status}`);
+    const total=+r.headers.get('Content-Length')||0;if(!r.body||!total)return r.arrayBuffer();
+    const reader=r.body.getReader(),chunks=[];let received=0;
+    for(;;){const {done,value}=await reader.read();if(done)break;chunks.push(value);received+=value.length;const progress=Math.min(1,received/total);if(progress-entry.progress>=.02){entry.progress=progress;notifyAudio();}}
+    const data=new Uint8Array(received);let offset=0;for(const chunk of chunks){data.set(chunk,offset);offset+=chunk.length;}return data.buffer;
+  }
+  function audioEntry(url){
+    let entry=AUDIO_CACHE.get(url);if(entry&&entry.state!=='error')return entry;
+    entry={state:'loading',progress:0,error:''};AUDIO_CACHE.set(url,entry);notifyAudio();
+    entry.promise=(async()=>{try{const bytes=await download(url,entry);entry.state='decoding';entry.progress=1;notifyAudio();
+      const decoder=window.__studioAudioDecoder||(window.__studioAudioDecoder=new OfflineAudioContext(2,1,48000));
+      const buffer=await decoder.decodeAudioData(bytes);entry.state='ready';return buffer;}
+      catch(e){entry.state='error';entry.error=e.message||String(e);throw e;}
+      finally{notifyAudio();}})();
+    entry.promise.catch(()=>{});
+    for(const key of [...AUDIO_CACHE.keys()]){if(AUDIO_CACHE.size<=4)break;if(key!==url&&AUDIO_CACHE.get(key).state!=='loading')AUDIO_CACHE.delete(key);}
+    return entry;
+  }
+  function stemState(url,fallback){if(!url)return {state:fallback};const entry=AUDIO_CACHE.get(url);return entry?{state:entry.state==='decoding'?'loading':entry.state,progress:entry.progress,error:entry.error}:{state:'loading',progress:0};}
+  function sceneAudioStatus(){
+    const project=window.audioProject?.()||{},track=project.variants?.find(v=>v.id===project.selected),count=(project.effects||[]).length;
+    const music={...stemState(track?.audioUrl&&(track.previewUrl||track.audioUrl),track?'ready':'none'),name:track?.name||''};
+    const effects={...stemState(project.stems?.effectsUrl,count?'ready':'none'),count};
+    return {music,effects,pending:[music.state,effects.state].some(x=>x==='loading'||x==='error')};
+  }
+  window.sceneAudioStatus=sceneAudioStatus;
   window.addEventListener('studio-player-ready',async()=>{
     window.voicePlayback?.dispose?.();window.voicePlayback=null;
     if(window.speechWorkflow?.editing())return;
@@ -61,7 +93,7 @@
       syncCues();renderCueList();
       $('#renderStatus').textContent=`Озвучка 100% · таймлайн ${(duration+shift).toFixed(1)} с · сцены подстроены под речь`;
     }catch(e){w.STA_TIMELINE_ERROR=true;$('#renderStatus').textContent='Не удалось подстроить таймлайн: '+e.message;}
-    finally{w.STA_TIMELINE_PENDING=false;if(!retained)await ctx.close();}
+    finally{w.STA_TIMELINE_PENDING=false;window.dispatchEvent(new CustomEvent('subtitles-status'));if(!retained)await ctx.close();}
   });
   function installSound(w){
     if(w.STA_AUDIO){w.STA_AUDIO.pause?.();}
@@ -69,14 +101,15 @@
     const pause=()=>{playbackRevision++;for(const n of nodes){try{n.stop();}catch{}}nodes=[];};
     function init(){if(ctx)return;ctx=new AudioContext();ownsContext=true;connect();}
     function connect(target){dest=target||ctx.createMediaStreamDestination();music=ctx.createGain();effects=ctx.createGain();monitor=ctx.createGain();monitor.gain.value=target?0:1;monitor.connect(ctx.destination);for(const gain of [music,effects]){gain.connect(monitor);gain.connect(dest);}setVolumes(volumes);}
-    const decoded=new Map();
     const synthesized=new Map();
     async function loadEffects(){const config=window.audioProject?.()||{};await Promise.all((config.effects||[]).filter(e=>e.layers).map(async e=>{const key=JSON.stringify(e);if(!synthesized.has(key))synthesized.set(key,StudioSoundSynth.render(e));try{await synthesized.get(key);}catch(error){synthesized.delete(key);throw error;}}));}
-    async function loadStems(){const project=window.audioProject?.()||{};const urls=[];const track=project.variants?.find(v=>v.id===project.selected);if(track?.audioUrl)urls.push(['music',track.audioUrl]);if(project.stems?.effectsUrl)urls.push(['effects',project.stems.effectsUrl]);await Promise.all(urls.map(async([key,url])=>{try{if(!decoded.has(url))decoded.set(url,(async()=>{const r=await fetch(url);if(!r.ok)throw Error(`HTTP ${r.status}`);return ctx.decodeAudioData(await r.arrayBuffer());})());stemBuffers.set(key,await decoded.get(url));}catch(e){decoded.delete(url);$('#sceneAudioHint').textContent='Не удалось загрузить звук: '+e.message;throw e;}}));}
+    function stemUrls(){const project=window.audioProject?.()||{};const urls=[];const track=project.variants?.find(v=>v.id===project.selected);if(track?.audioUrl)urls.push(['music',track.previewUrl||track.audioUrl]);if(project.stems?.effectsUrl)urls.push(['effects',project.stems.effectsUrl]);return urls;}
+    async function loadStems(){const urls=stemUrls();for(const key of ['music','effects'])if(!urls.some(([k])=>k===key))stemBuffers.delete(key);await Promise.all(urls.map(async([key,url])=>{try{stemBuffers.set(key,await audioEntry(url).promise);}catch(e){stemBuffers.delete(key);throw e;}}));}
+    const preload=()=>Promise.all([loadStems(),loadEffects()]).finally(notifyAudio);
     async function prepareExport(context,target){pause();if(ctx&&ownsContext){try{ctx.close().catch(()=>{});}catch{}}ctx=context;ownsContext=false;connect(target);await loadStems();await loadEffects();}
     function finishExport(){pause();ctx=null;dest=null;music=null;effects=null;monitor=null;ownsContext=true;}
     function setVolumes(v){volumes={...volumes,...v};if(ctx){music.gain.setValueAtTime(volumes.music,ctx.currentTime);effects.gain.setValueAtTime(volumes.effects,ctx.currentTime);}}
-    async function play(t=0,options={}){init();ctx.resume().catch(()=>{});pause();const revision=playbackRevision;if(ownsContext){stemBuffers.clear();await loadStems();}await loadEffects();if(revision!==playbackRevision)return;if(playing&&options.startAt==null)t=+$('#seek').value;const now=options.startAt??ctx.currentTime;
+    async function play(t=0,options={}){init();ctx.resume().catch(()=>{});pause();const revision=playbackRevision;await loadStems();await loadEffects();if(revision!==playbackRevision)return;if(playing&&options.startAt==null)t=+$('#seek').value;const now=options.startAt??ctx.currentTime;
       const config=window.audioProject?.()||{},track=config.variants?.find(v=>v.id===config.selected);
       const total=Number(w.STA_DURATION)||60;
         if(stemBuffers.has('music')){const source=ctx.createBufferSource(),gain=ctx.createGain(),buffer=stemBuffers.get('music');if(t<buffer.duration){source.buffer=buffer;gain.gain.value=1;source.connect(gain);gain.connect(music);source.start(now,Math.max(0,t));nodes.push(source);}
@@ -92,8 +125,8 @@
         const start=now+Math.max(0,effect.time-t),remaining=length-Math.max(0,t-effect.time),gain=ctx.createGain();gain.gain.setValueAtTime(.12*(effect.volume??1),start);gain.gain.exponentialRampToValueAtTime(.0001,start+remaining);gain.connect(effects);
         let source;if(['wind','hit','step'].includes(effect.type)){const buffer=ctx.createBuffer(1,Math.ceil(ctx.sampleRate*remaining),ctx.sampleRate),data=buffer.getChannelData(0);let seed=effect.id||1;for(let i=0;i<data.length;i++){seed=(seed*1664525+1013904223)>>>0;data[i]=(seed/4294967296*2-1)*.6;}source=ctx.createBufferSource();source.buffer=buffer;}else{source=ctx.createOscillator();source.type='sine';source.frequency.setValueAtTime(effect.type==='bell'?880:220,start);source.frequency.exponentialRampToValueAtTime(effect.type==='bell'?660:70,start+remaining);}source.connect(gain);source.start(start);source.stop(start+remaining);nodes.push(source);}
     }
-    w.STA_AUDIO={play,pause,prepareExport,finishExport,seek:t=>{if(playing)return play(t);pause();},setVolumes,get stream(){return dest?.stream;},diagnostics:()=>({state:ctx?.state,musicVolume:volumes.music,effectsVolume:volumes.effects,musicLoaded:stemBuffers.has('music'),nodes:nodes.length})};
+    w.STA_AUDIO={play,pause,preload,ready:preload,pending:()=>sceneAudioStatus().pending,unlock:()=>{init();ctx.resume().catch(()=>{});},prepareExport,finishExport,seek:t=>{if(playing)return play(t);pause();},setVolumes,get stream(){return dest?.stream;},diagnostics:()=>({state:ctx?.state,musicVolume:volumes.music,effectsVolume:volumes.effects,musicLoaded:stemBuffers.has('music'),nodes:nodes.length})};
     updateSceneAudio();$('#sceneAudioHint').textContent='Музыка и эффекты добавляются только во вкладке «Аудио». Без выбранной дорожки музыка не звучит.';
-    window.setTimeout(()=>{if(frame().contentWindow===w){init();Promise.all([loadStems(),loadEffects()]).catch(e=>console.warn('Audio preload:',e));}},0);
+    window.setTimeout(()=>{if(frame().contentWindow===w){init();preload().catch(e=>console.warn('Audio preload:',e));}},0);
   }
 })();

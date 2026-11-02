@@ -1024,7 +1024,7 @@ class Handler(BaseHTTPRequestHandler):
         self.json_out(200, target.read_bytes(), ctype)
 
     # --- GET API ------------------------------------------------------------ #
-    def export_file(self, target):
+    def export_file(self, target, ctype='video/mp4', cache=None):
         size = target.stat().st_size
         start, end = 0, size - 1
         partial = self.headers.get('Range')
@@ -1040,8 +1040,10 @@ class Handler(BaseHTTPRequestHandler):
             if start > end or start >= size:
                 return self.fail(416, 'Диапазон вне файла')
         self.send_response(206 if partial else 200)
-        self.send_header('Content-Type', 'video/mp4')
+        self.send_header('Content-Type', ctype)
         self.send_header('Accept-Ranges', 'bytes')
+        if cache:
+            self.send_header('Cache-Control', cache)
         self.send_header('Content-Length', str(end - start + 1))
         if partial:
             self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
@@ -1071,13 +1073,16 @@ class Handler(BaseHTTPRequestHandler):
             if job['storyId'] != int(export_job[1]):
                 return self.fail(404, 'Экспорт не найден')
             return self.ok(job)
-        audio_file = re.fullmatch(r'/api/stories/(\d+)/audio-files/(\d+)/([123])/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+\.wav)', path)
+        audio_file = re.fullmatch(r'/api/stories/(\d+)/audio-files/(\d+)/([123])/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+\.(?:wav|mp3))', path)
         if audio_file:
             sid, owner, part, job_id, filename = audio_file.groups()
             target = ROOT / 'server' / 'generated_audio' / owner / part / job_id / filename
             if sid != owner or not story_row(int(sid)) or not target.is_file():
                 return self.fail(404, 'Аудиофайл не найден')
-            return self.json_out(200, target.read_bytes(), 'audio/wav')
+            # Every audio job/upload has its own random folder, so the file never
+            # changes: the browser may cache it instead of re-downloading ~35 MB WAV.
+            ctype = 'audio/mpeg' if filename.endswith('.mp3') else 'audio/wav'
+            return self.export_file(target, ctype, 'private, max-age=31536000, immutable')
         export_file = re.fullmatch(r'/api/exports/([A-Za-z0-9_-]+\.mp4)', path)
         if export_file:
             target = ROOT / 'server' / 'exports' / export_file[1]
@@ -1208,7 +1213,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(404, 'История не найдена')
             folder = ROOT / 'server' / 'generated_audio' / str(sid) / str(part) / secrets.token_hex(12)
             folder.mkdir(parents=True)
-            source, target = folder / 'upload.mp3', folder / 'music.wav'
+            source, target = folder / 'preview.mp3', folder / 'music.wav'
+            keep_preview = False
             try:
                 source.write_bytes(self.raw_body(limit=50 * 1024 * 1024))
                 info = video_export.probe(source)
@@ -1218,12 +1224,17 @@ class Handler(BaseHTTPRequestHandler):
                 if not 1 <= duration <= 3600:
                     raise ValueError('Музыка должна быть от 1 секунды до 1 часа')
                 subprocess.run(['ffmpeg', '-y', '-v', 'error', '-i', str(source), '-vn', '-ar', '48000', '-ac', '2', str(target)], check=True, capture_output=True, timeout=120)
-                variant = {'id': secrets.token_hex(8), 'name': 'Загруженная музыка', 'audioUrl': f'/api/stories/{sid}/audio-files/{sid}/{part}/{folder.name}/music.wav', 'source': 'upload', 'duration': duration}
+                base = f'/api/stories/{sid}/audio-files/{sid}/{part}/{folder.name}'
+                # WAV is used by the video export; the browser preview loads the
+                # original MP3, which is ~8 times smaller and starts much sooner.
+                variant = {'id': secrets.token_hex(8), 'name': 'Загруженная музыка', 'audioUrl': f'{base}/music.wav', 'previewUrl': f'{base}/preview.mp3', 'source': 'upload', 'duration': duration}
+                keep_preview = True
                 return self.ok({'variant': variant})
             except (ValueError, OSError, subprocess.SubprocessError) as error:
                 return self.fail(400, 'Не удалось загрузить музыку: ' + str(error)[:500])
             finally:
-                source.unlink(missing_ok=True)
+                if not keep_preview:
+                    source.unlink(missing_ok=True)
         export_upload = re.fullmatch(r'/api/exports/([A-Za-z0-9_-]+)', path)
         if export_upload:
             folder = ROOT / 'server' / 'exports'

@@ -59,7 +59,7 @@ const StudioRuntime = (() => {
     let position=clamp((t-c.start)/(c.end-c.start),0,.999999)*total,index=0;
     while(index<weights.length-1&&position>=weights[index])position-=weights[index++];
     const text=parts[index]||'',y=960-(settings.bottom||65),w=g.measureText(text).width;
-    if(settings.box){g.fillStyle=settings.background||'#080d19';g.globalAlpha=.85;g.fillRect(270-w/2-12,y-(settings.size||26)-8,w+24,(settings.size||26)+20);g.globalAlpha=1;}
+    if(settings.box){g.fillStyle=settings.background||'#080d19';g.globalAlpha=Number.isFinite(+settings.boxOpacity)&&settings.boxOpacity!==null&&settings.boxOpacity!==''?clamp(+settings.boxOpacity,0,1):.85;g.fillRect(270-w/2-12,y-(settings.size||26)-8,w+24,(settings.size||26)+20);g.globalAlpha=1;}
     g.textAlign='center';g.textBaseline='bottom';g.lineJoin='round';
     if(settings.outline){g.strokeStyle=settings.outlineColor||'#000000';g.lineWidth=4;g.strokeText(text,270,y);}
     g.fillStyle=settings.color||'#ffffff';g.fillText(text,270,y);g.restore();

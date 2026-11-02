@@ -31,6 +31,9 @@ assert.match(app, /api\/exports/);
 assert.match(app, /sceneAudio\.prepareExport\(exportCtx, audio\.dest\)/);
 assert.match(app, /for \(const item of audio\.pending\) item\.node\.start\(audioStart \+ item\.start\)/);
 assert.match(timeline, /function prepareExport\(context,target\)/);
-assert.match(timeline, /if\(ownsContext\)\{stemBuffers.clear\(\);await loadStems\(\);\}/);
+// Every play re-reads the selected stems (from the shared decode cache) and drops deselected ones.
+assert.match(timeline, /pause\(\);const revision=playbackRevision;await loadStems\(\);/);
+assert.match(timeline, /if\(!urls\.some\(\(\[k\]\)=>k===key\)\)stemBuffers\.delete\(key\)/);
+assert.match(timeline, /window\.__studioAudioCache/);
 
 console.log('Export contract: performance clock, explicit frames and one shared audio mix passed');
