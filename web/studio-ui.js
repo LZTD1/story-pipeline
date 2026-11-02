@@ -16,17 +16,31 @@
       const key=select.dataset.ai,isTts=key==='tts',fallback=isTts?S.settings.fishModel:['ideas','script','style','voices'].includes(key)?S.settings.chatModel:S.settings.animModel;
       const saved=select.value||localStorage.getItem('studio-model-'+key)||fallback;
       const values=[...new Set([saved,fallback,...(isTts?(S.settings.fishModels||['s2.1-pro-free','s2.1-pro']):[...S.models,S.settings.chatModel,S.settings.animModel])].filter(Boolean))];
-      select.innerHTML=values.map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join('');select.value=saved||values[0];
+      select.innerHTML=values.map(v=>window.modelOption?window.modelOption(v,fallback):`<option value="${esc(v)}">${esc(v)}</option>`).join('');select.value=saved||values[0];
       select.onchange=()=>localStorage.setItem('studio-model-'+key,select.value);
     });
   }
   window.addEventListener('studio-models',models);models();
-  const styleSave=document.createElement('button');styleSave.className='btn btn-primary';styleSave.textContent='Сохранить стиль для всех частей';
+  // Стиль сохраняется сам после паузы в наборе — общий для всех частей.
   const styleNotice=document.createElement('p');styleNotice.className='muted';styleNotice.setAttribute('role','status');
-  $('#styleText').closest('label').after(styleSave,styleNotice);
-  function styleStatus(){styleNotice.textContent=S.story?.visualStyle?'✓ Общий стиль сохранён для всех частей. Новые пожелания учтутся при генерации.':'Укажите пожелания выше и нажмите «Придумать стиль». Полное описание ИИ напишет сам.';}
-  styleSave.onclick=async()=>{if(!S.story)return;try{const r=await api(`/api/stories/${S.story.id}/anim/style`,{method:'POST',body:{saveStyle:$('#styleText').value}});S.story.visualStyle=r.style;styleStatus();toast('Стиль сохранён для всех частей','ok');}catch(e){toast(e.message,'err');}};
-  $('#styleText').addEventListener('input',()=>styleNotice.textContent='Есть несохранённые изменения стиля. Нажмите «Сохранить стиль для всех частей».');
+  $('#styleText').closest('label').after(styleNotice);
+  const styleSaved=saveIndicator(styleNotice,'styleSaved');
+  function styleStatus(){styleNotice.textContent=S.story?.visualStyle?'Общий стиль для всех частей. Правки сохраняются автоматически.':'Укажите пожелания выше и нажмите «Придумать стиль». Полное описание ИИ напишет сам.';}
+  let stylePending=null;
+  async function saveStyle(){
+    const job=stylePending;if(!job)return;clearTimeout(job.timer);stylePending=null;
+    if(!job.text.trim())return styleSaved('error','стиль не может быть пустым');
+    try{const r=await api(`/api/stories/${job.sid}/anim/style`,{method:'POST',body:{saveStyle:job.text}});if(S.story?.id===job.sid){S.story.visualStyle=r.style;if(!stylePending){styleStatus();styleSaved('saved');}}}
+    catch(e){if(S.story?.id===job.sid)styleSaved('error',e.message);}
+  }
+  $('#styleText').addEventListener('input',()=>{
+    if(!S.story)return;clearTimeout(stylePending?.timer);
+    stylePending={sid:S.story.id,text:$('#styleText').value,timer:setTimeout(saveStyle,1200)};styleSaved('saving');
+  });
+  $('#styleText').addEventListener('blur',()=>{if(stylePending)saveStyle();});
+  window.addEventListener('studio-context',()=>{if(stylePending&&stylePending.sid!==S.story?.id)saveStyle();else if(!stylePending)styleSaved('');});
+  window.addEventListener('pagehide',()=>{const job=stylePending;if(!job||!job.text.trim())return;stylePending=null;
+    fetch(`/api/stories/${job.sid}/anim/style`,{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({saveStyle:job.text})}).catch(()=>{});});
   window.addEventListener('studio-context',styleStatus);styleStatus();
   // The production workspace uses the single approved vector animation flow.
   // The former elements/skeleton mode is no longer rendered or offered here.
@@ -53,10 +67,11 @@
   }
   async function refresh(){
     if(!S.story)return;
+    if(subsPending&&subsPending.key!==endpoint())saveSubs();
     const key=endpoint(),seq=++request;
     try{
       const data=await api(key);if(seq!==request||endpoint()!==key)return;
-      if(context!==key){context=key;assetId=null;versionId=null;pose={};subsDirty=false;}
+      if(context!==key){context=key;assetId=null;versionId=null;pose={};subsDirty=false;subsSaved('');}
       project=data;drawUI();
       if(!subsDirty)fillSubs();
       applySubs();
@@ -144,8 +159,8 @@
       if(S.story?.id===sid&&endpoint()===url)await refresh();
     }catch(e){toast(e.message,'err',9000);for(const id of ['studioStatus','studioMotionStatus'])$('#'+id).textContent='Не удалось запустить: '+e.message;if(project)$('#studioMotion').disabled=taskBusy()||project.assets.some(a=>!a.approved);}
   }
-  $('#studioPlan').onclick=()=>{
-    const replace=!!project?.assets.length;if(replace&&!confirm('Новый план заменит рабочие элементы и движение этой части. Сохранённые ролики останутся. Продолжить?'))return;
+  $('#studioPlan').onclick=async()=>{
+    const replace=!!project?.assets.length;if(replace&&!(await uiConfirm('Новый план заменит рабочие элементы и движение этой части. Сохранённые ролики останутся.',{title:'Заменить план?',ok:'Заменить план'})))return;
     action('plan','studioPlan',{style:$('#styleText').value,confirmReplace:replace,animationReference:$('#btnUseReference').getAttribute('aria-pressed')==='true'?$('#animationReference').value:''});
   };
   $('#studioReload').onclick=refresh;
@@ -176,12 +191,12 @@
     ctx.drawImage(buffer,0,780,540,180,0,0,540,180);
   }
   function splitSubtitleCues(){
-    const ctx=document.createElement('canvas').getContext('2d');ctx.font=`${$('#subsBold').checked?'700':'500'} ${+$('#subsSize').value}px ${$('#subsFont').value}`;
+    const ctx=document.createElement('canvas').getContext('2d');ctx.font=StudioRuntime.subtitleFont({bold:$('#subsBold').checked,size:+$('#subsSize').value,font:$('#subsFont').value});
     subsCues=subsCues.flatMap(c=>{const parts=StudioRuntime.wrap(ctx,c.text,460),total=parts.reduce((n,s)=>n+s.length,0);let time=c.start;
       return parts.map((text,i)=>{const start=time;time=i===parts.length-1?c.end:time+(c.end-c.start)*text.length/Math.max(1,total);return {...c,start,end:time,text};});});
-    subsDirty=true;cueEditor();applySubs();
+    cueEditor();subsChanged();
   }
-  $('#subtitleEnable').onclick=()=>{if(!subsCues.length)subsCues=structuredClone(S.cues);$('#subsEnabled').checked=true;splitSubtitleCues();$('#subsStatus').textContent=subsCues.length?'Субтитры включены. Нажмите «Проверить» у реплики или запустите плеер. Не забудьте сохранить.':'В текущем плеере нет реплик. Сначала откройте готовый ролик на шаге «Анимация».';};
+  $('#subtitleEnable').onclick=()=>{if(!subsCues.length)subsCues=structuredClone(S.cues);$('#subsEnabled').checked=true;splitSubtitleCues();$('#subsStatus').textContent=subsCues.length?'Субтитры включены. Нажмите ▶ у строки или запустите плеер, чтобы проверить.':'В текущем плеере нет реплик. Сначала откройте готовый ролик на шаге «Анимация».';};
   $('#subtitleSplit').onclick=splitSubtitleCues;
   function subtitleSettings(){return {enabled:$('#subsEnabled').checked,font:$('#subsFont').value,size:+$('#subsSize').value,bottom:+$('#subsBottom').value,color:$('#subsColor').value,background:$('#subsBackground').value,boxOpacity:+$('#subsBoxOpacity').value,outlineColor:$('#subsOutlineColor').value,box:$('#subsBox').checked,outline:$('#subsOutline').checked,bold:$('#subsBold').checked,cues:subsCues};}
   function installSubtitleLayer(){
@@ -204,7 +219,7 @@
   function cueEditor(){
     $('#subsCues').innerHTML=subsCues.map((c,i)=>`<div class="subtitle-cue"><span class="tiny muted">${String(i+1).padStart(2,'0')}</span><input aria-label="Текст ${i+1}" value="${esc(c.text)}" data-index="${i}" data-key="text"><label class="field"><span>Начало, с</span><input aria-label="Начало ${i+1}" type="number" min="0" step="0.05" value="${Number(c.start).toFixed(2)}" data-index="${i}" data-key="start"></label><label class="field"><span>Конец, с</span><input aria-label="Конец ${i+1}" type="number" min="0" step="0.05" value="${Number(c.end).toFixed(2)}" data-index="${i}" data-key="end"></label><button class="btn btn-ghost btn-sm" data-cue-preview="${i}">▶</button></div>`).join('');
     $$('#subsCues [data-cue-preview]').forEach(b=>b.onclick=()=>{const c=subsCues[+b.dataset.cuePreview];$('#seek').value=(c.start+c.end)/2;applySubs();});
-    $$('#subsCues input').forEach(i=>i.oninput=()=>{subsCues[+i.dataset.index][i.dataset.key]=i.dataset.key==='text'?i.value:+i.value;subsDirty=true;applySubs();});
+    $$('#subsCues input').forEach(i=>i.oninput=()=>{subsCues[+i.dataset.index][i.dataset.key]=i.dataset.key==='text'?i.value:+i.value;subsChanged();});
   }
   function fillSubs(){
     const s=project?.subtitles||{};
@@ -212,18 +227,38 @@
       const el=$('#'+id);el[el.type==='checkbox'?'checked':'value']=s[key]??fallback;
     }subsCues=s.cues?.length?s.cues:structuredClone(S.cues);cueEditor();renderSubtitleSample();showBoxOpacity();
   }
-  subsInputs.forEach(id=>$('#'+id).oninput=()=>{subsDirty=true;applySubs();$('#subsStatus').textContent='Есть несохранённые изменения.';});
+  subsInputs.forEach(id=>$('#'+id).oninput=()=>subsChanged());
   $('#subsFromCues').onclick=()=>{subsCues=structuredClone(S.cues);splitSubtitleCues();};
-  $('#subsSave').onclick=async()=>{
-    if(!S.story)return;try{splitSubtitleCues();await api(endpoint()+'/subtitles',{method:'POST',body:{subtitles:subtitleSettings()}});subsDirty=false;applySubs();$('#subsStatus').textContent='Сохранено. Субтитры применены к текущему плееру и экспорту видео. В каждой строке не более 7 слов.';}catch(e){toast(e.message,'err');}
-  };
+  // Автосохранение оформления и строк субтитров (без кнопки «Сохранить»).
+  $('#subsSave').hidden=true;
+  const subsSaved=saveIndicator($('#subsSave'),'subsSaved');
+  let subsPending=null;
+  function subsChanged(){
+    subsDirty=true;applySubs();
+    if(!S.story)return;
+    clearTimeout(subsPending?.timer);
+    subsPending={key:endpoint(),body:{subtitles:structuredClone(subtitleSettings())},timer:setTimeout(saveSubs,900)};
+    subsSaved('saving');
+  }
+  async function saveSubs(){
+    const job=subsPending;if(!job)return;clearTimeout(job.timer);subsPending=null;
+    try{
+      await api(job.key+'/subtitles',{method:'POST',body:job.body});
+      if(project&&context===job.key)project.subtitles=job.body.subtitles;
+      if(context===job.key&&!subsPending){subsDirty=false;subsSaved('saved');}
+    }catch(e){if(context===job.key)subsSaved('error',e.message);}
+  }
+  window.addEventListener('pagehide',()=>{const job=subsPending;if(!job)return;subsPending=null;
+    fetch(job.key+'/subtitles',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify(job.body)}).catch(()=>{});});
+  // Встроенный шрифт субтитров грузится асинхронно: после загрузки перерисовываем кадр и образец.
+  window.addEventListener('story-fonts-ready',()=>{renderSubtitleSample();const w=frame().contentWindow;if(w?.STA_RENDER)w.STA_RENDER(+$('#seek').value);});
+  StudioRuntime.loadFonts(document);
   window.addEventListener('studio-player-ready',()=>{if(project&&context===endpoint()){if(!subsCues.length)subsCues=structuredClone(S.cues);cueEditor();applySubs();}});
   window.addEventListener('audio-timeline-ready',e=>{subsCues=structuredClone(e.detail.cues);subsDirty=true;cueEditor();applySubs();$('#subsStatus').textContent='';});
   // Subtitles are drawn by the shared player on the video/audio steps too, so
   // the studio project must be loaded there, not only on the subtitle step.
   window.addEventListener('studio-context',()=>{if([3,4,7,8,9].includes(S.step)||(S.story&&context!==endpoint()))refresh();});
-  $('#animPart').addEventListener('change',()=>{subsDirty=false;refresh();});
-  window.addEventListener('beforeunload',e=>{if(subsDirty){e.preventDefault();e.returnValue='';}});
+  $('#animPart').addEventListener('change',()=>{if(subsPending)saveSubs();subsDirty=false;refresh();});
   setInterval(async()=>{if(polling||!S.story||!taskBusy())return;polling=true;try{await refresh();}finally{polling=false;}},3000);
   if(S.story)refresh();
 })();

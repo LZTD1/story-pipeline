@@ -169,7 +169,7 @@ def import_package(api, sid, part, data):
             steps.append({'title': title, 'status': 'error', 'message': '; '.join(errors[:3])})
             continue
         results[str(i)] = {'code': code, 'review': {'summary': note, 'issues': [], 'criticalIssues': [], 'reviewed': False}}
-        steps.append({'title': title, 'status': 'done', 'message': 'Импортирована, локальная проверка пройдена.'})
+        steps.append({'title': title, 'status': 'done', 'message': 'Сцена загружена и проверена.'})
     steps += [{'title': 'Сборка и проверка ролика', 'status': 'pending'},
               {'title': 'Сохранение новой версии', 'status': 'pending'}]
     prefix = []

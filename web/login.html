@@ -62,7 +62,9 @@ $('#f').addEventListener('submit', async (e) => {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Не удалось войти');
-    location.href = '/';
+    // Возвращаем на страницу, с которой отправили на вход (только свои адреса).
+    const next = new URLSearchParams(location.search).get('next') || '';
+    location.href = /^\/(projects|settings|p\/\d+)/.test(next) && !next.startsWith('//') ? next : '/';
   } catch (err) {
     errBox.textContent = err.message;
     errBox.classList.add('show');

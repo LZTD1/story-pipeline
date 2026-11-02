@@ -30,15 +30,31 @@
   panel.querySelector('.panel-head').after(workspace);
   workspace.append(preview,controls);preview.append($('#audioPlayerSlot'));
   controls.append(aiControls,effectsSection,musicSection,$('#audioSave'),$('#audioEditorStatus'));
-  function fillAudioModels(){const select=$('#audioAiModel'),saved=select.value||localStorage.getItem('audio-ai-model')||S.settings.animModel;select.innerHTML=[...new Set([saved,...S.models,S.settings.animModel,S.settings.chatModel].filter(Boolean))].map(m=>`<option value="${esc(m)}">${esc(m)}</option>`).join('');select.value=saved;select.onchange=()=>localStorage.setItem('audio-ai-model',select.value);}
-  function fillSunoModels(){const select=$('#sunoModel'),saved=select.value||localStorage.getItem('suno-prompt-model')||S.settings.chatModel;select.innerHTML=[...new Set([saved,...S.models,S.settings.chatModel].filter(Boolean))].map(m=>`<option value="${esc(m)}">${esc(m)}</option>`).join('');select.value=saved;select.onchange=()=>localStorage.setItem('suno-prompt-model',select.value);}
+  function fillAudioModels(){const select=$('#audioAiModel'),saved=select.value||localStorage.getItem('audio-ai-model')||S.settings.animModel;select.innerHTML=[...new Set([saved,...S.models,S.settings.animModel,S.settings.chatModel].filter(Boolean))].map(m=>modelOption(m,S.settings.animModel)).join('');select.value=saved;select.onchange=()=>localStorage.setItem('audio-ai-model',select.value);}
+  function fillSunoModels(){const select=$('#sunoModel'),saved=select.value||localStorage.getItem('suno-prompt-model')||S.settings.chatModel;select.innerHTML=[...new Set([saved,...S.models,S.settings.chatModel].filter(Boolean))].map(m=>modelOption(m,S.settings.chatModel)).join('');select.value=saved;select.onchange=()=>localStorage.setItem('suno-prompt-model',select.value);}
   window.addEventListener('studio-models',()=>{fillAudioModels();fillSunoModels();});fillAudioModels();fillSunoModels();
   let generating=false;
   let config={variants:[],selected:null,effects:[]},key='',dirty=false;
   window.audioProject=()=>config;
-  function load(){const current=`${S.story?.id}:${$('#animPart').value}`;if(current===key)return;frame().contentWindow?.STA_AUDIO?.pause?.();key=current;config=structuredClone(S.story?.audioProjects?.[$('#animPart').value]||{variants:[],selected:null,effects:[]});$('#sunoPrompt').value=config.musicPrompt||'';dirty=false;render();}
+  function load(){const current=`${S.story?.id}:${$('#animPart').value}`;if(current===key)return;if(pending)flush();audioSaved?.('');frame().contentWindow?.STA_AUDIO?.pause?.();key=current;config=structuredClone(S.story?.audioProjects?.[$('#animPart').value]||{variants:[],selected:null,effects:[]});$('#sunoPrompt').value=config.musicPrompt||'';dirty=false;render();}
   function preloadSelected(){frame().contentWindow?.STA_AUDIO?.preload?.().catch(e=>console.warn('Audio preload:',e));}
-  function changed(){dirty=true;$('#audioEditorStatus').textContent='Есть несохранённые изменения. Выбранный звук уже применяется к плееру и экспорту; сохраните его для следующего открытия.';render();}
+  // Автосохранение: каждое изменение сохраняется само через мгновение, кнопка «Сохранить» не нужна.
+  let pending=null;
+  function changed(){
+    dirty=true;render();
+    if(!S.story)return;
+    clearTimeout(pending?.timer);
+    pending={sid:S.story.id,part:$('#animPart').value,timer:setTimeout(()=>flush(),700)};
+    audioSaved('saving');
+  }
+  async function flush(){
+    if(!pending)return;
+    const {sid,part}=pending;clearTimeout(pending.timer);pending=null;
+    try{await save(sid,part);if(key===`${sid}:${part}`&&!pending)audioSaved('saved');}
+    catch(e){if(key===`${sid}:${part}`)audioSaved('error',e.message);}
+  }
+  window.addEventListener('pagehide',()=>{if(!pending)return;const {sid,part}=pending;pending=null;
+    fetch(`/api/stories/${sid}/audio-project/${part}`,{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({project:config})}).catch(()=>{});});
   function render(){
      $('#audioVariantList').innerHTML=config.variants.map((v,i)=>`<div class="row-btns"><b>${config.selected===v.id?'✓ ':''}Вариант ${i+1} · ${esc(v.name||v.mood)}</b>${v.audioUrl?`<audio controls preload="none" data-stem-volume="music" src="${esc(v.previewUrl||v.audioUrl)}"></audio>`:`<button class="btn btn-ghost btn-sm" data-listen="${v.id}">Слушать</button>`}<button class="btn btn-primary btn-sm" data-select="${v.id}">Выбрать</button></div>`).join('')+(config.variants.some(v=>v.audioUrl)?'<p class="muted tiny">Мини-плеер — прослушать трек отдельно. В ролике звучит трек с ✓; громкость — в микшере.</p>':'')||'Вариантов пока нет. Музыка не добавлена.';
     $$('[data-select]',panel).forEach(b=>b.onclick=()=>{config.selected=b.dataset.select;changed();});
@@ -56,6 +72,7 @@
     if(!S.story||!S.viewedAnimId)return toast('Откройте сохранённый ролик перед генерацией аудио','warn');
     if(frame().contentWindow?.STA_TIMELINE_PENDING)return toast('Дождитесь синхронизации озвучки','warn');
     generating=true;$('#audioVariants').disabled=true;const sid=S.story.id,part=$('#animPart').value,anim=S.viewedAnimId;
+    TaskStatus.progress('audio-fx',`Эффекты ч.${part}`,null);let ok=false;
     try{
       const job=await api(`/api/stories/${sid}/audio-generate/${part}`,{method:'POST',body:{effectsLevel:$('#effectsLevel').value,model:$('#audioAiModel').value,animationId:anim,duration:+$('#seek').max,cues:S.cues,timeMap:frame().contentWindow?.STA_TIME_MAP||[],direction:$('#audioAiDirection').value}});
       let result=job;
@@ -66,17 +83,18 @@
       if(result.status==='error')throw Error(result.message);
       if(S.story?.id!==sid||$('#animPart').value!==part||S.viewedAnimId!==anim)return toast('Аудио готово для другого ролика; откройте его и повторите запрос статуса','warn');
       config={...config,effects:result.result.effects,stems:result.result.stems,effectsEngine:result.result.effectsEngine,duration:result.result.duration,animationId:anim};changed();await save();
-      $('#audioEditorStatus').textContent='ИИ создал и сохранил '+config.effects.length+' эффектов. Загруженная музыка и промпт не изменены.';
+      $('#audioEditorStatus').textContent='ИИ создал и сохранил '+config.effects.length+' эффектов. Загруженная музыка и промпт не изменены.';ok=true;
     }catch(e){$('#audioEditorStatus').textContent='Генерация не завершена: '+e.message+'. Предыдущий аудиопроект не удалён.';}
-    finally{generating=false;$('#audioVariants').disabled=false;}
+    finally{generating=false;$('#audioVariants').disabled=false;if(ok)TaskStatus.done('audio-fx',`Эффекты ч.${part} готовы`);else TaskStatus.fail('audio-fx',`Эффекты ч.${part}: ошибка`);}
   };
   $('#audioSilence').onclick=()=>{config.selected=null;frame().contentWindow?.STA_AUDIO?.pause?.();changed();};
-  async function save(){if(!S.story)return;const sid=S.story.id,part=$('#animPart').value,snapshot=structuredClone(config);await api(`/api/stories/${sid}/audio-project/${part}`,{method:'POST',body:{project:snapshot}});if(S.story?.id===sid){S.story.audioProjects||={};S.story.audioProjects[part]=snapshot;}if(key===`${sid}:${part}`)dirty=false;}
-  $('#audioSave').onclick=async()=>{try{await save();$('#audioEditorStatus').textContent='✓ Аудио и промпт сохранены для этой части.';}catch(e){toast(e.message,'err');}};
+  async function save(sid=S.story?.id,part=$('#animPart').value){if(!sid)return;if(pending&&pending.sid===sid&&pending.part===part){clearTimeout(pending.timer);pending=null;}const snapshot=structuredClone(config);await api(`/api/stories/${sid}/audio-project/${part}`,{method:'POST',body:{project:snapshot}});if(S.story?.id===sid){S.story.audioProjects||={};S.story.audioProjects[part]=snapshot;}if(key===`${sid}:${part}`)dirty=false;}
+  $('#audioSave').hidden=true;
+  const audioSaved=saveIndicator($('#audioSave'),'audioSaved');
   $('#sunoPrompt').oninput=()=>{config.musicPrompt=$('#sunoPrompt').value;changed();};
   $('#sunoCopy').onclick=async()=>{const input=$('#sunoPrompt');try{if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(input.value);else{input.focus();input.select();if(!document.execCommand('copy'))throw Error('Выделите и скопируйте текст вручную');}$('#sunoStatus').textContent='Промпт скопирован. Вставьте его в Suno и включите Instrumental.';}catch(e){input.focus();input.select();$('#sunoStatus').textContent=e.message;}};
   $('#sunoGenerate').onclick=async()=>{if(!S.story||!S.viewedAnimId)return toast('Откройте сохранённый ролик','warn');const context=key,sid=S.story.id,part=$('#animPart').value;$('#sunoGenerate').disabled=true;try{let job=await api(`/api/stories/${sid}/audio-generate/${part}`,{method:'POST',body:{mode:'music-prompt',animationId:S.viewedAnimId,duration:+$('#seek').max,model:$('#sunoModel').value,direction:$('#sunoDirection').value}});while(['queued','running'].includes(job.status)){if(key===context)$('#sunoStatus').textContent=job.message;await new Promise(r=>setTimeout(r,2000));job=await api(`/api/stories/${sid}/audio-jobs/${job.id}`);}if(job.status==='error')throw Error(job.message);if(key!==context)return;if(!job.result.musicPrompt)throw Error('Дождитесь завершения генерации эффектов и повторите');config.musicPrompt=job.result.musicPrompt;$('#sunoPrompt').value=config.musicPrompt;changed();await save();$('#sunoStatus').textContent='Промпт готов и сохранён. Скопируйте его в Suno.';}catch(e){$('#sunoStatus').textContent=e.message;}finally{$('#sunoGenerate').disabled=false;}};
   $('#sunoUpload').onchange=async()=>{const file=$('#sunoUpload').files[0];if(!file||!S.story)return;const context=key,sid=S.story.id,part=$('#animPart').value;try{if(file.size>50*1024*1024)throw Error('Максимальный размер MP3 — 50 МБ');$('#sunoStatus').textContent='Загружаем и проверяем MP3…';const result=await api(`/api/stories/${sid}/music-upload/${part}`,{method:'POST',body:file,raw:true});if(key!==context)return;config.variants.push({...result.variant,name:file.name});config.selected=result.variant.id;changed();await save();$('#sunoStatus').textContent='MP3 загружен, выбран и сохранён. Музыка добавлена на задний фон.';}catch(e){$('#sunoStatus').textContent=e.message;}finally{$('#sunoUpload').value='';}};
   window.addEventListener('studio-context',load);window.addEventListener('studio-player-ready',load);$('#animPart').addEventListener('change',load);
-  window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue='';}});load();
+  window.addEventListener('beforeunload',e=>{if(dirty&&!pending){e.preventDefault();e.returnValue='';}});load();
 })();

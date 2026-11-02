@@ -13,14 +13,16 @@
     const favorites = () => { try { const value=JSON.parse(localStorage.getItem(key)||'[]');return Array.isArray(value)?value:[]; } catch { return []; } };
     function refresh() {
       summary.textContent = select.selectedOptions[0]?.textContent || 'Выбрать модель';
+      summary.title = select.value ? 'Модель: ' + select.value : '';
       list.replaceChildren();
       const saved=favorites();
-      const options=[...select.options].filter(o=>o.textContent.toLowerCase().includes(search.value.toLowerCase())).sort((a,b)=>Number(saved.includes(b.value))-Number(saved.includes(a.value)));
+      const query=search.value.toLowerCase();
+      const options=[...select.options].filter(o=>(o.textContent+' '+o.value).toLowerCase().includes(query)).sort((a,b)=>Number(saved.includes(b.value))-Number(saved.includes(a.value)));
       for(const option of options){
         const row=document.createElement('div');row.className='model-row';
-        const choose=document.createElement('button');choose.type='button';choose.textContent=option.textContent;choose.disabled=option.disabled;
+        const choose=document.createElement('button');choose.type='button';choose.textContent=option.textContent;choose.title=option.value;choose.disabled=option.disabled;
         choose.onclick=()=>{select.value=option.value;select.dispatchEvent(new Event('change',{bubbles:true}));picker.open=false;summary.focus();};
-        const star=document.createElement('button');star.type='button';star.textContent=saved.includes(option.value)?'★':'☆';star.setAttribute('aria-label','Избранное: '+option.textContent);star.setAttribute('aria-pressed',String(saved.includes(option.value)));
+        const star=document.createElement('button');star.type='button';star.className='model-star';star.innerHTML='<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.8l2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8z"/></svg>';star.setAttribute('aria-label','Избранное: '+option.textContent);star.setAttribute('aria-pressed',String(saved.includes(option.value)));
         star.onclick=()=>{const next=favorites();const i=next.indexOf(option.value);if(i<0)next.push(option.value);else next.splice(i,1);try{localStorage.setItem(key,JSON.stringify(next));}catch{}refresh();};
         row.append(choose,star);list.append(row);
       }

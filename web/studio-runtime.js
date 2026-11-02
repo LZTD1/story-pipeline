@@ -41,6 +41,21 @@ const StudioRuntime = (() => {
     for(const name of Object.keys(bones))pose[name]=mix(a.pose?.[name],b.pose?.[name]);
     return {pose,dx:mix(a.dx,b.dx),dy:mix(a.dy,b.dy)};
   }
+  // Встроенные шрифты субтитров: одинаковый перенос строк в превью, на сервере и на ПК.
+  const FONTS=[['Story Sans',500,'story-sans-500.woff'],['Story Sans',700,'story-sans-700.woff'],['Story Serif',500,'story-serif-500.woff'],['Story Serif',700,'story-serif-700.woff']];
+  const fontsLoading=new WeakMap();
+  function loadFonts(doc=globalThis.document){
+    const Face=doc?.defaultView?.FontFace;
+    if(!doc?.fonts||!Face||!globalThis.location?.href)return Promise.resolve([]);
+    if(!fontsLoading.has(doc)){
+      const base=new URL('/fonts/',globalThis.location.href).href;
+      const faces=FONTS.map(([family,weight,file])=>new Face(family,`url("${base}${file}") format("woff")`,{weight:String(weight),display:'block'}));
+      faces.forEach(face=>doc.fonts.add(face));
+      fontsLoading.set(doc,Promise.allSettled(faces.map(face=>face.load())).then(result=>{globalThis.dispatchEvent?.(new Event('story-fonts-ready'));return result;}));
+    }
+    return fontsLoading.get(doc);
+  }
+  const subtitleFont=settings=>`${settings.bold?'700':'500'} ${settings.size||26}px ${settings.font==='serif'?'"Story Serif", serif':'"Story Sans", sans-serif'}`;
   function version(asset,id){return asset?.versions.find(v=>v.id===(id||asset.approved));}
   function wrap(g,text,width){
     const out=[];let current='';
@@ -54,7 +69,7 @@ const StudioRuntime = (() => {
   function subtitles(g,settings,cues,t){
     if(!settings?.enabled)return;
     const c=(settings.cues||cues||[]).find(c=>t>=c.start&&t<c.end);if(!c)return;
-    g.save();g.setTransform?.(1,0,0,1,0,0);g.globalAlpha=1;g.filter='none';g.shadowBlur=0;g.font=`${settings.bold?'700':'500'} ${settings.size||26}px ${settings.font==='serif'?'serif':'sans-serif'}`;
+    g.save();g.setTransform?.(1,0,0,1,0,0);g.globalAlpha=1;g.filter='none';g.shadowBlur=0;const doc=g.canvas?.ownerDocument;if(doc)loadFonts(doc);g.font=subtitleFont(settings);
     const parts=wrap(g,c.text,460),weights=parts.map(s=>s.length),total=weights.reduce((a,b)=>a+b,0);
     let position=clamp((t-c.start)/(c.end-c.start),0,.999999)*total,index=0;
     while(index<weights.length-1&&position>=weights[index])position-=weights[index++];
@@ -102,6 +117,6 @@ const StudioRuntime = (() => {
     const first=theta-bend*alpha,elbow=Math.acos(clamp((d*d-a*a-b*b)/(2*a*b),-1,1))*bend;
     pose[upper]=clamp(first*180/Math.PI-90,-100,100);pose[lower]=clamp(elbow*180/Math.PI,-100,100);
   }
-  return {bones,matrix,shapes,character,poseAt,version,render,subtitles,ik,wrap};
+  return {bones,matrix,shapes,character,poseAt,version,render,subtitles,ik,wrap,loadFonts,subtitleFont};
 })();
 if(typeof module!=='undefined')module.exports=StudioRuntime;

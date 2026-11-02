@@ -491,7 +491,7 @@ def run(api, sid, part, style, extra, job_id):
         if errors:
             raise ValueError('; '.join(errors))
         update(draftHtml=html)
-        step(assembly_index, 'done', 'Общий HTML собран, статические проверки пройдены.')
+        step(assembly_index, 'done', 'Ролик собран и проверен.')
         update(stage='saving')
         step(assembly_index + 1, 'running', 'Сохраняем новую черновую версию.')
         with api.ANIMATION_JOB_LOCK, api.store.lock:

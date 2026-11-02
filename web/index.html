@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Story Studio</title>
-<link rel="stylesheet" href="/styles.css?v=5">
+<link rel="stylesheet" href="/styles.css?v=6">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>🎬</text></svg>">
 </head>
 <body>
@@ -13,32 +13,32 @@
 
   <!-- ======================= БОКОВАЯ ПАНЕЛЬ ======================= -->
   <aside id="sidebar">
-    <header class="brand">
-      <div class="brand-mark">9:16</div>
-      <div class="brand-text">
+    <a class="brand" href="/projects" data-route title="Все проекты">
+      <span class="brand-mark" data-icon="brand"></span>
+      <span class="brand-text">
         <b>Story Studio</b>
-        <span>короткие видео</span>
-      </div>
-    </header>
+        <span>вертикальные ролики</span>
+      </span>
+    </a>
 
-    <button id="btnNewStory" class="btn btn-primary btn-block">
-      <span>＋</span> Новый проект
+    <button id="btnNewStory" class="btn btn-primary btn-block" type="button">
+      <span data-icon="plus"></span> Новый проект
     </button>
 
-    <nav class="side-nav">
-      <button class="nav-item is-active" data-tab="content">
-        <i>✦</i><span>Текущий проект</span>
-      </button>
-      <button class="nav-item" data-tab="library">
-        <i>▤</i><span>Проекты</span>
-      </button>
-      <button class="nav-item" data-tab="settings">
-        <i>⚙</i><span>Настройки</span>
-      </button>
+    <nav class="side-nav" aria-label="Разделы">
+      <a class="nav-item" data-tab="library" href="/projects" data-route>
+        <i data-icon="projects"></i><span>Проекты</span>
+      </a>
+      <a class="nav-item" data-tab="settings" href="/settings" data-route>
+        <i data-icon="settings"></i><span>Настройки</span>
+      </a>
     </nav>
-    <div class="side-title">Рабочая область</div>
-      <div class="steps" id="steps">
-        <span class="step is-done"  data-step="1"><i>1</i>Идеи</span>
+    <div id="sideProject" class="side-project" hidden>
+      <div class="side-title">Проект</div>
+      <a id="sideProjectTitle" class="side-project-title" href="/projects" data-route></a>
+    </div>
+      <div class="steps" id="steps" hidden>
+        <span class="step" data-step="1"><i>1</i>Идеи</span>
         <span class="step-line"></span>
         <span class="step" data-step="2"><i>2</i>Сценарий</span>
         <span class="step-line"></span>
@@ -50,29 +50,26 @@
         <span class="step-line"></span>
         <span class="step" data-step="6"><i>6</i>Озвучка</span>
         <span class="step-line"></span>
-        <span class="step" data-step="8"><i>✎</i>Субтитры</span>
-        <span class="step" data-step="7"><i>7</i>Видео</span>
+        <span class="step" data-step="8"><i>8</i>Субтитры</span>
+        <span class="step" data-step="7"><i>9</i>Видео</span>
       </div>
-    <div class="side-section" hidden>
-      <button id="btnReloadStories" class="icon-btn" title="Обновить">⟳</button>
-      <div id="storyList" class="story-list"></div>
-    </div>
     <div id="statusBar" class="status-bar">
       <span class="dot"></span><span id="statusText">Готов</span>
-      <button id="btnLogout" class="icon-btn" title="Выйти" style="margin-left:auto">⏻</button>
+      <button id="btnLogout" class="icon-btn" type="button" title="Выйти" aria-label="Выйти" style="margin-left:auto" data-icon="logout"></button>
     </div>
   </aside>
 
   <main id="main">
     <header id="projectBar" class="project-bar">
-      <div class="crumbs">
-        <button id="btnProjects" class="crumb-home" type="button">Проекты</button>
+      <nav class="crumbs" aria-label="Где вы находитесь">
+        <a id="btnProjects" class="crumb-home" href="/projects" data-route>Проекты</a>
         <span id="crumbSeparator" hidden>/</span>
         <b id="projTitle" hidden>—</b>
+        <span id="crumbStepSeparator" hidden>/</span>
+        <span id="crumbStep" hidden></span>
         <span id="projMeta" class="muted" hidden></span>
-      </div>
-      <select id="projectSwitch" aria-label="Переключить проект" hidden></select>
-      <button class="btn btn-ghost btn-sm" id="topSettings" type="button">Настройки</button>
+      </nav>
+      <div id="partToolbar" class="part-context" hidden><div id="partSelector"></div><div id="partContext" class="context-chips"></div></div>
     </header>
 
     <!-- ============================================================ -->
@@ -84,7 +81,7 @@
       <div class="panel" data-panel="ideas">
         <div class="panel-head">
           <h2>Идеи для историй</h2>
-          <p>Terra сгенерирует варианты сюжетов под ваши настройки. Выберите один — станет основой сценария.</p>
+          <p>ИИ предложит варианты сюжетов под ваши настройки. Выберите один — он станет основой сценария.</p>
         </div>
 
         <div class="gen-bar">
@@ -156,9 +153,8 @@
             <aside class="studio-properties"><label class="field"><span>Версия для просмотра</span><select id="studioVersion"></select></label><p id="studioApproval" class="muted tiny"></p><label class="field"><span>ИИ создания / исправления</span><select data-ai="studioAsset"></select></label><button id="studioGenerate" class="btn btn-primary">Нарисовать элемент</button><label class="field"><span>Что изменить? (необязательно)</span><textarea id="studioComment" rows="3" placeholder="Например: укороти руки, сохрани лицо и одежду"></textarea></label><button id="studioRepair" class="btn btn-ghost">Исправить новой версией</button><label class="field"><span>ИИ ревью элемента</span><select data-ai="studioReview"></select></label><button id="studioReview" class="btn btn-ghost">Ревью данных (необязательно)</button><pre id="studioReviewText" class="prompt-box"></pre><button id="studioApprove" class="btn btn-primary">Утвердить эту версию</button><button id="studioApprovedVersion" class="btn btn-ghost">Показать утверждённую</button></aside>
           </div>
         </section>
-        <button class="btn btn-primary" id="btnToAnimation">Перейти к движению →</button>
+        <div class="step-next"><button type="button" class="btn btn-ghost" id="btnToAnimation">Перейти к анимации →</button></div>
       </div>
-      <div id="partToolbar" class="part-context" hidden><div id="partSelector"></div><div id="partContext"></div></div>
       <!-- ===== ШАГ 4 · АНИМАЦИЯ ===== -->
       <div class="panel" data-panel="anim">
         <section class="card studio-motion"><h2>Движение готовых элементов</h2><p>Используются только утверждённые версии. Модель задаёт ключевые позы, рисунки не меняет. Субтитры добавляются отдельно.</p><div class="studio-toolbar"><label class="field"><span>ИИ анимации</span><select data-ai="studioMotion"></select></label><button id="studioMotion" class="btn btn-primary">Создать / переделать движение</button><button id="studioPreviewMotion" class="btn btn-ghost">Предпросмотр сборки</button><button id="studioPublish" class="btn btn-primary">Сохранить ролик новой версией</button></div><label class="field"><span>Указания для движения (необязательно)</span><textarea id="studioMotionComment" rows="2"></textarea></label><p id="studioMotionStatus" class="muted" role="status"></p></section>
@@ -169,7 +165,7 @@
         </div>
 
         <div class="gen-bar">
-          <label class="field"><span>Часть для анимации</span>
+          <label class="field part-switch"><span class="sr-only">Часть</span>
             <select id="animPart"><option value="1">Часть 1</option><option value="2">Часть 2</option><option value="3">Часть 3</option></select>
           </label>
           <label class="field"><span>Визуальный стиль</span><select id="motionStyle"><option value="vector-cinematic">Кинематографичный векторный Web 2D</option></select></label>
@@ -186,7 +182,7 @@
           <div class="delegate-actions">
             <button id="btnExportTask" type="button" class="btn btn-ghost" title="Скачать задание для другой нейросети: промпты и шаги генерации в Markdown">Экспорт</button>
             <button id="btnImportTask" type="button" class="btn btn-ghost" title="Загрузить «Пакет анимации», который вернула другая нейросеть">Импорт</button>
-            <p id="delegateHint" class="muted tiny delegate-hint"></p>
+            <button type="button" id="delegateHint" class="help-tip" aria-label="Что такое экспорт и импорт задания" data-icon="help"></button>
           </div>
         </div>
         <dialog id="importTaskDialog" class="import-dialog">
@@ -205,18 +201,18 @@
         </dialog>
         <label class="field"><span>Дополнение для анимации выбранной части (необязательно)</span>
          <textarea id="animationDetails" rows="3" maxlength="8000" placeholder="Например: больше крупных планов героя, медленный вход камеры, акцент на красной двери. Не менять сюжет и финал."></textarea>
-         <small class="muted">Сохраняется отдельно для частей 1, 2 и 3. Учитывается при новой генерации выбранной части и не переписывает сценарий.</small>
+         <small class="muted">Сохраняется отдельно для каждой части. Учитывается при новой генерации выбранной части и не переписывает сценарий.</small>
          <small id="animationDetailsStatus" class="muted" role="status"></small>
         </label>
         <div class="row-btns">
           <button id="btnUseReference" type="button" class="btn btn-ghost" aria-pressed="false" aria-controls="animationReferenceField">Использовать референс</button>
           <label id="animationReferenceField" class="field" hidden><span>Выбор референса</span><select id="animationReference"><option value="voice-from-train">Голос из поезда</option></select></label>
-          <span id="animationReferenceHint" class="muted tiny">Без референса — анимация по сценарию и выбранному стилю.</span>
+          <span id="animationReferenceHint" class="muted tiny"></span>
         </div>
         <p id="motionStyleHint" class="muted tiny" role="status"></p>
            <p class="muted tiny">Анимация создаётся в выбранном визуальном стиле. После генерации её можно просмотреть, озвучить и экспортировать.</p>
         <div id="animProgress" class="generation-progress" hidden>
-          <div class="generation-progress-head"><b id="animProgressTitle">Sonnet работает</b><span id="animProgressTime">0:00</span></div>
+          <div class="generation-progress-head"><b id="animProgressTitle">Создаётся анимация</b><span id="animProgressTime">0:00</span></div>
           <div class="render-progress"><div id="animProgressBar"></div></div>
           <p id="animProgressText" class="muted tiny">Запрос отправлен…</p>
           <ol id="animStepList" class="animation-steps" aria-live="polite"></ol>
@@ -238,19 +234,19 @@
               <button id="btnPlay" class="icon-btn" title="Пуск / пауза">▶</button>
               <input type="range" id="seek" min="0" max="60" step="0.01" value="0">
               <span id="timeLabel" class="mono">0.0 / 0.0</span>
-              <button id="btnFullscreen" class="icon-btn" title="На весь экран" aria-label="Открыть анимацию на весь экран" aria-pressed="false">⛶</button>
+              <button id="btnFullscreen" class="icon-btn" title="На весь экран" aria-label="Открыть анимацию на весь экран" aria-pressed="false"><span data-icon="expand"></span></button>
             </div>
           </div>
 
           <aside class="anim-side">
             <div class="card" id="cuesCard">
               <h3>Реплики озвучки</h3>
-              <p class="muted tiny">Sonnet отдаёт <code>CUES</code> с таймкодами — мы читаем их из HTML и раскладываем по голосам.</p>
+              <p class="muted tiny">Текст ролика разбит на реплики. Назначьте голос каждой или один на все.</p>
               <div id="cueList" class="cue-list"></div>
               <button type="button" id="btnSplitSpeech" class="btn btn-ghost btn-sm" hidden>Разбить длинные реплики</button>
               <div class="row-btns">
                 <button id="btnAssign" class="btn btn-ghost btn-sm">Распределить голоса</button>
-                <button id="btnRelink" class="btn btn-ghost btn-sm">Обновить из HTML</button>
+                <button id="btnRelink" class="btn btn-ghost btn-sm">Обновить реплики из анимации</button>
               </div>
             </div>
 
@@ -259,7 +255,7 @@
                <button id="btnReviewAnim" class="btn btn-ghost btn-sm" hidden>Проверить анимацию</button>
               <pre id="manualAnimReview" class="prompt-box" role="status" aria-live="polite"></pre>
               <div id="animVersions" class="versions"></div>
-              <details class="animation-editor"><summary>Изменить HTML текущей версии</summary><textarea id="animSourceEditor" rows="12" spellcheck="false"></textarea><div class="row-btns"><button id="btnLoadAnimSource" class="btn btn-ghost btn-sm">Загрузить исходник</button><button id="btnSaveAnimSource" class="btn btn-primary btn-sm">Сохранить новой версией</button></div><p id="animEditStatus" class="muted tiny"></p></details>
+              <details class="animation-editor"><summary>Изменить HTML текущей версии (для продвинутых)</summary><textarea id="animSourceEditor" rows="12" spellcheck="false"></textarea><div class="row-btns"><button id="btnLoadAnimSource" class="btn btn-ghost btn-sm">Загрузить исходник</button><button id="btnSaveAnimSource" class="btn btn-primary btn-sm">Сохранить новой версией</button></div><p id="animEditStatus" class="muted tiny"></p></details>
             </div>
           </aside>
         </div>
@@ -274,21 +270,26 @@
           <h2>Озвучка</h2>
           <p>Модель разметила ударения сама — прописными на ударных слогах. Проверьте распределение голосов, поправьте текст при необходимости.</p>
         </div>
-        <div id="narratorControls" class="narrator-controls"></div>
-        <div id="voiceTable" class="voice-table"></div>
-        <div class="sticky-bar">
-          <span id="voiceSummary" class="muted"></span>
-          <span id="voiceDuration" class="voice-duration" hidden></span>
-          <button id="btnTts" class="btn btn-primary">Озвучить / продолжить недостающие</button>
-          <button id="btnCancelTts" class="btn btn-ghost" hidden>Остановить после реплики</button>
+        <div class="voice-layout">
+          <div id="voicePlayerSlot" class="voice-player"></div>
+          <div class="voice-main">
+            <div id="narratorControls" class="narrator-controls"></div>
+            <div id="voiceTable" class="voice-table"></div>
+            <div class="sticky-bar">
+              <span id="voiceSummary" class="muted"></span>
+              <span id="voiceDuration" class="voice-duration" hidden></span>
+              <button id="btnTts" class="btn btn-primary">Озвучить недостающие</button>
+              <button id="btnCancelTts" class="btn btn-ghost" hidden>Остановить после реплики</button>
+            </div>
+          </div>
         </div>
       </div>
 
       <!-- ===== ШАГ 5 · РЕНДЕР ===== -->
       <div class="panel" data-panel="render">
         <div class="panel-head">
-          <h2>Рендер видео</h2>
-          <p>Запись идёт в реальном времени — не переключайте вкладку. Файл соберётся в MP4, а если браузер не умеет — в WebM.</p>
+          <h2>Видео</h2>
+          <p>Готовый ролик собирается покадрово: MP4 1080×1920, 60 кадров/с. Собирать можно на сервере или на своём компьютере, вкладку можно закрыть.</p>
         </div>
         <div id="finalPlayerSlot"></div>
         <div class="card">
@@ -301,10 +302,10 @@
           <div id="cueMixer"></div>
         </div>
         <div class="render-box">
-          <button id="btnRender" class="btn btn-big">Экспорт MP4 · 1080p60</button>
-          <button id="btnStopRender" class="btn btn-big btn-ghost" disabled>■ Остановить</button>
+          <button id="btnRender" class="btn btn-big btn-primary">Собрать видео</button>
+          <button id="btnStopRender" class="btn btn-ghost" hidden>Отменить сборку</button>
           <div class="render-progress"><div id="renderBar"></div></div>
-          <p id="renderStatus" class="muted">Серверный покадровый экспорт · 1080×1920 · 60 FPS · H.264 / AAC. Вкладку можно закрыть.</p>
+          <p id="renderStatus" class="muted">Откройте готовую анимацию, чтобы собрать видео.</p>
           <video id="exportPreview" controls playsinline hidden style="width:100%;max-width:320px;max-height:60vh"></video>
           <a id="exportDownload" class="btn btn-ghost" hidden>Скачать готовое видео</a>
         </div>
@@ -316,10 +317,19 @@
     <!-- ВКЛАДКА: БИБЛИОТЕКА                                       -->
     <!-- ============================================================ -->
     <section class="tab" data-tab="library">
-      <div class="panel-head">
+      <div class="panel-head library-head">
         <h2>Проекты</h2>
+        <button id="btnNewStoryLibrary" class="btn btn-primary btn-sm" type="button"><span data-icon="plus"></span> Новый проект</button>
       </div>
-      <div class="project-filters"><input id="librarySearch" placeholder="Поиск проекта…" aria-label="Поиск проекта"><select id="libraryFilter" aria-label="Фильтр проектов"><option value="all">Все проекты</option><option value="script">Со сценарием</option><option value="anim">С анимацией</option><option value="voice">С озвучкой</option><option value="unfinished">Незавершённые</option></select></div>
+      <div class="project-filters">
+        <input id="librarySearch" type="search" placeholder="Поиск проекта…" aria-label="Поиск проекта">
+        <div id="libraryChips" class="filter-chips" role="group" aria-label="Показать">
+          <button type="button" data-filter="all">Все</button>
+          <button type="button" data-filter="work">В работе</button>
+          <button type="button" data-filter="video">С видео</button>
+        </div>
+        <label class="sort-field"><span>Сортировка</span><select id="librarySort" aria-label="Сортировка проектов"><option value="updated">Сначала изменённые</option><option value="created">Сначала новые</option><option value="title">По названию</option></select></label>
+      </div>
       <div class="lib-grid" id="libGrid"></div>
     </section>
 
@@ -363,13 +373,13 @@
         <div class="card">
           <h3>Параметры историй</h3>
           <div class="two-col">
-            <label class="field"><span>Эпизодов в серии</span><input type="number" id="setEpisodes" min="1" max="30"></label>
+            <label class="field"><span>Эпизодов в серии (для идей)</span><input type="number" id="setEpisodes" min="1" max="30"></label>
             <label class="field"><span>Секунд на часть</span><input type="number" id="setDuration" min="15" max="180" step="5"></label>
             <label class="field"><span>Идей за раз</span><input type="number" id="setIdeaCount" min="1" max="30"></label>
             <label class="field"><span>Слов в части — минимум</span><input type="number" id="setMinWords" min="50" max="400" step="10"></label>
             <label class="field"><span>Слов в части — максимум</span><input type="number" id="setMaxWords" min="60" max="600" step="10"></label>
-            <label class="field"><span>Ширина кадра</span><input type="number" id="setCW" min="360" max="1080" step="20"></label>
-            <label class="field"><span>Высота кадра</span><input type="number" id="setCH" min="640" max="1920" step="20"></label>
+            <label class="field"><span>Ширина холста анимации</span><input type="number" id="setCW" min="360" max="1080" step="20"></label>
+            <label class="field"><span>Высота холста анимации</span><input type="number" id="setCH" min="640" max="1920" step="20"></label>
           </div>
           <p id="ratioHint" class="muted tiny"></p>
           <details class="animation-limits"><summary>Анимация · ограничения и повторы</summary>
@@ -381,6 +391,12 @@
           </details>
           <button id="btnClearLogs" type="button" class="btn btn-ghost btn-sm">Очистить все журналы</button>
           <p class="muted tiny">Очищает журнал сервера и журналы экспорта. Во время экспорта очистка недоступна.</p>
+        </div>
+
+        <div class="card">
+          <h3>Интерфейс</h3>
+          <label class="check-row"><input type="checkbox" id="setAdvanced"> Показывать технические детали</label>
+          <p class="muted tiny">Тексты промптов перед отправкой, диалог с моделью, редактор HTML анимации. Настройка хранится в этом браузере и применяется сразу.</p>
         </div>
 
         <div class="card card-wide">
@@ -432,17 +448,20 @@
   </div>
 </div>
 
-<script src="/studio-runtime.js"></script>
-<script src="/app.js"></script>
-<script src="/studio-ui.js"></script>
+<script src="/studio-runtime.js?v=6"></script>
+<script src="/ui-kit.js?v=1"></script>
+<script src="/app.js?v=6"></script>
+<script src="/studio-ui.js?v=6"></script>
 <script src="/sound-synth.js"></script>
-<script src="/audio-timeline.js"></script>
+<script src="/audio-timeline.js?v=6"></script>
 <script src="/content-profile.js"></script>
-<script src="/audio-editor.js"></script>
-<script src="/export-client.js"></script>
-<script src="/model-picker.js"></script>
-<script src="/workspace-layout.js"></script>
-<script src="/speech-workflow.js?v=3"></script>
+<script src="/audio-editor.js?v=6"></script>
+<script src="/export-client.js?v=6"></script>
+<script src="/model-picker.js?v=6"></script>
+<script src="/workspace-layout.js?v=6"></script>
+<script src="/speech-workflow.js?v=6"></script>
 <script src="/stage-sort.js?v=2"></script>
+<script src="/library.js?v=1"></script>
+<script src="/navigation.js?v=1"></script>
 </body>
 </html>

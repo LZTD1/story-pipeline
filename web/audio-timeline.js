@@ -43,7 +43,7 @@
     const tracks=(S.story?.voiceTracks||[]).filter(t=>t.ok&&t.animId===S.viewedAnimId&&S.assign[t.cueKey]===t.voiceId);
     if(!tracks.length)return;
     w.STA_TIMELINE_PENDING=true;
-    $('#renderStatus').textContent=`Измеряем озвучку и подстраиваем таймлайн. Скорость речи ${String(S.story?.voiceSpeeds?.[String(S.viewedAnimId)]||1).replace('.',',')}×…`;
+    $('#renderStatus').textContent=`Подгоняем анимацию под голос… Скорость речи ${String(S.story?.voiceSpeeds?.[String(S.viewedAnimId)]||1).replace('.',',')}×`;
     const ctx=new AudioContext();let retained=false;
     try{
       const lengths=new Map(),buffers=new Map();
@@ -91,7 +91,7 @@
       retained=true;
       window.dispatchEvent(new CustomEvent('audio-timeline-ready',{detail:{cues}}));
       syncCues();renderCueList();
-      $('#renderStatus').textContent=`Озвучка 100% · таймлайн ${(duration+shift).toFixed(1)} с · сцены подстроены под речь`;
+      $('#renderStatus').textContent=`Анимация подогнана под голос · ролик ${clockTime(duration+shift)}`;
     }catch(e){w.STA_TIMELINE_ERROR=true;$('#renderStatus').textContent='Не удалось подстроить таймлайн: '+e.message;}
     finally{w.STA_TIMELINE_PENDING=false;window.dispatchEvent(new CustomEvent('subtitles-status'));if(!retained)await ctx.close();}
   });

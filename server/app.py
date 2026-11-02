@@ -24,7 +24,7 @@ import subprocess
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import auth
 import prompts
@@ -37,6 +37,7 @@ import speech_speed
 import studio
 import audio_ai
 import video_export
+import agent_hub
 import content_profiles
 import sys
 from validation import validate_script, validate_animation, validate_style
@@ -44,6 +45,7 @@ from validation import validate_script, validate_animation, validate_style
 ROOT = Path(__file__).resolve().parent.parent
 SERVER_DIR = ROOT / "server"
 WEB_DIR = ROOT / "web"
+mimetypes.add_type('font/woff', '.woff')
 DB_PATH = SERVER_DIR / "story.db"
 SCHEMA_PATH = SERVER_DIR / "schema.sql"
 SETTINGS_PATH = SERVER_DIR / "settings.json"
@@ -954,7 +956,12 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/"):
             return self.json_out(401, {"error": "Требуется вход"})
         self.send_response(302)
-        self.send_header("Location", "/login")
+        # Глубокая ссылка (/p/3/voice?part=2) переживает вход: login.html вернёт на неё.
+        back = urlparse(self.path)
+        target = "/login"
+        if self.APP_ROUTE.fullmatch(back.path):
+            target += "?next=" + quote(back.path + (f"?{back.query}" if back.query else ""), safe="")
+        self.send_header("Location", target)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -962,6 +969,68 @@ class Handler(BaseHTTPRequestHandler):
     # --- маршрутизация ------------------------------------------------------ #
     # Статика страницы входа должна быть доступна до авторизации.
     PUBLIC_PATHS = ("/login", "/styles.css", "/favicon.ico", "/api/login", "/api/logout")
+    # Адреса страниц приложения (History API): все отдают index.html, роутинг — в браузере.
+    APP_ROUTE = re.compile(r"/(?:projects|settings|p/\d+(?:/[a-z-]+)?)/?")
+    # /api/agent/* работают по ключу компьютера, кроме этих двух — их вызывает страница приложения.
+    AGENT_SESSION_PATHS = ("/api/agent/status", "/api/agent/token")
+
+    def agent_allowed(self, session_ok=False) -> bool:
+        return agent_hub.check(self.headers.get("Authorization")) or (session_ok and self.authed)
+
+    def agent_origin(self) -> str:
+        """Адрес сервера для agent.json: из ?server= (его подставляет страница), иначе из заголовка Host."""
+        given = parse_qs(urlparse(self.path).query).get("server", [""])[0].strip().rstrip("/")
+        if re.fullmatch(r"https?://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?", given):
+            return given
+        return f"{'https' if self.is_https() else 'http'}://{self.headers.get('Host') or 'localhost:8760'}"
+
+    def agent_get(self, path: str):
+        if path == "/api/agent/package":
+            if not self.agent_allowed(session_ok=True):
+                return self.fail(401, "Нужен ключ компьютера")
+            body = agent_hub.package(self.agent_origin())
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", 'attachment; filename="story-studio-agent.zip"')
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+            return
+        if not self.agent_allowed():
+            return self.fail(401, "Нужен ключ компьютера")
+        bundle = re.fullmatch(r"/api/agent/jobs/([a-f0-9]{24})/bundle", path)
+        if bundle:
+            try:
+                return self.json_out(200, agent_hub.bundle(bundle[1]), "application/zip")
+            except FileNotFoundError:
+                return self.fail(404, "Задание не найдено")
+            except LookupError as error:
+                return self.fail(409, str(error))
+        return self.fail(404, "Неизвестный маршрут")
+
+    def agent_post(self, path: str):
+        if not self.agent_allowed():
+            return self.fail(401, "Нужен ключ компьютера")
+        if path == "/api/agent/heartbeat":
+            return self.ok(agent_hub.heartbeat(self.body_json()))
+        action = re.fullmatch(r"/api/agent/jobs/([a-f0-9]{24})/(progress|result|fail)", path)
+        if not action:
+            return self.fail(404, "Неизвестный маршрут")
+        jid, name = action.groups()
+        try:
+            if name == "progress":
+                return self.ok(agent_hub.progress(jid, self.body_json()))
+            if name == "fail":
+                return self.ok(agent_hub.fail(jid, self.body_json()))
+            return self.ok(agent_hub.receive(jid, int(self.headers.get("Content-Length") or 0), self.rfile))
+        except FileNotFoundError:
+            return self.fail(404, "Задание не найдено")
+        except LookupError as error:
+            return self.fail(409, str(error))
+        except (ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            return self.fail(422, "Видео с компьютера не прошло проверку: " + str(error)[:800])
 
     def do_GET(self):
         path = urlparse(self.path).path
@@ -970,6 +1039,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(503, "Пароль MYPWD не задан на сервере")
             if path == "/login":
                 return self.static("login.html")
+            if path.startswith("/api/agent/") and path not in self.AGENT_SESSION_PATHS:
+                return self.agent_get(path)
             if not self.authed and path not in self.PUBLIC_PATHS:
                 return self.denied(path)
             if path.startswith("/api/"):
@@ -986,6 +1057,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not auth.get_password():
                 return self.fail(503, "Пароль MYPWD не задан на сервере")
+            if path.startswith("/api/agent/") and path not in self.AGENT_SESSION_PATHS:
+                return self.agent_post(path)
             if not self.authed and path not in self.PUBLIC_PATHS:
                 return self.denied(path)
             return self.api_post(path)
@@ -1014,7 +1087,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- статика ------------------------------------------------------------ #
     def static(self, path: str):
-        rel = "index.html" if path in ("/", "") else path.lstrip("/")
+        rel = "index.html" if path in ("/", "") or self.APP_ROUTE.fullmatch(path) else path.lstrip("/")
         target = (WEB_DIR / rel).resolve()
         if not str(target).startswith(str(WEB_DIR.resolve())) or not target.is_file():
             return self.fail(404, "Не найдено")
@@ -1067,17 +1140,19 @@ class Handler(BaseHTTPRequestHandler):
         export_job = re.fullmatch(r'/api/stories/(\d+)/exports/([a-f0-9]{24})', path)
         if export_job:
             try:
-                job = video_export.read(export_job[2])
+                job = agent_hub.expire(video_export.read(export_job[2]))
             except FileNotFoundError:
                 return self.fail(404, 'Экспорт не найден')
             if job['storyId'] != int(export_job[1]):
                 return self.fail(404, 'Экспорт не найден')
             return self.ok(job)
-        audio_file = re.fullmatch(r'/api/stories/(\d+)/audio-files/(\d+)/([123])/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+\.(?:wav|mp3))', path)
+        if path == '/api/agent/status':
+            return self.ok(agent_hub.status())
+        audio_file = re.fullmatch(r'/api/stories/(\d+)/audio-files/(\d+)/(\d+)/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+\.(?:wav|mp3))', path)
         if audio_file:
             sid, owner, part, job_id, filename = audio_file.groups()
             target = ROOT / 'server' / 'generated_audio' / owner / part / job_id / filename
-            if sid != owner or not story_row(int(sid)) or not target.is_file():
+            if sid != owner or not 1 <= int(part) <= 1000 or not story_row(int(sid)) or not target.is_file():
                 return self.fail(404, 'Аудиофайл не найден')
             # Every audio job/upload has its own random folder, so the file never
             # changes: the browser may cache it instead of re-downloading ~35 MB WAV.
@@ -1155,9 +1230,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.ok([dict(r) for r in rows])
 
         if path == "/api/stories":
-            rows = store.q("SELECT id,title,status,created_at,updated_at FROM stories ORDER BY updated_at DESC")
+            rows = store.q("SELECT id,title,status,settings_json,created_at,updated_at FROM stories ORDER BY updated_at DESC")
+            videos: dict = {}
+            for job in agent_hub.jobs():
+                if job.get('status') == 'done' and (video_export.FOLDER / f"{job['id']}.mp4").is_file():
+                    videos.setdefault(job.get('storyId'), set()).add(job.get('part') or 0)
             out = []
             for r in rows:
+                try:
+                    story_settings = json.loads(r["settings_json"] or "{}")
+                except json.JSONDecodeError:
+                    story_settings = {}
                 final = latest_final(r["id"], 1)
                 anim = store.one(
                     "SELECT id FROM animations WHERE story_id=? AND is_final=1 ORDER BY version DESC LIMIT 1",
@@ -1176,6 +1259,13 @@ class Handler(BaseHTTPRequestHandler):
                         "animationParts": [p['part'] for p in store.q('SELECT DISTINCT part FROM animations WHERE story_id=? ORDER BY part', (r['id'],))],
                         "hasVoice": bool(store.one('SELECT id FROM voicetracks WHERE story_id=? AND ok=1', (r['id'],))),
                         "words": len(final["body"].split()) if final else 0,
+                        "finalParts": [p['part'] for p in store.q('SELECT DISTINCT part FROM revisions WHERE story_id=? AND is_final=1 ORDER BY part', (r['id'],))],
+                        "voiceParts": sorted({p['part'] for p in store.q('SELECT DISTINCT part FROM voicetracks WHERE story_id=? AND ok=1', (r['id'],))}
+                                             | {int(k) for k, d in (story_settings.get('speechDrafts') or {}).items() if str(k).isdigit() and isinstance(d, dict) and d.get('tracks')}),
+                        "videoParts": sorted(videos.get(r['id'], set())),
+                        "hasStyle": bool(story_settings.get('visualStyle')),
+                        "hasIdea": bool(store.one('SELECT id FROM ideas WHERE story_id=? AND chosen=1', (r['id'],))),
+                        "workflowMode": story_settings.get('workflowMode', 'animation-first'),
                     }
                 )
             return self.ok(out)
@@ -1206,11 +1296,11 @@ class Handler(BaseHTTPRequestHandler):
     # --- POST API ----------------------------------------------------------- #
     def api_post(self, path: str):
         s = get_settings()
-        music_upload = re.fullmatch(r'/api/stories/(\d+)/music-upload/([123])', path)
+        music_upload = re.fullmatch(r'/api/stories/(\d+)/music-upload/(\d+)', path)
         if music_upload:
             sid, part = map(int, music_upload.groups())
-            if not story_row(sid):
-                return self.fail(404, 'История не найдена')
+            if not story_row(sid) or not 1 <= part <= 1000:
+                return self.fail(404, 'История или часть не найдена')
             folder = ROOT / 'server' / 'generated_audio' / str(sid) / str(part) / secrets.token_hex(12)
             folder.mkdir(parents=True)
             source, target = folder / 'preview.mp3', folder / 'music.wav'
@@ -1268,19 +1358,21 @@ class Handler(BaseHTTPRequestHandler):
                 if job['storyId'] != int(export_action[1]):
                     return self.fail(404, 'Экспорт не найден')
                 if export_action[3] == 'resume':
-                    return self.ok(video_export.resume(job['id']))
+                    return self.ok(video_export.resume(job['id'], data.get('target')))
                 if job['status'] != 'done':
-                    job = video_export.update(job['id'], status='cancelled', message='Экспорт отменён. Можно продолжить.')
+                    job = video_export.update(job['id'], status='cancelled', message='Сборка отменена. Можно продолжить с места остановки.')
                 return self.ok(job)
             except FileNotFoundError:
                 return self.fail(404, 'Экспорт не найден')
             except ValueError as error:
                 return self.fail(409, str(error))
-        details_match = re.fullmatch(r'/api/stories/(\d+)/animation-details/([123])', path)
+        if path == '/api/agent/token':
+            return self.ok({'token': agent_hub.token(create=True, regenerate=bool(data.get('regenerate')))})
+        details_match = re.fullmatch(r'/api/stories/(\d+)/animation-details/(\d+)', path)
         if details_match:
             sid, part = map(int, details_match.groups())
-            if not story_row(sid):
-                return self.fail(404, 'История не найдена')
+            if not story_row(sid) or not 1 <= part <= 1000:
+                return self.fail(404, 'История или часть не найдена')
             details = data.get('details', '')
             if not isinstance(details, str) or len(details) > 8000:
                 return self.fail(400, 'Дополнение должно быть текстом до 8000 символов')

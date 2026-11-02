@@ -27,7 +27,7 @@
   }
   for(const block of [animation,speech]){
     block.classList.add('sortable-stage');block.title='Перетащите блок, чтобы изменить порядок';
-    const grip=document.createElement('span');grip.className='stage-drag-grip';grip.textContent='⋮⋮';grip.title='Перетащить этап';grip.tabIndex=0;grip.setAttribute('role','button');grip.setAttribute('aria-label',block===speech?'Переместить Реплики и Озвучку вместе':'Переместить Анимацию');
+    const grip=document.createElement('span');grip.className='stage-drag-grip';grip.innerHTML=icon('grip');grip.title='Перетащить этап';grip.tabIndex=0;grip.setAttribute('role','button');grip.setAttribute('aria-label',block===speech?'Переместить Реплики и Озвучку вместе':'Переместить Анимацию');
     block.prepend(grip);
     grip.addEventListener('click',e=>{e.stopPropagation();e.preventDefault();});
   }
@@ -54,7 +54,7 @@
   }
   $('#btnSplitSpeech').onclick=async()=>{
     if(!editing()||ttsRunning)return toast('Дождитесь окончания озвучки','warn');
-    if(!confirm('Разбить длинные реплики? Текст сохранится, но изменённые реплики нужно озвучить заново.'))return;
+    if(!(await uiConfirm('Разбить длинные реплики? Текст сохранится, но изменённые реплики нужно озвучить заново.',{title:'Разбить длинные реплики?',ok:'Разбить'})))return;
     const sid=S.story.id,part=+$('#animPart').value;
     try{
       await save();
@@ -74,17 +74,22 @@
   async function tts(cues,force){
     if(ttsRunning)return;const sid=S.story.id,part=+$('#animPart').value;
     ttsRunning=true;ttsStop=false;$('#btnCancelTts').hidden=false;busy($('#btnTts'),true,'Озвучиваю…');
+    const label=`Озвучка ч.${part}`;let ok=false,interrupted=false;
+    TaskStatus.progress('tts',label,0);
     try{
       await save();
-      for(const cue of cues){
-        if(ttsStop||S.story?.id!==sid||+$('#animPart').value!==part)break;
+      for(const [index,cue] of cues.entries()){
+        if(ttsStop||S.story?.id!==sid||+$('#animPart').value!==part){interrupted=true;break;}
         const old=draft().tracks[cue.key];
         if(!force&&old?.text===cue.text&&old.voice===S.assign[cue.key]&&old.model===window.stageModel('tts'))continue;
+        TaskStatus.progress('tts',`${label} ${index+1}/${cues.length}`,index/cues.length*100);
         const result=await api(`/api/stories/${sid}/speech/tts`,{method:'POST',body:{part,key:cue.key,model:window.stageModel('tts')}});
         if(S.story?.id===sid&&+$('#animPart').value===part)install(result.draft);
       }
+      ok=!interrupted;
       toast(ttsStop?'Очередь озвучки остановлена':'Озвучка сохранена. Теперь можно создать анимацию под её темп.',ttsStop?'warn':'ok');
-    }catch(e){toast(e.message,'err');}finally{ttsRunning=false;$('#btnCancelTts').hidden=true;busy($('#btnTts'),false);}
+    }catch(e){toast(e.message,'err');}finally{ttsRunning=false;$('#btnCancelTts').hidden=true;busy($('#btnTts'),false);
+      if(ok)TaskStatus.done('tts',`${label} готова`);else if(interrupted)TaskStatus.clear('tts');else TaskStatus.fail('tts',`${label}: ошибка`);}
   }
   function apply(value,fingerprint){
     if(!editing())return;install(value);

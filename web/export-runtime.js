@@ -83,6 +83,14 @@
     };
     const canvases = [...document.querySelectorAll('canvas')].filter(c => c !== overlay);
     window.offlineDirectCanvas = canvases.length === 1 && !document.querySelector('svg') && typeof VideoEncoder === 'function';
+    // Some Windows/GPU setups expose VideoEncoder without H.264: then the
+    // renderer falls back to the lossless screenshot path instead of failing.
+    window.offlineDirectSupported = async () => {
+      try {
+        return !!(await VideoEncoder.isConfigSupported({codec:'avc1.64002a', width:1080, height:1920, bitrate:32000000,
+          framerate:60, latencyMode:'quality', avc:{format:'annexb'}})).supported;
+      } catch { return false; }
+    };
     window.encodeOfflineChunk = async ({start, end, fps}) => {
       if (!window.offlineDirectCanvas) throw Error('Прямое кодирование недоступно для этой сцены');
       const config = {codec:'avc1.64002a', width:1080, height:1920, bitrate:32000000,

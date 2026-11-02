@@ -1,5 +1,7 @@
 # Ключи и локальные настройки
 server/settings.json
+# Ключ агента рендера на ПК
+server/render_agent.json
 *.db
 *.db-wal
 *.db-shm

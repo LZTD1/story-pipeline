@@ -1,0 +1,283 @@
+"""Story Studio — агент рендера видео на ПК.
+
+Запуск: start-agent.bat (или .venv\\Scripts\\python render_agent.py).
+Агент сам обращается к серверу: забирает задание «Собрать видео на ПК», рисует
+кадры тем же кодом, что и сервер (video_export.py), склеивает MP4, проверяет его,
+сохраняет копию в «Видео\\StoryStudio» и загружает результат в приложение.
+Нужны Python 3.10+, FFmpeg в PATH и `python -m playwright install chromium`."""
+import hashlib
+import io
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import video_export as video  # noqa: E402
+
+PROTOCOL = 1
+CONFIG = HERE / 'agent.json'
+JOBS = HERE / 'jobs'
+UPDATE_EXIT = 3  # start-agent.bat перезапускает агента после самообновления
+
+
+def say(text):
+    print(time.strftime('[%H:%M:%S] ') + text, flush=True)
+
+
+def version():
+    digest = hashlib.sha256()
+    for name in ('render_agent.py', 'video_export.py'):
+        digest.update((HERE / name).read_bytes())
+    return digest.hexdigest()[:12]
+
+
+def gpu_name():
+    try:
+        out = subprocess.run(['nvidia-smi', '--query-gpu=name', '--format=csv,noheader'], capture_output=True, text=True, timeout=5)
+        return out.stdout.strip().splitlines()[0] if out.returncode == 0 and out.stdout.strip() else ''
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+
+class Api:
+    def __init__(self, server, key):
+        self.server, self.key = server.rstrip('/'), key
+
+    def call(self, method, path, body=None, *, timeout=60, length=None, ctype='application/json'):
+        headers = {'Authorization': 'Bearer ' + self.key, 'User-Agent': 'StoryStudioAgent/' + str(PROTOCOL)}
+        data = body
+        if isinstance(body, (dict, list)):
+            data = json.dumps(body, ensure_ascii=False).encode('utf-8')
+        if data is not None:
+            headers['Content-Type'] = ctype
+            headers['Content-Length'] = str(length if length is not None else len(data))
+        request = urllib.request.Request(self.server + path, data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.read()
+        except urllib.error.HTTPError as error:
+            try:
+                message = json.loads(error.read().decode('utf-8')).get('error')
+            except (ValueError, OSError):
+                message = None
+            error.msg = message or error.msg
+            raise
+
+    def json(self, method, path, body=None, **options):
+        raw = self.call(method, path, body, **options)
+        return json.loads(raw.decode('utf-8')) if raw else {}
+
+
+class Reporter:
+    """Прогресс уходит на сервер в фоне, чтобы сеть не тормозила рисование кадров."""
+
+    def __init__(self, api, jid, total):
+        self.api, self.jid, self.total = api, jid, total
+        self.state = {'completedFrames': 0, 'message': 'ПК: готовим сборку'}
+        self.cancelled = False
+        self.stop = threading.Event()
+        self.lock = threading.Lock()
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+        self.thread.start()
+
+    def check(self):
+        if self.cancelled:
+            raise InterruptedError('Сборка отменена в приложении')
+
+    def set(self, **values):
+        with self.lock:
+            self.state.update(values)
+        self.check()
+
+    def frames(self, done, fps=None, eta=None):
+        self.set(completedFrames=done, renderFps=fps, etaSeconds=eta, message=video.progress_message(done, self.total, eta, 'ПК: '))
+        percent = video.percent(done, self.total)
+        if percent != getattr(self, 'printed', -1) and percent % 10 == 0:
+            self.printed = percent
+            say(f'  кадры {done}/{self.total} · {percent}%' + (f' · осталось ≈ {video.clock(eta)}' if eta is not None else ''))
+
+    def send(self):
+        with self.lock:
+            body = dict(self.state)
+        try:
+            reply = self.api.json('POST', f'/api/agent/jobs/{self.jid}/progress', body, timeout=20)
+            if reply.get('cancel'):
+                self.cancelled = True
+        except urllib.error.HTTPError as error:
+            if error.code in (404, 409):
+                self.cancelled = True
+        except (OSError, ValueError):
+            pass  # временный сбой сети: сервер ждёт до 90 секунд
+
+    def loop(self):
+        while not self.stop.wait(2):
+            self.send()
+
+    def close(self):
+        self.stop.set()
+
+
+def extract(data, target):
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for member in archive.namelist():
+            path = (target / member).resolve()
+            if not str(path).startswith(str(target.resolve())):
+                raise ValueError('Некорректный пакет задания')
+        archive.extractall(target)
+
+
+def upload(api, jid, path, reporter):
+    size = path.stat().st_size
+    for attempt in range(1, 4):
+        reporter.set(message=f'ПК: загружаем видео на сервер ({size / 1024 / 1024:.0f} МБ)')
+        try:
+            with path.open('rb') as stream:
+                return api.json('POST', f'/api/agent/jobs/{jid}/result', stream, timeout=900, length=size, ctype='video/mp4')
+        except (urllib.error.HTTPError, InterruptedError):
+            raise
+        except (OSError, ValueError) as error:
+            say(f'  загрузка не удалась ({error}); попытка {attempt}/3')
+            time.sleep(5 * attempt)
+    raise RuntimeError('Не удалось загрузить видео на сервер. Копия сохранена на этом компьютере.')
+
+
+def process(api, job, workers, output_dir):
+    jid, total = job['id'], job['totalFrames']
+    work = JOBS / jid
+    work.mkdir(parents=True, exist_ok=True)
+    say(f'Задание {jid}: история {job.get("storyId")}, часть {job.get("part")}, {total} кадров ({total / video.FPS:.1f} с)')
+    reporter = Reporter(api, jid, total)
+    try:
+        extract(api.call('GET', f'/api/agent/jobs/{jid}/bundle', timeout=600), work)
+        payload = json.loads((work / 'input.json').read_text('utf-8'))
+        engine_file = work / 'engine.json'
+        previous = json.loads(engine_file.read_text()).get('engine') if engine_file.exists() else None
+
+        def on_engine(engine):
+            engine_file.write_text(json.dumps({'engine': engine}))
+            reporter.set(renderEngine=engine, message='ПК: рисуем кадры')
+            say('  режим: ' + ('прямое кодирование H.264' if engine == 'webcodecs-h264' else 'покадровые снимки'))
+
+        started = time.monotonic()
+        engine = video.render_frames(work, payload, total, runtime_dir=work / 'web', check=reporter.check,
+                                     progress=reporter.frames, previous_engine=previous, on_engine=on_engine, workers=workers)
+        say(f'  кадры готовы за {time.monotonic() - started:.0f} с, склеиваем MP4')
+        reporter.set(completedFrames=total, message='ПК: склеиваем видео и звук')
+        result = work / 'result.mp4'
+        video.encode_final(work, total, engine, result, check=reporter.check)
+        reporter.set(message='ПК: проверяем готовый файл')
+        video.verify_output(result, total)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        copy = output_dir / job.get('filename', f'{jid}.mp4')
+        if copy.exists():
+            copy = copy.with_name(f'{copy.stem}-{time.strftime("%Y%m%d-%H%M%S")}{copy.suffix}')
+        shutil.copyfile(result, copy)
+        say(f'  копия сохранена: {copy}')
+        upload(api, jid, result, reporter)
+        say('Готово: видео загружено в приложение')
+        shutil.rmtree(work, ignore_errors=True)
+    except Exception as error:  # noqa: BLE001
+        if reporter.cancelled or isinstance(error, InterruptedError):
+            say('Сборка отменена в приложении. Готовые фрагменты сохранены для продолжения.')
+            return
+        traceback.print_exc()
+        say('Ошибка: ' + str(error))
+        try:
+            api.json('POST', f'/api/agent/jobs/{jid}/fail', {'message': str(error)[:1500]}, timeout=30)
+        except (OSError, ValueError):
+            pass
+    finally:
+        reporter.close()
+
+
+def self_update(api):
+    data = api.call('GET', '/api/agent/package', timeout=120)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for name in ('render_agent.py', 'video_export.py', 'requirements-agent.txt', 'start-agent.bat', 'README.txt'):
+            if name in archive.namelist():
+                (HERE / name).write_bytes(archive.read(name))
+    say('Агент обновлён до версии сервера, перезапуск…')
+    raise SystemExit(UPDATE_EXIT)
+
+
+def cleanup_old_jobs(days=7):
+    if not JOBS.exists():
+        return
+    for path in JOBS.iterdir():
+        try:
+            if path.is_dir() and time.time() - path.stat().st_mtime > days * 86400:
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
+
+
+def main():
+    if not CONFIG.exists():
+        say('Нет agent.json. Скачайте агент заново: «Видео» → «Настроить компьютер».')
+        return 1
+    config = json.loads(CONFIG.read_text('utf-8'))
+    missing = [tool for tool in ('ffmpeg', 'ffprobe') if not shutil.which(tool)]
+    if missing:
+        say('Не найден FFmpeg. Выполните: winget install -e --id Gyan.FFmpeg и откройте новое окно cmd.')
+        return 1
+    try:
+        import playwright.sync_api  # noqa: F401
+    except ImportError:
+        say('Не установлен Playwright. Выполните: .venv\\Scripts\\python -m pip install -r requirements-agent.txt')
+        return 1
+    workers = int(config.get('workers') or 0) or max(1, min(8, (os.cpu_count() or 2) // 2))
+    output_dir = Path(config.get('output') or Path.home() / 'Videos' / 'StoryStudio')
+    api = Api(config['server'], config['token'])
+    info = {'name': platform.node() or 'ПК', 'os': f'{platform.system()} {platform.release()}'.strip(), 'cpu': os.cpu_count() or 1,
+            'workers': workers, 'gpu': gpu_name(), 'version': version(), 'protocol': PROTOCOL}
+    cleanup_old_jobs()
+    say(f'Агент рендера Story Studio {info["version"]} · сервер {api.server}')
+    say(f'Потоков рендера: {workers} · копии видео: {output_dir}')
+    say('Ждём задания. Окно можно свернуть, но не закрывайте его во время сборки.')
+    offline = False
+    while True:
+        try:
+            reply = api.json('POST', '/api/agent/heartbeat', {**info, 'busy': None}, timeout=30)
+            if offline:
+                say('Связь с сервером восстановлена')
+                offline = False
+            if not reply.get('ok'):
+                say(reply.get('error') or 'Сервер отклонил агента')
+                time.sleep(30)
+                continue
+            if reply.get('agentVersion') and reply['agentVersion'] != info['version']:
+                self_update(api)
+            if reply.get('job'):
+                process(api, reply['job'], workers, output_dir)
+            else:
+                time.sleep(3)
+        except urllib.error.HTTPError as error:
+            if error.code == 401:
+                say('Ключ не подходит (его могли пересоздать). Скачайте агент заново: «Видео» → «Настроить компьютер».')
+                time.sleep(60)
+            else:
+                say(f'Сервер ответил ошибкой {error.code}: {error.msg}. Повтор через 10 с')
+                time.sleep(10)
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            if not offline:
+                say(f'Нет связи с сервером ({error}). Повторяем каждые 10 с…')
+                offline = True
+            time.sleep(10)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        say('Агент остановлен')

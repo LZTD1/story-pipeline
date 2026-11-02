@@ -14,26 +14,17 @@ assert.match(server, /index \/ FPS/);
 assert.match(server, /WIDTH, HEIGHT = 1080, 1920/);
 assert.match(server, /nb_read_frames/);
 
-// Visual recording must never wait for an AudioContext: a suspended context
-// used to freeze the whole export on its first frame.
-assert.match(app, /const t = Math\.max\(0, \(performance\.now\(\) - start\)/);
-assert.doesNotMatch(app, /const t = audioCtx \?/);
-assert.doesNotMatch(app, /await sceneAudio\.play/);
-assert.match(app, /exportCtx\.currentTime \+ lead/);
-assert.match(app, /videoTrack\?\.requestFrame\?\.\(\)/);
-assert.match(app, /const exportFps = 60/);
-assert.match(app, /out\.captureStream\(exportFps\)/);
-assert.match(app, /rafRender = setTimeout\(loop,1000 \/exportFps\)/);
-assert.match(app, /Конвертирую запись в MP4/);
-assert.match(app, /api\/exports/);
+// The legacy real-time MediaRecorder path is gone: video is rendered frame by
+// frame on the server or on the user's PC, never recorded from the screen.
+assert.doesNotMatch(app, /new MediaRecorder|captureStream|requestFrame|exportFps/);
+assert.match(offline, /api\/stories\/\$\{sid\}\/exports`, \{method: 'POST'/);
+assert.match(offline, /audioProject, target: where/);
 
-// One audio mix: voice, music and effects share the recorded destination.
-assert.match(app, /sceneAudio\.prepareExport\(exportCtx, audio\.dest\)/);
-assert.match(app, /for \(const item of audio\.pending\) item\.node\.start\(audioStart \+ item\.start\)/);
+// The timeline keeps one shared audio graph for preview and export helpers.
 assert.match(timeline, /function prepareExport\(context,target\)/);
 // Every play re-reads the selected stems (from the shared decode cache) and drops deselected ones.
 assert.match(timeline, /pause\(\);const revision=playbackRevision;await loadStems\(\);/);
 assert.match(timeline, /if\(!urls\.some\(\(\[k\]\)=>k===key\)\)stemBuffers\.delete\(key\)/);
 assert.match(timeline, /window\.__studioAudioCache/);
 
-console.log('Export contract: performance clock, explicit frames and one shared audio mix passed');
+console.log('Export contract: frame-exact offline export, no screen recording, one shared audio mix passed');
