@@ -1,4 +1,4 @@
-"""Скорость речи для всех реплик: 1×, 1,5× или 2× без смены высоты голоса (ffmpeg atempo).
+"""Скорость речи для всех реплик: от 1× до 2× с шагом 0,05 без смены высоты голоса (ffmpeg atempo).
 
 Исходный звук Fish Audio хранится в voice_audio_original, ускоренный — в voice_audio,
 поэтому плеер, таймлайн и экспорт получают уже ускоренную речь, а возврат к 1× не теряет качество.
@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-SPEEDS = (1.0, 1.5, 2.0)
+MIN_SPEED, MAX_SPEED, STEP = 1.0, 2.0, 0.05
 
 
 def normalize(value):
@@ -17,9 +17,11 @@ def normalize(value):
         speed = float(value)
     except (TypeError, ValueError):
         speed = math.nan
-    if isinstance(value, bool) or speed not in SPEEDS:
-        raise ValueError('Скорость речи: 1×, 1,5× или 2×')
-    return speed
+    steps = (speed - MIN_SPEED) / STEP if math.isfinite(speed) else math.nan
+    if (isinstance(value, bool) or not MIN_SPEED - 1e-9 <= speed <= MAX_SPEED + 1e-9
+            or abs(steps - round(steps)) > 1e-6):
+        raise ValueError('Скорость речи: от 1× до 2× с шагом 0,05')
+    return round(MIN_SPEED + round(steps) * STEP, 2)
 
 
 def tempo(audio, speed):

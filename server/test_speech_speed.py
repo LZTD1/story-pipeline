@@ -66,9 +66,12 @@ class SpeechSpeedTests(unittest.TestCase):
         row = self.db.execute(f'SELECT audio FROM {table} WHERE track_id=?', (tid,)).fetchone()
         return bytes(row['audio']) if row else None
 
-    def test_only_three_speeds(self):
+    def test_speed_range_and_step(self):
         self.assertEqual(speech_speed.normalize('1.5'), 1.5)
-        for bad in (0.5, 1.25, 3, True, None, 'fast'):
+        self.assertEqual(speech_speed.normalize(1.05), 1.05)
+        self.assertEqual(speech_speed.normalize('1.35'), 1.35)
+        self.assertEqual(speech_speed.normalize(2), 2.0)
+        for bad in (0.5, 0.95, 1.03, 2.05, 3, True, None, 'fast', float('nan')):
             with self.assertRaises(ValueError):
                 speech_speed.normalize(bad)
 

@@ -32,6 +32,7 @@ import motion
 import scene_pipeline
 import voice_first
 import animation_references
+import delegation
 import speech_speed
 import studio
 import audio_ai
@@ -1378,6 +1379,17 @@ class Handler(BaseHTTPRequestHandler):
                 sets = ", ".join(f"{k}=?" for k in patch)
                 store.x(f"UPDATE voices SET {sets} WHERE id=?", (*patch.values(), m.group(1)))
             return self.ok({"ok": True})
+
+        m = re.fullmatch(r"/api/stories/(\d+)/anim/(export|import)", path)
+        if m:
+            sid, part = int(m.group(1)), data.get('part')
+            try:
+                if m.group(2) == 'export':
+                    return self.json_out(200, delegation.export_task(sys.modules[__name__], sid, part, data).encode('utf-8'),
+                                         'text/markdown; charset=utf-8')
+                return self.json_out(202, dict(delegation.import_package(sys.modules[__name__], sid, part, data)))
+            except (ValueError, TypeError, KeyError) as error:
+                return self.fail(400, str(error))
 
         m = re.fullmatch(r"/api/stories/(\d+)/anim/start", path)
         if m:

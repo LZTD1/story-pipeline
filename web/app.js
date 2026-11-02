@@ -1017,6 +1017,62 @@ $('#btnUseReference').onclick = () => {
     ? '«Голос из поезда»: техника движения и визуальная детализация, без копирования сюжета. Применяется к новой генерации.'
     : 'Без референса — анимация по сценарию и выбранному стилю.';
 };
+function animationRequestBody(part, direction) {
+  return { part, direction, style: $('#styleText').value.trim(), styleNotes: $('#styleNotes').value.trim(), ...motionOptions(),
+    animationReference: $('#btnUseReference').getAttribute('aria-pressed') === 'true' ? $('#animationReference').value : '' };
+}
+/* Делегирование: экспорт задания для другой нейросети и импорт её «Пакета анимации». */
+function updateDelegateHint() {
+  const voiceFirst = S.story?.workflowMode === 'voice-first';
+  $('#delegateHint').textContent = voiceFirst
+    ? 'Экспорт/импорт · порядок «сначала озвучка»: задание включает готовые тайминги реплик, поэтому сначала озвучьте все реплики.'
+    : 'Экспорт/импорт · порядок «сначала анимация»: тайминги реплик ориентировочные, озвучку можно сделать после импорта.';
+}
+window.addEventListener('studio-context', updateDelegateHint);
+$('#steps')?.addEventListener('stage-order-change', () => setTimeout(updateDelegateHint, 0));
+$('#btnExportTask').onclick = async () => {
+  if (!S.story) return toast('Сначала создайте историю', 'err');
+  const sid = S.story.id, part = +$('#animPart').value, direction = $('#animationDetails').value;
+  busy($('#btnExportTask'), true, 'Готовлю…');
+  try {
+    await saveAnimationDetails(sid, part, direction);
+    const result = await api(`/api/stories/${sid}/anim/export`, { method: 'POST', body: animationRequestBody(part, direction) });
+    const text = typeof result.raw === 'string' ? result.raw : JSON.stringify(result);
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+    link.download = `animation-task-${sid}-part${part}.md`;
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+    toast('Задание скачано. Передайте файл другой нейросети, затем импортируйте её ответ.', 'ok', 7000);
+  } catch (e) { toast(e.message, 'err', 9000); }
+  busy($('#btnExportTask'), false);
+};
+$('#btnImportTask').onclick = () => {
+  if (!S.story) return toast('Сначала создайте историю', 'err');
+  if (activeJob && ['queued', 'running'].includes(activeJob.status)) return toast('Дождитесь окончания текущей генерации или отмените её', 'warn');
+  $('#importTaskDialog').showModal();
+};
+$('#btnImportTaskFile').onclick = () => $('#importTaskFile').click();
+$('#importTaskFile').onchange = async (e) => {
+  const file = e.target.files?.[0]; e.target.value = '';
+  if (!file) return;
+  if (file.size > 5 * 1024 * 1024) return toast('Файл больше 5 МБ', 'err');
+  $('#importTaskText').value = await file.text();
+};
+$('#btnImportTaskRun').onclick = async () => {
+  const text = $('#importTaskText').value;
+  if (!text.trim()) return toast('Вставьте пакет или выберите файл', 'warn');
+  const sid = S.story.id, part = +$('#animPart').value;
+  busy($('#btnImportTaskRun'), true, 'Импортирую…');
+  try {
+    const job = await api(`/api/stories/${sid}/anim/import`, { method: 'POST', body: { ...animationRequestBody(part, $('#animationDetails').value), text } });
+    $('#importTaskDialog').close(); $('#importTaskText').value = '';
+    toast(job.status === 'error' ? 'Пакет загружен частично: проверьте шаги с ошибкой' : 'Пакет импортирован, собираем ролик', job.status === 'error' ? 'warn' : 'ok', 7000);
+    await refreshJob();
+  } catch (e) { toast(e.message, 'err', 10000); }
+  busy($('#btnImportTaskRun'), false);
+};
+
 $('#btnGenAnim').onclick = async () => {
   if (!S.story) return toast('Сначала создайте историю', 'err');
   const sid = S.story.id;
@@ -1027,10 +1083,7 @@ $('#btnGenAnim').onclick = async () => {
   busy($('#btnGenAnim'), true, 'Генерирую…');
   try {
     await saveAnimationDetails(sid, part, direction);
-    await api(`/api/stories/${sid}/anim/start`, {
-      method: 'POST', body: { part, direction, style: $('#styleText').value.trim(), styleNotes: $('#styleNotes').value.trim(), ...motionOptions(),
-        animationReference: $('#btnUseReference').getAttribute('aria-pressed') === 'true' ? $('#animationReference').value : '' },
-    });
+    await api(`/api/stories/${sid}/anim/start`, { method: 'POST', body: animationRequestBody(part, direction) });
     await refreshJob();
   } catch (e) {
     status('Ошибка', 'err');
@@ -1107,8 +1160,8 @@ $('#seek').addEventListener('input', (e) => {
 /* ============================================================
    ШАГ 4 · Озвучка
    ============================================================ */
-/* Скорость речи всех реплик: 1×, 1,5× или 2×, применяется сразу после отпускания ползунка. */
-const speedLabel=v=>`${String(v).replace('.',',')}×`;
+/* Скорость речи всех реплик: от 1× до 2× с шагом 0,05, применяется сразу после отпускания ползунка. */
+const speedLabel=v=>`${String(+(+v).toFixed(2)).replace('.',',')}×`;
 function voiceSpeedContext(){
   const part=+($('#animPart')?.value||1);
   if(window.speechWorkflow?.editing())return {part,speed:+(S.story?.speechDrafts?.[String(part)]?.speed||1)};
@@ -1116,7 +1169,7 @@ function voiceSpeedContext(){
   return {part,animationId:aid,speed:+(S.story?.voiceSpeeds?.[String(aid)]||1),locked:!!(aid&&S.story?.speechSnapshots?.[String(aid)])};
 }
 function voiceSpeedControl(){
-  return '<label class="field voice-speed"><span>Скорость речи <b data-voice-speed-label>1×</b></span><input type="range" min="1" max="2" step="0.5" value="1" data-voice-speed aria-label="Скорость всех реплик"><span class="voice-speed-scale"><i>1×</i><i>1,5×</i><i>2×</i></span></label>';
+  return '<label class="field voice-speed"><span>Скорость речи <b data-voice-speed-label>1×</b></span><input type="range" min="1" max="2" step="0.05" value="1" data-voice-speed aria-label="Скорость всех реплик"><span class="voice-speed-scale"><i>1×</i><i>1,5×</i><i>2×</i></span></label>';
 }
 let voiceSpeedBusy=false;
 function syncVoiceSpeed(value){
@@ -1149,7 +1202,8 @@ async function applyVoiceSpeed(speed){
   finally{voiceSpeedBusy=false;syncVoiceSpeed();}
 }
 document.addEventListener('input',e=>{if(e.target.matches?.('[data-voice-speed]'))e.target.closest('.voice-speed')?.querySelector('[data-voice-speed-label]')?.replaceChildren(speedLabel(+e.target.value));});
-document.addEventListener('change',e=>{if(e.target.matches?.('[data-voice-speed]'))applyVoiceSpeed(+e.target.value);});
+let voiceSpeedTimer=0;
+document.addEventListener('change',e=>{if(!e.target.matches?.('[data-voice-speed]'))return;const value=+(+e.target.value).toFixed(2);clearTimeout(voiceSpeedTimer);voiceSpeedTimer=setTimeout(()=>applyVoiceSpeed(value),350);});
 window.addEventListener('studio-context',()=>syncVoiceSpeed());
 
 function renderVoiceTable() {

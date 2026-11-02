@@ -400,3 +400,9 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:14px;b
 .voice-speed input[type=range]{width:100%;accent-color:var(--accent);margin:6px 0 0}
 .voice-speed .voice-speed-scale{display:flex;justify-content:space-between;font-size:11px;opacity:.6}.voice-speed .voice-speed-scale i{font-style:normal}
 .voice-speed input:disabled{opacity:.5}
+
+.delegate-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.delegate-actions .delegate-hint{flex:1 1 100%;margin:0;max-width:100%}
+.import-dialog{width:min(760px,92vw);background:var(--surface);color:var(--text);border:1px solid var(--line-strong);border-radius:14px;padding:0}
+.import-dialog::backdrop{background:#0009}.import-dialog-body{display:flex;flex-direction:column;gap:12px;padding:20px}
+.import-dialog-body h3{margin:0}.import-dialog-body textarea{width:100%;min-height:260px;font:12px/1.45 ui-monospace,monospace;box-sizing:border-box}
+.import-dialog-body .row-btns{display:flex;gap:8px;align-items:center}.import-dialog-body .spacer{flex:1}

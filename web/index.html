@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Story Studio</title>
-<link rel="stylesheet" href="/styles.css?v=3">
+<link rel="stylesheet" href="/styles.css?v=4">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>🎬</text></svg>">
 </head>
 <body>
@@ -183,7 +183,26 @@
             <textarea id="styleText" rows="5" placeholder="Нажмите «Придумать стиль». Вручную писать полный стиль не нужно."></textarea>
           </label>
           <button id="btnGenAnim" class="btn btn-primary">Нарисовать анимацию</button>
+          <div class="delegate-actions">
+            <button id="btnExportTask" type="button" class="btn btn-ghost" title="Скачать задание для другой нейросети: промпты и шаги генерации в Markdown">Экспорт</button>
+            <button id="btnImportTask" type="button" class="btn btn-ghost" title="Загрузить «Пакет анимации», который вернула другая нейросеть">Импорт</button>
+            <p id="delegateHint" class="muted tiny delegate-hint"></p>
+          </div>
         </div>
+        <dialog id="importTaskDialog" class="import-dialog">
+          <form method="dialog" class="import-dialog-body">
+            <h3>Импорт результата другой нейросети</h3>
+            <p class="muted tiny">Вставьте ответ целиком или выберите файл. Нужен «Пакет анимации» с разделами <code>## PLAN</code> и <code>## SCENE 1</code>, <code>## SCENE 2</code>…</p>
+            <textarea id="importTaskText" rows="14" spellcheck="false" placeholder="&lt;!-- story-pipeline-task … --&gt;&#10;# STORY-PIPELINE-ANIMATION v1&#10;## PLAN&#10;…"></textarea>
+            <div class="row-btns">
+              <button type="button" id="btnImportTaskFile" class="btn btn-ghost">Выбрать файл…</button>
+              <input type="file" id="importTaskFile" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden>
+              <span class="spacer"></span>
+              <button value="cancel" class="btn btn-ghost">Отмена</button>
+              <button type="button" id="btnImportTaskRun" class="btn btn-primary">Импортировать</button>
+            </div>
+          </form>
+        </dialog>
         <label class="field"><span>Дополнение для анимации выбранной части (необязательно)</span>
          <textarea id="animationDetails" rows="3" maxlength="8000" placeholder="Например: больше крупных планов героя, медленный вход камеры, акцент на красной двери. Не менять сюжет и финал."></textarea>
          <small class="muted">Сохраняется отдельно для частей 1, 2 и 3. Учитывается при новой генерации выбранной части и не переписывает сценарий.</small>

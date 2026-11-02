@@ -44,9 +44,13 @@ def parse_scene_review(text):
     return review
 
 
-def plan_prompt(script, brief, duration, max_duration=15, min_count=4, max_count=12):
+def scene_count_range(duration, max_duration=15, min_count=4, max_count=12):
     minimum = max(min_count, math.ceil(duration / max_duration))
-    maximum = max(max_count, minimum + 1)
+    return minimum, max(max_count, minimum + 1)
+
+
+def plan_prompt(script, brief, duration, max_duration=15, min_count=4, max_count=12):
+    minimum, maximum = scene_count_range(duration, max_duration, min_count, max_count)
     return prompts.render('scenePlanPrompt', duration=duration, brief=brief, script=script,
                           min_scenes=minimum, max_scenes=maximum, max_duration=max_duration)
 
@@ -209,6 +213,42 @@ def assemble_preview(plan, scene_results, cues, duration):
     return assemble(plan, codes, cues, duration)
 
 
+def build_input(api, sid, part, style, extra, job):
+    """Сценарий, бриф, длительность и лимиты задачи — общие для генерации, экспорта и импорта."""
+    settings = api.get_settings()
+    final = api.latest_final(sid, part)
+    if not final:
+        raise ValueError('Сначала утвердите сценарий')
+    options = motion.normalize_options(job)
+    brief = motion.style_brief(options)
+    if style.strip():
+        brief += '\n' + prompts.render('animationStyleBlock', style=style.strip())
+    if job.get('styleNotes', '').strip():
+        brief += '\n' + prompts.render('animationStyleNotesPrompt', notes=job['styleNotes'].strip())
+    if extra.strip():
+        brief += '\n' + prompts.render('animationPartNotesPrompt', notes=extra.strip())
+    brief += animation_references.prompt(job.get('animationReference'))
+    speech = job.get('speechSnapshot')
+    if speech:
+        brief += '\n' + prompts.render('animationSpeechPrompt', timeline=json.dumps(speech['cues'], ensure_ascii=False))
+    return {'script': final['body'], 'brief': brief,
+            'duration': speech['duration'] if speech else float(settings['partDurationSec']),
+            'model': job.get('generationModel') or settings['animModel'],
+            'sceneLimits': {k: settings.get(k, v) for k, v in [('sceneMaxDurationSec', 15), ('sceneMinCount', 4),
+                                                              ('sceneMaxCount', 12), ('scenePlanAttempts', 2)]}}
+
+
+def plan_limits(source):
+    limits = source.get('sceneLimits', {})
+    return (limits.get('sceneMaxDurationSec', 15), limits.get('sceneMinCount', 4), limits.get('sceneMaxCount', 12))
+
+
+def job_cues(job, source, api):
+    if job.get('speechSnapshot'):
+        return job['speechSnapshot']['cues']
+    return make_cues(api.split_cues(source['script']), source['duration'])
+
+
 def run(api, sid, part, style, extra, job_id):
     """Persist completed artifacts and dialogue after every successful API turn."""
     def update(**values):
@@ -231,24 +271,7 @@ def run(api, sid, part, style, extra, job_id):
         update(status='running', stage='preparing')
         settings = api.get_settings()
         if not job.get('input'):
-            final = api.latest_final(sid, part)
-            if not final:
-                raise ValueError('Сначала утвердите сценарий')
-            options = motion.normalize_options(job)
-            brief = motion.style_brief(options)
-            if style.strip():
-                brief += '\n' + prompts.render('animationStyleBlock', style=style.strip())
-            if job.get('styleNotes', '').strip():
-                brief += '\n' + prompts.render('animationStyleNotesPrompt', notes=job['styleNotes'].strip())
-            if extra.strip():
-                brief += '\n' + prompts.render('animationPartNotesPrompt', notes=extra.strip())
-            brief += animation_references.prompt(job.get('animationReference'))
-            speech = job.get('speechSnapshot')
-            if speech:
-                brief += '\n' + prompts.render('animationSpeechPrompt', timeline=json.dumps(speech['cues'], ensure_ascii=False))
-            update(input={'script': final['body'], 'brief': brief,
-                          'duration': speech['duration'] if speech else float(settings['partDurationSec']), 'model': job.get('generationModel') or settings['animModel'],
-                          'sceneLimits': {k: settings.get(k, v) for k, v in [('sceneMaxDurationSec', 15), ('sceneMinCount', 4), ('sceneMaxCount', 12), ('scenePlanAttempts', 2)]}})
+            update(input=build_input(api, sid, part, style, extra, job))
         source = job['input']
         limits = source.get('sceneLimits', {})
         plan_args = (limits.get('sceneMaxDurationSec', 15), limits.get('sceneMinCount', 4), limits.get('sceneMaxCount', 12))
@@ -302,7 +325,7 @@ def run(api, sid, part, style, extra, job_id):
                         if attempt >= limits.get('scenePlanAttempts', 2):
                             raise
                         prompt = prompts.render('scenePlanFixPrompt', error=error, max_duration=plan_args[0])
-            cues = job['speechSnapshot']['cues'] if job.get('speechSnapshot') else make_cues(api.split_cues(source['script']), source['duration'])
+            cues = job_cues(job, source, api)
             steps = [{'title': 'Режиссёрский план', 'status': 'done'}] + [
                 {'title': f"Сцена {i+1}: {s['title']} · {s['start']:g}–{s['end']:g} с", 'status': 'pending'}
                 for i, s in enumerate(plan['scenes'])] + [
