@@ -3,6 +3,8 @@ import json
 import math
 import re
 import threading
+import subprocess
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import motion
 import animation_references
@@ -140,14 +142,63 @@ window/document, загрузок, таймеров, eval, случайност�
 Не выдавай заглушку, не сокращай сцену до примитивов. Но работай только над этим шагом.'''
 
 
+def strip_comments(code):
+    """Remove JavaScript comments without touching string literals.
+
+    Scene comments often mention a shop window or a random-looking value;
+    scanning them as code produced false "forbidden dependency" errors.
+    """
+    out, i, quote = [], 0, None
+    while i < len(code):
+        char = code[i]
+        if quote:
+            out.append(char)
+            if char == '\\' and i + 1 < len(code):
+                out.append(code[i + 1])
+                i += 2
+                continue
+            if char == quote:
+                quote = None
+            i += 1
+            continue
+        if char in '\'"`':
+            quote = char
+            out.append(char)
+            i += 1
+            continue
+        if code.startswith('//', i):
+            end = code.find('\n', i)
+            i = len(code) if end < 0 else end
+            continue
+        if code.startswith('/*', i):
+            end = code.find('*/', i + 2)
+            i = len(code) if end < 0 else end + 2
+            continue
+        out.append(char)
+        i += 1
+    return ''.join(out)
+
+
 def extract_code(text):
     code = re.sub(r'^```(?:javascript|js)?\s*|\s*```$', '', text.strip()).strip().rstrip(';')
     errors = []
     if not re.match(r'^function\s*\(', code):
         errors.append('Ответ должен быть одним выражением function(g,t,p,env){...}')
-    if re.search(r'\b(?:window|document|fetch|XMLHttpRequest|setTimeout|setInterval|requestAnimationFrame|eval|Function|AudioContext)\b|Math\.random|</?script', code):
+    probe = strip_comments(code)
+    if re.search(r'\b(?:window|document|fetch|XMLHttpRequest|setTimeout|setInterval|requestAnimationFrame|eval|Function|AudioContext)\b|Math\.random|</?script', probe):
         errors.append('В сцене есть запрещённая зависимость или автономный код')
     errors += validate_javascript('<script>const scene = (' + code + ');</script>')
+    if not errors:
+        try:
+            check = subprocess.run(['node', str(Path(__file__).with_name('check_scene_names.js'))],
+                                   input=code, text=True, capture_output=True, timeout=10)
+            if check.returncode:
+                errors.append('Не удалось проверить имена сцены: ' + check.stderr[-500:])
+            else:
+                for issue in json.loads(check.stdout):
+                    errors.append(f"Неопределённое имя в сцене, строка {issue['line']}: {issue['message']}")
+        except (OSError, subprocess.TimeoutExpired, ValueError) as error:
+            errors.append('Не удалось проверить имена сцены: ' + str(error))
     return code, errors
 
 
@@ -321,6 +372,7 @@ def run(api, sid, part, style, extra, job_id):
         plan, cues = job['plan'], job['cues']
         codes = list(job.get('sceneCodes', []))
         reviews = list(job.get('sceneReviews', []))
+        saved_codes = list(codes)
         for i in range(len(codes)):
             steps[i + 1]['status'] = 'done'
         results = dict(job.get('sceneResults', {}))
@@ -330,6 +382,25 @@ def run(api, sid, part, style, extra, job_id):
         pending_scenes = dict(job.get('pendingScenes', {}))
         if job.get('pendingScene'):
             pending_scenes.setdefault(str(job['pendingScene']['index']), job['pendingScene'])
+
+        # Jobs saved before local validation existed may contain a scene that
+        # does not compile. Drop only those scenes here so the same resume
+        # regenerates them instead of failing again at assembly time.
+        invalid_saved = sorted({i for i, code in enumerate(saved_codes) if extract_code(code)[1]}
+                               | {int(k) for k, value in results.items()
+                                  if extract_code(value.get('code', ''))[1]})
+        if invalid_saved:
+            for i in invalid_saved:
+                results.pop(str(i), None)
+                if str(i) in pending_scenes:
+                    pending_scenes.pop(str(i), None)
+            prefix = []
+            while str(len(prefix)) in results:
+                prefix.append(results[str(len(prefix))]['code'])
+            codes = prefix
+            reviews = [results[str(k)]['review'] for k in range(len(prefix))]
+            update(sceneCodes=codes, sceneReviews=reviews, sceneResults=results,
+                   pendingScenes=pending_scenes)
 
         def save_pending(i, pending):
             with api.ANIMATION_JOB_LOCK:
@@ -363,14 +434,21 @@ def run(api, sid, part, style, extra, job_id):
                 save_pending(i, pending)
             code = re.sub(r'^```(?:javascript|js)?\s*|\s*```$', '', pending['response'].strip()).strip().rstrip(';')
             review = {'summary': 'Автоматическое ревью отключено; весь ролик можно проверить вручную.', 'reviewed': False}
-            while auto_review:
+            # Local validation is mandatory even without quality review: one
+            # invalid scene makes the assembled video fail to compile.
+            while True:
                 code, errors = extract_code(pending['response'])
-                errors += motion_audit(code)
+                if not errors and auto_review:
+                    errors += motion_audit(code)
                 if errors:
                     review = {'summary': 'Локальная проверка', 'issues': errors, 'criticalIssues': errors}
-                else:
+                elif auto_review:
                     step(i + 1, 'running', f'Ревью сцены {i+1} · цикл {pending["repairs"]+1}')
                     review = parse_scene_review(ask(scene_review_prompt(), max_tokens=4000))
+                else:
+                    review = {'summary': 'Локальная проверка пройдена; автоматическое ревью отключено.',
+                              'issues': [], 'criticalIssues': [], 'reviewed': False}
+                    break
                 review['reviewed'] = True
                 pending['history'].append(review)
                 save_pending(i, pending)
@@ -380,7 +458,9 @@ def run(api, sid, part, style, extra, job_id):
                     raise ValueError(f'Сцена {i+1}: после {MAX_REPAIRS} доработок остались замечания: ' + '; '.join(review['issues']))
                 step(i + 1, 'running', f'Автодоработка сцены {i+1} · {pending["repairs"]+1}/{MAX_REPAIRS}')
                 repair = ('Исправь текущую функцию сцены по всем замечаниям ниже. Сохрани план и стиль. '
-                          'Верни только полную исправленную JavaScript-функцию.\n' + json.dumps(review, ensure_ascii=False))
+                          'Верни только одну полную исправленную JavaScript-функцию, без повторной реализации сцены. '
+                          'Каждое имя (например rHandX) объявляй в функции один раз; не дублируй объявления.\n'
+                          + json.dumps(review, ensure_ascii=False))
                 response = ask(repair, max_tokens=64000)
                 pending.update(response=response, repairs=pending['repairs'] + 1)
                 save_pending(i, pending)
@@ -406,7 +486,8 @@ def run(api, sid, part, style, extra, job_id):
                 except Exception:
                     stop.set()
                     raise
-            futures = {pool.submit(worker, i): i for i in range(len(codes), len(plan['scenes']))}
+            futures = {pool.submit(worker, i): i for i in range(len(plan['scenes']))
+                       if str(i) not in results}
             for future in as_completed(futures):
                 try:
                     future.result()
@@ -422,6 +503,27 @@ def run(api, sid, part, style, extra, job_id):
         assembly_index = len(steps) - 2
         update(stage='assembling')
         step(assembly_index, 'running', 'Локальная сборка сцен и таймлайна без субтитров. Без большого запроса к модели.')
+        bad_scenes = []
+        for i, scene_code in enumerate(codes):
+            _, scene_errors = extract_code(scene_code)
+            if scene_errors:
+                bad_scenes.append((i, scene_errors))
+        if bad_scenes:
+            # Do not lose the whole generation because one saved scene is
+            # broken: drop only the invalid scenes so "Продолжить" rebuilds
+            # them without touching the rest.
+            with api.ANIMATION_JOB_LOCK:
+                for i, _ in bad_scenes:
+                    results.pop(str(i), None)
+                    pending_scenes.pop(str(i), None)
+                prefix = []
+                while str(len(prefix)) in results:
+                    prefix.append(results[str(len(prefix))]['code'])
+                update(sceneCodes=prefix, sceneResults=results, pendingScenes=pending_scenes,
+                       sceneReviews=[results[str(k)]['review'] for k in range(len(prefix))])
+            i, scene_errors = bad_scenes[0]
+            raise ValueError(f'Сцена {i+1} содержит ошибку: ' + '; '.join(scene_errors[:3])
+                             + '. Нажмите «Продолжить», чтобы пересоздать только повреждённые сцены.')
         html = assemble(plan, codes, cues, source['duration'])
         errors = api.validate_animation(html, cues, source['duration'], check_js=True)
         if errors:

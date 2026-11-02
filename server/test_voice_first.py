@@ -108,6 +108,49 @@ class SpeechWorkflowTests(unittest.TestCase):
         self.assertEqual(' '.join(chunks), text)
         self.assertTrue(all(len(chunk.split()) <= 20 and len(chunk) <= 130 for chunk in chunks))
 
+    def test_long_sentence_stays_whole_within_hard_limit(self):
+        text = ('Что вы сделаете, если прямо сейчас моргнете и окажетесь в две тысячи '
+                'десятом году и у вас есть ровно тридцать дней, чтобы стать богатым?')
+        self.assertEqual(app.split_speech_chunk(text), [text])
+
+    def test_comma_just_after_soft_limit_is_used(self):
+        left = [f'с{i}' for i in range(1, 22)]
+        left[-1] += ','
+        text = ' '.join(left + [f'х{i}' for i in range(1, 15)]) + '?'
+        chunks = app.split_speech_chunk(text)
+        self.assertEqual(chunks[0], ' '.join(left))
+        self.assertEqual(' '.join(chunks), text)
+
+    def test_dash_is_used_as_clause_boundary(self):
+        left = [f'с{i}' for i in range(1, 22)]
+        text = ' '.join(left + ['—'] + [f'х{i}' for i in range(1, 15)]) + '?'
+        chunks = app.split_speech_chunk(text)
+        self.assertEqual(chunks[0], ' '.join(left + ['—']))
+        self.assertEqual(' '.join(chunks), text)
+
+    def test_conjunction_is_used_without_punctuation(self):
+        first = [f'с{i}' for i in range(1, 16)]
+        text = ' '.join(first + ['и'] + [f'х{i}' for i in range(1, 16)])
+        chunks = app.split_speech_chunk(text)
+        self.assertEqual(chunks[0], ' '.join(first))
+        self.assertEqual(len(chunks), 2)
+
+    def test_short_tail_is_not_left_as_separate_cue(self):
+        words = [f'с{i}' for i in range(1, 27)]
+        words[-1] += ','
+        text = ' '.join(words + ['хвост?'])
+        self.assertEqual(app.split_speech_chunk(text), [text])
+
+    def test_abbreviations_do_not_end_sentence(self):
+        self.assertFalse(app._cue_is_sentence_end('г.'))
+        self.assertFalse(app._cue_is_sentence_end('т.д.'))
+        self.assertTrue(app._cue_is_sentence_end('конец.'))
+        self.assertTrue(app._cue_is_sentence_end('«Готово!»'))
+
+    def test_short_sentences_are_packed_together(self):
+        text = 'Он вошёл. Она молчала. Свет мигал.'
+        self.assertEqual(app.split_speech_chunk(text), [text])
+
     def test_split_existing_draft_preserves_text_and_unchanged_tracks(self):
         self.prepare_audio()
         draft = self.post('prepare')['draft']

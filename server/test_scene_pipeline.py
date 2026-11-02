@@ -89,6 +89,32 @@ class ScenePipelineTests(unittest.TestCase):
         self.assertEqual(job['status'], 'done')
         self.assertEqual(model.call_count, 3)
 
+    def test_invalid_javascript_is_repaired_without_review(self):
+        job, model = self.run_last_scene(['function(g){ broken syntax !! }', CODE], auto_review=False)
+        self.assertEqual(job['status'], 'done', job.get('message'))
+        self.assertEqual(model.call_count, 2)
+        self.assertFalse(job['sceneReviews'][-1]['reviewed'])
+
+    def test_saved_invalid_scene_is_regenerated_on_resume(self):
+        plan = sample_plan()
+        job = {'id': 'resume-bad', 'status': 'queued', 'autoSceneReview': False,
+               'input': {'script': 'Текст', 'brief': 'Стиль', 'duration': 60, 'model': 'test'},
+               'plan': plan, 'cues': pipeline.make_cues(['Текст'], 60),
+               'sceneCodes': [CODE, CODE, CODE, 'function(g){ let x = 1; let x = 2; }'],
+               'sceneReviews': [{'reviewed': True}]*4,
+               'steps': [{'title': str(i), 'status': 'pending'} for i in range(7)]}
+        store = MagicMock()
+        store.lock = threading.RLock()
+        store.one.return_value = {'v': 1}
+        with patch.object(app, 'ANIMATION_JOBS', {'resume-bad': job}), patch.object(app, 'store', store), \
+                patch.object(app, 'persist_job'), patch.object(app, 'get_settings', return_value={}), \
+                patch.object(app, 'story_row', return_value={'id': 1}), \
+                patch.object(app, 'call_sonnet', side_effect=[CODE]) as model:
+            app.generate_animation(1, 1, '', '', 'resume-bad')
+        self.assertEqual(job['status'], 'done', job.get('message'))
+        self.assertEqual(model.call_count, 1)
+        self.assertEqual(job['sceneCodes'], [CODE]*4)
+
     def test_review_repair_cycle_is_bounded(self):
         bad = json.dumps({'issues': ['Исправить движение'], 'summary': 'Есть замечания'})
         job, model = self.run_last_scene([CODE, bad] * 5)
@@ -122,6 +148,14 @@ class ScenePipelineTests(unittest.TestCase):
         self.assertFalse(pipeline.extract_code(CODE)[1])
         self.assertTrue(pipeline.extract_code('function(g){window.foo=1}')[1])
         self.assertTrue(pipeline.extract_code('function(g){ broken syntax !! }')[1])
+        self.assertTrue(any('grabEmpty' in e for e in pipeline.extract_code('function(g,t,p,env){ constgrabEmpty = 1; return grabEmpty; }')[1]))
+        self.assertFalse(pipeline.extract_code('function(g,t,p,env){ const grabEmpty = 1; return grabEmpty; }')[1])
+
+    def test_comments_do_not_trigger_forbidden_dependency(self):
+        commented = CODE.replace('var e=', '// hero walks past the shop window and Math.random note\nvar e=')
+        self.assertFalse(pipeline.extract_code(commented)[1])
+        self.assertTrue(pipeline.extract_code(CODE.replace('var e=', 'var e=Math.random(),'))[1])
+        self.assertTrue(pipeline.extract_code(CODE.replace('var e=', 'var e=window.innerWidth,'))[1])
 
     def test_assembly_contract(self):
         cues = pipeline.make_cues(['Одна реплика', 'Вторая реплика'], 60)

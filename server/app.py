@@ -249,9 +249,11 @@ class Store:
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
+        is_new = self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='voices'").fetchone() is None
         self.conn.executescript(SCHEMA_PATH.read_text("utf-8"))
         self.conn.commit()
-        self._seed()
+        if is_new:
+            self._seed()
 
     def _seed(self) -> None:
         for pos, (vid, name, gender, role) in enumerate(DEFAULT_VOICES):
@@ -471,25 +473,159 @@ def split_cues(script: str) -> list[str]:
     return out
 
 
-def split_speech_chunk(text: str, max_words: int = 20, max_chars: int = 130) -> list[str]:
-    """Conservative pre-TTS estimate; actual duration depends on the selected voice."""
+# Нарезка реплик: мягкий предел — обычная длина, жёсткий — допустимый
+# перебор ради целого предложения, максимум — крайний случай без пунктуации.
+MIN_CUE_WORDS = 5
+SOFT_CUE_WORDS = 20
+SOFT_CUE_CHARS = 130
+HARD_CUE_WORDS = 26
+HARD_CUE_CHARS = 175
+MAX_CUE_WORDS = 30
+MAX_CUE_CHARS = 200
+
+_SENTENCE_END_RE = re.compile(r'[.!?…][»”"\')\]]*$')
+_CLAUSE_END_RE = re.compile(r'[,;:—–][»”"\')\]]*$')
+_CUE_EDGES = '«»“”"\'()[]'
+_CUE_ABBREVIATIONS = frozenset({
+    'т.д.', 'т.п.', 'т.е.', 'т.к.', 'т.ч.', 'др.', 'пр.', 'см.', 'г.', 'гг.',
+    'в.', 'вв.', 'ул.', 'им.', 'рис.', 'стр.', 'напр.', 'тов.', 'руб.',
+    'млн.', 'млрд.', 'тыс.', 'проф.', 'акад.', 'англ.', 'рус.', 'лат.',
+})
+_CUE_CONJUNCTIONS = frozenset({
+    'и', 'а', 'но', 'что', 'чтобы', 'если', 'когда', 'как', 'или', 'либо',
+    'зато', 'хотя', 'поэтому', 'потому', 'причём', 'причем', 'пока',
+})
+
+
+def _cue_core(word: str) -> str:
+    return word.strip(_CUE_EDGES).lower()
+
+
+def _cue_is_sentence_end(word: str) -> bool:
+    if not _SENTENCE_END_RE.search(word):
+        return False
+    core = _cue_core(word)
+    # «1941 г.», «и т.д.» и инициалы не завершают предложение.
+    return core not in _CUE_ABBREVIATIONS and not re.fullmatch(r'[а-яёa-z]\.', core)
+
+
+def _cue_fits(words: list[str], max_words: int, max_chars: int) -> bool:
+    return len(words) <= max_words and len(' '.join(words)) <= max_chars
+
+
+def _cue_max_fit(words: list[str], max_words: int, max_chars: int) -> int:
+    chars = 0
+    best = 0
+    for i, word in enumerate(words):
+        chars += len(word) + (1 if i else 0)
+        if i + 1 > max_words or chars > max_chars:
+            break
+        best = i + 1
+    return best
+
+
+def _cue_sentences(words: list[str]) -> list[list[str]]:
+    out, start = [], 0
+    for i, word in enumerate(words):
+        if _cue_is_sentence_end(word):
+            out.append(words[start:i + 1])
+            start = i + 1
+    if start < len(words):
+        out.append(words[start:])
+    return out
+
+
+def _cue_is_conjunction(words: list[str], i: int) -> bool:
+    core = _cue_core(words[i])
+    if core not in _CUE_CONJUNCTIONS:
+        return False
+    previous = _cue_core(words[i - 1])
+    if core == 'что' and previous in {'потому', 'то', 'всё', 'все'}:
+        return False
+    return not (core == 'как' and previous == 'так')
+
+
+def _cue_cut(words: list[str], soft_words: int, soft_chars: int):
+    """Вернуть число слов в левой части или None, если резать не нужно."""
+    n = len(words)
+    soft_end = _cue_max_fit(words, soft_words, soft_chars)
+    hard_end = _cue_max_fit(words, HARD_CUE_WORDS, HARD_CUE_CHARS)
+    min_words = min(MIN_CUE_WORDS, max(1, n - 1))
+
+    def usable(k: int) -> bool:
+        return min_words <= k <= hard_end and n - k >= min_words
+
+    sentence = [i + 1 for i, word in enumerate(words) if _cue_is_sentence_end(word)]
+    clause = [i + 1 for i, word in enumerate(words) if _CLAUSE_END_RE.search(word)]
+    conjunction = [i for i in range(1, n) if _cue_is_conjunction(words, i)]
+
+    # Сначала договариваем клаузу или предложение чуть за мягким пределом:
+    # лучше лёгкий перебор, чем разрыв посреди фразы.
+    for pool in (sentence, clause):
+        after = [k for k in pool if k > soft_end and usable(k)]
+        if after:
+            return min(after)
+    for pool in (sentence, clause):
+        before = [k for k in pool if k <= soft_end and usable(k)]
+        if before:
+            return max(before)
+    after = [k for k in conjunction if k > soft_end and usable(k)]
+    if after:
+        return min(after)
+    before = [k for k in conjunction if k <= soft_end and usable(k)]
+    if before:
+        return max(before)
+    # Длинное предложение без пунктуации: до абсолютного предела терпим
+    # перебор, дальше режем по слову и не оставляем огрызок.
+    if n <= MAX_CUE_WORDS and len(' '.join(words)) <= MAX_CUE_CHARS:
+        return None
+    k = min(max(soft_end, min_words), n - min_words)
+    return k if 0 < k < n else None
+
+
+def _cue_split_long(words: list[str], soft_words: int, soft_chars: int) -> list[list[str]]:
+    if _cue_fits(words, HARD_CUE_WORDS, HARD_CUE_CHARS):
+        return [words]
+    cut = _cue_cut(words, soft_words, soft_chars)
+    if not cut or cut <= 0 or cut >= len(words):
+        return [words]
+    return [words[:cut]] + _cue_split_long(words[cut:], soft_words, soft_chars)
+
+
+def split_speech_chunk(text: str, max_words: int = SOFT_CUE_WORDS,
+                       max_chars: int = SOFT_CUE_CHARS) -> list[str]:
+    """Split text into speech cues without cutting inside a sentence.
+
+    Whole sentences are packed while they fit the soft limit. A sentence a
+    little longer survives whole up to the hard limit; only truly long
+    sentences are cut at punctuation, then at conjunctions, and hard-cut as a
+    last resort. Actual duration still depends on the selected voice.
+    """
     words = text.split()
-    chunks = []
-    while words:
-        limit = 0
-        chars = 0
-        for word in words:
-            if limit and (limit >= max_words or chars + 1 + len(word) > max_chars):
-                break
-            chars += len(word) + (1 if limit else 0)
-            limit += 1
-        if limit < len(words):
-            sentence = [i for i in range(max(1, limit // 2), limit + 1) if re.search(r'[.!?…][»”"\')\]]*$', words[i - 1])]
-            clause = [i for i in range(max(1, limit // 2), limit + 1) if re.search(r'[,;:][»”"\')\]]*$', words[i - 1])]
-            if sentence or clause:
-                limit = (sentence or clause)[-1]
-        chunks.append(' '.join(words[:limit]))
-        words = words[limit:]
+    if not words:
+        return []
+    chunks: list[str] = []
+    pack: list[str] = []
+
+    def flush() -> None:
+        if pack:
+            chunks.append(' '.join(pack))
+            pack.clear()
+
+    for sentence in _cue_sentences(words):
+        if _cue_fits(sentence, max_words, max_chars):
+            if pack and not _cue_fits(pack + sentence, max_words, max_chars):
+                flush()
+            pack.extend(sentence)
+        elif _cue_fits(sentence, HARD_CUE_WORDS, HARD_CUE_CHARS):
+            flush()
+            chunks.append(' '.join(sentence))
+        else:
+            flush()
+            pieces = _cue_split_long(sentence, max_words, max_chars)
+            chunks.extend(' '.join(piece) for piece in pieces[:-1])
+            pack[:] = pieces[-1]
+    flush()
     return chunks
 
 
