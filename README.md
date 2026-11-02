@@ -67,6 +67,7 @@ cookie должна быть без него, иначе браузер её н�
 ```
 server/
   app.py          HTTP-сервер, вся бизнес-логика и интеграции
+  prompts.py      все промпты моделей: стандартные тексты, группы и переменные
   auth.py         пароль MYPWD, подпись и проверка сессионных cookie
   schema.sql      структура SQLite
   settings.json   ключи, модели, промпты (создаётся при первом запуске)
@@ -86,9 +87,16 @@ web/
 
 ### Промпты редактируются
 
-Все пять промптов вынесены в «Настройки» и подставляют числа из полей:
-`{count}`, `{genre}`, `{episodes}`, `{duration}`, `{min_words}`, `{max_words}`.
-Под полем «Сгенерировать идеи» есть предпросмотр итогового промпта.
+Все промпты, которые уходят моделям, собраны в `server/prompts.py` и редактируются
+во вкладке «Настройки» → «Промпты». Они сгруппированы по этапам: идеи, сценарий,
+профили контента, озвучка, визуальный стиль, анимация (навык vizavi_motion, план и сцены),
+студия элементов, звук и музыка, служебные. У каждого промпта указаны переменные
+(`{count}`, `{genre}`, `{topic}`, `{min_words}`, `{duration}` и т. д.) и есть кнопка «Исходник».
+Подставляются только перечисленные переменные, остальные фигурные скобки (JSON-примеры, код)
+остаются как есть. Пустое поле или текст, совпадающий со стандартным, в `settings.json`
+не сохраняется — используется стандартный текст из `prompts.py`.
+`GET /api/prompts` возвращает список промптов с группами, `GET /api/prompts/defaults` — стандартные тексты.
+Под полями «Сгенерировать идеи» и «Сценарий» есть предпросмотр итогового промпта.
 
 ### Ударения
 
@@ -114,8 +122,9 @@ web/
 Графика строится Canvas 2D с inline SVG path-формами, раздельными слоями, параллаксом,
 occlusion и детерминированной камерой. Three.js не подключается автоматически: текущий
 standalone-плеер не содержит его bundle, а CDN/внешние скрипты запрещены для воспроизводимости.
-Выбор хранится в браузере для истории/части и в задаче на сервере. Исходные документы
-навыка сохранены в `server/motion_skill/`, адаптация — в `server/motion.py`.
+Выбор хранится в браузере для истории/части и в задаче на сервере. Стандартные тексты навыка
+(`SKILL.md` и `references/motion-and-sound.md`) лежат в `server/motion_skill/`, адаптация и описание
+стиля — в `server/prompts.py`; всё это редактируется в «Настройках».
 
 Основной `/anim/start` использует поэтапный конвейер `server/scene_pipeline.py`:
 план JSON на 4–12 сцен → до трёх сцен параллельно (один запрос на Canvas-функцию) →
@@ -146,7 +155,6 @@ API может отклонить такой бюджет, если выбран
 Код-ревью не означает визуальную или звуковую приёмку. Экспорт остаётся прежним:
 вертикальный Canvas/SVG 540×960, 30 fps, браузерный MediaRecorder, MP4/WebM по поддержке браузера.
 Defaults архива 1920×1080/60 fps и FFmpeg здесь не включены.
-Старый синхронный `/anim/generate` сохранён для совместимости без нового многоэтапного конвейера.
 
 Sonnet получает промпт и возвращает один HTML-файл. Приложение ждёт от него:
 
@@ -185,13 +193,14 @@ offscreen-канвасу 540×960, из него снимается поток �
 ```
 GET  /api/health
 GET  /api/settings            POST /api/settings  POST /api/settings/reset
+GET  /api/prompts             GET  /api/prompts/defaults
 GET  /api/voices              POST /api/voices   PUT/DELETE /api/voices/<id>
 GET  /api/stories             POST /api/stories  DELETE /api/stories/<id>/delete
 GET  /api/stories/<id>
 POST /api/stories/<id>/ideas/generate
 POST /api/stories/<id>/ideas/<ideaId>/choose
 POST /api/stories/<id>/script/generate | /refine | /save | /final
-POST /api/stories/<id>/anim/style | /anim/generate
+POST /api/stories/<id>/anim/style | /anim/start
 POST /api/stories/<id>/anim/<animId>/final
 GET  /api/stories/<id>/animations/<animId>      HTML анимации
 POST /api/stories/<id>/voices/assign | /voices/tts

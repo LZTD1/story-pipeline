@@ -8,6 +8,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import motion
 import animation_references
+import prompts
 
 from validation import validate_javascript
 
@@ -31,18 +32,7 @@ def motion_audit(code):
 
 
 def scene_review_prompt():
-    return motion.review_prompt() + '''
-Проверяй только последнюю функцию текущей сцены, не весь диалог.
-CUES, HTML, субтитры, STA_RENDER и озвучку предоставляет приложение, их отсутствие НЕ ошибка.
-Добавь в JSON criticalIssues: массив строк — подмножество issues, только конкретные
-технические дефекты (необъявленные переменные, исключения, нечисловые координаты,
-неработающий рендер). Камера, композиция, параллакс, стиль, темп и выразительность —
-рекомендации по качеству, не criticalIssues. Не выдавай предположение за доказанный сбой.
-Проверь, исправлены ли предыдущие замечания. Не требуй новых вкусовых переделок без причины.
-Проверь по коду, что beats плана реально реализованы: основное действие и реакция,
-опоры тела, движение среды, читаемый размер героя. Статичные дождевые линии и перемещение
-неподвижной куклы вместо ходьбы — конкретные замечания по качеству. Общий zoom не заменяет
-движения героя. Не требуй фактур от вектора или blur от пиксель-арта.'''
+    return motion.review_prompt() + '\n' + prompts.text('sceneReviewExtraPrompt')
 
 
 def parse_scene_review(text):
@@ -57,24 +47,8 @@ def parse_scene_review(text):
 def plan_prompt(script, brief, duration, max_duration=15, min_count=4, max_count=12):
     minimum = max(min_count, math.ceil(duration / max_duration))
     maximum = max(max_count, minimum + 1)
-    return f'''Составь план вертикального ролика 540×960 длительностью {duration} секунд.
-{brief}
-СЦЕНАРИЙ:\n{script}
-Ответ — только JSON, без HTML:
-{{"concept":"единая идея", "styleBible":"персонажи, палитра, материалы и постоянные координаты",
-"scenes":[{{"title":"название рабочего шага", "start":0,"end":8,
-"alternatives":["постановка A","постановка B","постановка C"],
-"direction":"выбранная постановка: действие, камера, слои, свет, переход, зона субтитров",
-"beats":[{{"time":0,"action":"подготовка"}},{{"time":3,"action":"действие"}},{{"time":6,"action":"реакция"}}],
-"continuity":"позы, опоры и позиции предметов на входе и выходе"}}]}}
-Разбей ролик на {minimum}–{maximum} последовательных коротких сцен, каждая не длиннее {max_duration} секунд.
-Первый start=0, последний end={duration}, никаких пробелов или пересечений.
-Генерация будет идти ПО ОДНОЙ сцене отдельными ответами в этом диалоге.
-Для каждой сцены дай 3–5 beats с локальным временем внутри её длительности.
-Не растягивай неподвижную позу на 12 секунд: событие развивается через жест, контакт,
-взгляд и ответную реакцию. Меняй крупность, не оставляй героя маленьким на всех планах.
-Согласуй выход предыдущей сцены и вход следующей, избегай резких скачков пропорций.
-Сейчас напиши только план, не код. Не переписывай сюжет и не добавляй титры.'''
+    return prompts.render('scenePlanPrompt', duration=duration, brief=brief, script=script,
+                          min_scenes=minimum, max_scenes=maximum, max_duration=max_duration)
 
 
 def parse_plan(text, duration, max_duration=15, min_count=4, max_count=12):
@@ -116,30 +90,8 @@ def parse_plan(text, duration, max_duration=15, min_count=4, max_count=12):
 
 
 def scene_prompt(scene, number, cue_list):
-    return f'''Выполни шаг {number}: {json.dumps(scene, ensure_ascii=False)}
-Реплики на этом отрезке: {json.dumps(cue_list, ensure_ascii=False)}.
-Верни ТОЛЬКО JavaScript-выражение function(g,t,p,env){{...}}, можно в ```javascript.
-Это одна самостоятельная сцена, НЕ HTML и НЕ весь ролик. Не генерируй другие сцены.
-g — CanvasRenderingContext2D 540×960; t — локальные секунды с начала этой сцены;
-p — её нормированный прогресс 0..1; env={{time: глобальные секунды, duration: длина сцены}}.
-Вся геометрия и функции объявлены ВНУТРИ этой функции. Backend — Web Canvas 2D;
-сложные плоские силуэты можно задать inline SVG path-данными и рисовать в Canvas.
-Three.js/WebGL не подключай: bundle отсутствует, внешние скрипты запрещены. Никаких внешних переменных,
-window/document, загрузок, таймеров, eval, случайности Math.random, отдельных canvas и звука.
-Сохраняй внешность персонажей и палитру предыдущих шагов по style bible.
-Каждый вызов полностью рисует фон и сцену. Движение детерминированно, камера мотивирована,
-жесты привязаны к телу, глубина и детали соответствуют выбранному стилю.
-Генерируй только графику и движение. Субтитры отключены в этом режиме: не рисуй карточки, реплики, буквы, цифры или титры.
-Зона y=730..930 зарезервирована под субтитры: не размещай там лица и важные предметы.
-Краткий удержанный кадр на границах допустим, остальное — содержательное действие.
-Реализуй beats плана, не одну позу на всю сцену. Ходьба: чередование опорных ног,
-сгибание коленей, перенос веса и противоход рук, а не скольжение неподвижной куклы.
-Жест: плечо → локоть → кисть, предмет остаётся в руке; взгляд и голова реагируют.
-Добавляй дыхание, инерцию одежды и мягкую задержку вторичных движений без тряски.
-Среда также движется по t: дождь не статичные линии, циклический перезапуск вне кадра.
-Камера и параллакс не заменяют действие. Для актёрской реакции используй средний или
-крупный план, читаемый на мобильном экране. Сохраняй continuity предыдущих сцен.
-Не выдавай заглушку, не сокращай сцену до примитивов. Но работай только над этим шагом.'''
+    return prompts.render('sceneCodePrompt', number=number, scene=json.dumps(scene, ensure_ascii=False),
+                          cues=json.dumps(cue_list, ensure_ascii=False))
 
 
 def strip_comments(code):
@@ -284,20 +236,15 @@ def run(api, sid, part, style, extra, job_id):
             options = motion.normalize_options(job)
             brief = motion.style_brief(options)
             if style.strip():
-                brief += '\nОБЩИЙ ВИЗУАЛЬНЫЙ СТИЛЬ ИСТОРИИ:\n' + style.strip()
+                brief += '\n' + prompts.render('animationStyleBlock', style=style.strip())
             if job.get('styleNotes', '').strip():
-                brief += ('\nПОЖЕЛАНИЯ АВТОРА К ВИЗУАЛЬНОМУ СТИЛЮ (не готовый стиль):\n'
-                          + job['styleNotes'].strip()
-                          + '\nУчти их при разработке style bible и во всех сценах. Сам дополни палитру, '
-                          'дизайн персонажей и свет; не требуй полного описания от автора. '
-                          'Эти пожелания уточняют общий стиль: в указанных деталях используй их, '
-                          'остальные детали сохрани. Сценарий и технический контракт неизменны.')
+                brief += '\n' + prompts.render('animationStyleNotesPrompt', notes=job['styleNotes'].strip())
             if extra.strip():
-                brief += '\nДОПОЛНЕНИЕ АВТОРА ДЛЯ ВЫБРАННОЙ ЧАСТИ (режиссура, без изменения сценария):\n' + extra.strip()
+                brief += '\n' + prompts.render('animationPartNotesPrompt', notes=extra.strip())
             brief += animation_references.prompt(job.get('animationReference'))
             speech = job.get('speechSnapshot')
             if speech:
-                brief += '\nОЗВУЧКА УЖЕ ГОТОВА. Её тайминг — обязательный источник истины. Не растягивай речь и не меняй текст. Планируй действия и переходы по смыслу реплик в указанные секунды; короткие сцены могут делить одну длинную реплику. Сохрани паузы. Анимация должна следовать речи, а не наоборот.\nАУДИОТАЙМЛАЙН:\n' + json.dumps(speech['cues'], ensure_ascii=False)
+                brief += '\n' + prompts.render('animationSpeechPrompt', timeline=json.dumps(speech['cues'], ensure_ascii=False))
             update(input={'script': final['body'], 'brief': brief,
                           'duration': speech['duration'] if speech else float(settings['partDurationSec']), 'model': job.get('generationModel') or settings['animModel'],
                           'sceneLimits': {k: settings.get(k, v) for k, v in [('sceneMaxDurationSec', 15), ('sceneMinCount', 4), ('sceneMaxCount', 12), ('scenePlanAttempts', 2)]}})
@@ -305,13 +252,7 @@ def run(api, sid, part, style, extra, job_id):
         limits = source.get('sceneLimits', {})
         plan_args = (limits.get('sceneMaxDurationSec', 15), limits.get('sceneMinCount', 4), limits.get('sceneMaxCount', 12))
         auto_review = job.get('autoSceneReview', False)
-        system = motion.system_prompt() + '''
-ПОШАГОВЫЙ РЕЖИМ, ПРИОРИТЕТ НАД КОНТРАКТОМ ПОЛНОГО HTML:
-Сейчас приложение запрашивает один этап за ответ. Не возвращай полный HTML.
-Сначала план JSON; затем только функцию одной сцены по запрошенному контракту.
-Приложение само собирает HTML и CUES для озвучки. Субтитры отключены. Не пиши их в функциях сцен.
-Звук здесь — отдельная озвучка приложения; музыкальный движок в этих функциях не создаётся.
-Нельзя утверждать, что видео просмотрено или звук прослушан.'''
+        system = motion.system_prompt() + '\n' + prompts.text('motionStepModePrompt')
         update(systemPrompt=system, model=source['model'])
         dialogue = list(job.get('dialogue', []))
 
@@ -359,7 +300,7 @@ def run(api, sid, part, style, extra, job_id):
                         print(f'[{api.now()}] animation plan rejected job={job_id} attempt={attempt} reason={error}', flush=True)
                         if attempt >= limits.get('scenePlanAttempts', 2):
                             raise
-                        prompt = f'Исправь последний JSON плана. Ошибка проверки: {error}. Верни полный исправленный JSON. Каждая сцена не длиннее {plan_args[0]} с; сохрани полную длительность без разрывов.'
+                        prompt = prompts.render('scenePlanFixPrompt', error=error, max_duration=plan_args[0])
             cues = job['speechSnapshot']['cues'] if job.get('speechSnapshot') else make_cues(api.split_cues(source['script']), source['duration'])
             steps = [{'title': 'Режиссёрский план', 'status': 'done'}] + [
                 {'title': f"Сцена {i+1}: {s['title']} · {s['start']:g}–{s['end']:g} с", 'status': 'pending'}
@@ -457,10 +398,7 @@ def run(api, sid, part, style, extra, job_id):
                 if pending['repairs'] >= MAX_REPAIRS:
                     raise ValueError(f'Сцена {i+1}: после {MAX_REPAIRS} доработок остались замечания: ' + '; '.join(review['issues']))
                 step(i + 1, 'running', f'Автодоработка сцены {i+1} · {pending["repairs"]+1}/{MAX_REPAIRS}')
-                repair = ('Исправь текущую функцию сцены по всем замечаниям ниже. Сохрани план и стиль. '
-                          'Верни только одну полную исправленную JavaScript-функцию, без повторной реализации сцены. '
-                          'Каждое имя (например rHandX) объявляй в функции один раз; не дублируй объявления.\n'
-                          + json.dumps(review, ensure_ascii=False))
+                repair = prompts.render('sceneRepairPrompt', review=json.dumps(review, ensure_ascii=False))
                 response = ask(repair, max_tokens=64000)
                 pending.update(response=response, repairs=pending['repairs'] + 1)
                 save_pending(i, pending)

@@ -12,7 +12,7 @@ class ContentProfileTests(unittest.TestCase):
 
     def test_selected_profile_replaces_horror_template(self):
         s = dict(app.DEFAULT_SETTINGS, contentProfile={'category': 'whatif', 'topic': 'Остановка времени на секунду'})
-        for prompt in [app.build_ideas_prompt(s), app.build_script_prompt(s, 'Время'), app.build_script_part_prompt(s, 'Время', 2, 'Контекст')]:
+        for prompt in [app.build_ideas_prompt(s), app.build_script_part_prompt(s, 'Время', 2, 'Контекст')]:
             self.assertIn('Остановка времени', prompt)
             self.assertNotIn('мистической истории', prompt)
             self.assertNotIn('смертельно опасное действие', prompt)

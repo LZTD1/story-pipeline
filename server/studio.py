@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 import scene_pipeline
 import animation_references
+import prompts
 
 LOCK = threading.RLock()
 ACTIVE = set()
@@ -62,24 +63,6 @@ def validate_asset(kind, spec):
             except ValueError as error:
                 raise ValueError(f'Опорная точка «{a["name"]}», {axis}={a.get(axis)!r}: {error}') from error
     return spec
-
-
-ASSET_FORMAT = '''Верни только JSON {"shapes":[...],"anchors":[{"name":"ground","x":270,"y":820}]}.
-Каждая форма: {"type":"path","d":"M...Z","fill":"#RRGGBB","stroke":"#RRGGBB","strokeWidth":1,"opacity":1,"bone":"torso"}
-или {"type":"ellipse","x":0,"y":0,"rx":20,"ry":30,"fill":"#RRGGBB","bone":"head"}
-или {"type":"rect","x":0,"y":0,"w":20,"h":30,"fill":"#RRGGBB","bone":"torso"}.
-Никакого SVG/HTML/JavaScript, текста, субтитров, внешних ресурсов. Цвета только #RRGGBB или none.
-Создай художественные многослойные формы, лицо, волосы, одежду и детали, а не схематичные палки.
-Для character: обязательные кости torso,head,upperArmL,lowerArmL,upperArmR,lowerArmR,thighL,shinL,thighR,shinR.
-Координаты деталей ЛОКАЛЬНЫ кости. Риг приложения фиксирован: torso начало (0,0), таз (0,110), шея (0,-12), head (0,-12);
-плечи (-38,15)/(38,15), верхняя рука идёт вниз на 65, предплечье вниз на 60;
-бёдра начинаются (-20,110)/(20,110), длина бедра 85, голени 80, стопы около y=80 в shin.
-Голова около (0,-38), радиус ~35; туловище от y=0 до 110. Оси Y вниз.
-Рисуй кисти в конце lowerArm и стопы в конце shin. Не рисуй вторую голову/конечности на torso.
-Для location: координаты 540×960, задние слои первыми, без персонажей, с точками ground,seat,door по необходимости.
-Для prop: локальные координаты вокруг (0,0), ширина примерно 100, низ y=0; добавь точку захвата если нужна.
-Точки anchors предметов и персонажей также локальные: отрицательные x/y разрешены (например handle x=0,y=-100).
-'''
 
 
 def load(api, sid, part):
@@ -188,9 +171,7 @@ def task(api, sid, part, action, data, tid):
             except json.JSONDecodeError as error:
                 state(phase='ИИ исправляет формат ответа', formatRetry=True)
                 repaired = api.call_sonnet([{'role': 'user', 'content':
-                    'Исправь синтаксис JSON ниже. Не меняй содержание и не сокращай данные. '
-                    'Верни только полный корректный JSON, без markdown. Ошибка: '
-                    + str(error) + '\n' + raw}], model=model, max_tokens=64000, timeout=1440)
+                    prompts.render('jsonFixPrompt', error=error, raw=raw)}], model=model, max_tokens=64000, timeout=1440)
                 try:
                     return decode(repaired)
                 except json.JSONDecodeError as invalid:
@@ -201,12 +182,8 @@ def task(api, sid, part, action, data, tid):
             if not final:
                 raise ValueError('Сначала утвердите сценарий выбранной части')
             duration = float(api.get_settings()['partDurationSec'])
-            prompt = ('Составь производственный план 2D-ролика. Только JSON: '
-                      '{"assets":[{"id":"hero","kind":"character|location|prop","name":"...","description":"..."}],'
-                      '"scenes":[{"title":"...","start":0,"end":10,"assets":["hero","room"],"direction":"..."}]}. '
-                      'В каждой сцене обязательна location. Создай только необходимые элементы, один герой между сценами. '
-                      'Стандартный 2D риг, ракурс фронтальный/три четверти, без произвольных 3D поворотов. '
-                      f'Сцены подряд от 0 до {duration}. Стиль: {data.get("style", "")}\nСценарий:\n{final["body"]}')
+            prompt = prompts.render('studioPlanPrompt', duration=duration, style=data.get('style', ''),
+                                    script=final['body'])
             prompt += animation_references.prompt(data.get('animationReference'))
             plan = validate_plan(ask(prompt), duration)
             with LOCK:
@@ -224,21 +201,22 @@ def task(api, sid, part, action, data, tid):
             if action == 'review':
                 if not version:
                     raise ValueError('Сначала создайте элемент')
-                review = ask('Проверь данные векторного элемента и риг. Не утверждай что просмотрел изображение. '
-                             'Верни JSON {"summary":"...","issues":["..."]}.\n' + json.dumps(version['spec'], ensure_ascii=False))
+                review = ask(prompts.render('studioReviewPrompt', spec=json.dumps(version['spec'], ensure_ascii=False)))
                 if not isinstance(review.get('summary'), str) or not isinstance(review.get('issues'), list):
                     raise ValueError('Некорректное ревью')
                 with LOCK:
                     version['review'] = review
                     save(api, sid, part, project)
             else:
-                prompt = ASSET_FORMAT + f'\nТип: {asset["kind"]}\nОписание: {asset["description"]}\nСтиль: {project.get("style", "")}'
+                prompt = prompts.render('studioAssetPrompt', kind=asset['kind'], description=asset['description'],
+                                        style=project.get('style', ''))
                 if project.get('animationReference'):
-                    prompt += '\nВизуальный ориентир «Голос из поезда»: слоистый кинематографичный вектор, выразительные лица, аккуратные силуэты, атмосферный свет. Не копируй сюжет.'
+                    prompt += '\n' + prompts.text('studioReferencePrompt')
                 if action == 'repair':
                     if not version:
                         raise ValueError('Сначала создайте элемент')
-                    prompt += '\nИсправь только дефекты или пожелания, сохрани внешность и остальные детали. Если пожелания пусты — найди технические дефекты сам.\n' + str(data.get('comment') or '') + '\nТекущая версия:\n' + json.dumps(version['spec'], ensure_ascii=False)
+                    prompt += '\n' + prompts.render('studioRepairPrompt', comment=str(data.get('comment') or ''),
+                                                    spec=json.dumps(version['spec'], ensure_ascii=False))
                 spec = validate_asset(asset['kind'], ask(prompt))
                 with LOCK:
                     asset['versions'].append({'id': secrets.token_hex(8), 'spec': spec, 'model': model, 'comment': data.get('comment', ''), 'createdAt': api.now()})
@@ -247,17 +225,7 @@ def task(api, sid, part, action, data, tid):
             if not project['plan'] or any(not selected(a) for a in project['assets']):
                 raise ValueError('Создайте и утвердите все элементы')
             manifest = [{'id': a['id'], 'kind': a['kind'], 'description': a['description'], 'anchors': selected(a)['spec'].get('anchors', [])} for a in project['assets']]
-            prompt = '''Создай только таймлайн действий для ГОТОВЫХ элементов. Не рисуй графику, не пиши код и субтитры.
-JSON {"scenes":[{"location":"id","actors":[{"asset":"id","x":270,"y":800,"scale":1,"anchor":"ground","keys":[{"t":0,"dx":0,"dy":0,"pose":{"head":0,"upperArmL":0}}]}]}]}.
-Одна сцена на каждую сцену плана в том же порядке. Ключи t локальные, возрастающие, в пределах сцены.
-Персонаж привязан стопами к y или anchor локации; при anchor x,y берутся из него. Движение dx,dy относительно опоры.
-Углы костей в градусах -100..100. Кости: ''' + ','.join(BONES) + '''.
-Поза 0 — стоя, руки вниз. Для сидения согни бёдра и колени. Содержательные жесты и реакции, без скольжения.
-Предмет можно привязать к персонажу: "parent":{"asset":"hero","bone":"lowerArmR"}, x,y тогда локальные смещения от конца кости.
-Поле anchor — ТОЛЬКО имя опоры выбранной локации, не точка захвата предмета. Для предмета с parent не указывай anchor: привязку задаёт parent.bone.
-Если предмет не в руке и нет подходящей опоры локации — не указывай anchor, задай x,y. Для входа из-за кадра разрешены координаты от -2000 до 2000.
-Не выдумывай элементы. Если постановка сложна — упрости действие, но сохрани смысл.
-'''
+            prompt = prompts.render('studioMotionPrompt', bones=','.join(BONES))
             # Short independent responses are less likely to contain malformed
             # JSON than a single timeline covering the whole film.
             signature = json.dumps({'plan': project['plan'], 'assets': {a['id']: a['approved'] for a in project['assets']},
@@ -272,20 +240,15 @@ JSON {"scenes":[{"location":"id","actors":[{"asset":"id","x":270,"y":800,"scale"
                 scene_plan = dict(project['plan'], scenes=[planned])
                 scene_prompt = prompt
                 scene_manifest = [a for a in manifest if a['id'] in planned['assets']]
-                scene_prompt += ('\nСейчас создай ТОЛЬКО одну сцену. Не более 12 ключей на персонажа. '
-                                 'В actors разрешены ТОЛЬКО перечисленные ниже элементы kind=character или prop. '
-                                 'Элементы kind=location разрешены ТОЛЬКО в поле location; выбери одну локацию. '
-                                 'Описание действия не расширяет список доступных элементов. '
-                                 'Не рисуй цифры и титры: это отдельные субтитры.\n'
-                                 + json.dumps({'plan': scene_plan, 'elements': scene_manifest, 'instruction': data.get('comment', '')}, ensure_ascii=False))
+                scene_prompt += '\n' + prompts.render('studioMotionScenePrompt', data=json.dumps(
+                    {'plan': scene_plan, 'elements': scene_manifest, 'instruction': data.get('comment', '')}, ensure_ascii=False))
                 candidate = ask(scene_prompt)
                 try:
                     result = validate_motion(candidate, scene_plan, project['assets'])
                 except (ValueError, KeyError, TypeError) as error:
                     state(phase=f'Исправляем постановку сцены {index + 1} из {total}', validationRetry=True)
-                    correction = (scene_prompt + '\nИсправь этот таймлайн по замечанию технической проверки. '
-                                  'Не добавляй новые элементы или опоры. Верни полный JSON одной сцены.\n'
-                                  + str(error) + '\nТаймлайн:\n' + json.dumps(candidate, ensure_ascii=False))
+                    correction = scene_prompt + '\n' + prompts.render(
+                        'studioMotionFixPrompt', error=error, timeline=json.dumps(candidate, ensure_ascii=False))
                     try:
                         result = validate_motion(ask(correction), scene_plan, project['assets'])
                     except (ValueError, KeyError, TypeError) as invalid:

@@ -212,7 +212,7 @@ function refreshSteps() {
    ============================================================ */
 async function loadSettings() {
   S.settings = await api('/api/settings');
-  await loadMotionStyles();
+  await Promise.all([loadMotionStyles(), loadPromptCatalog()]);
   const s = S.settings;
   $('#ideaCount').value = s.ideaCount;
   $('#genre').value = s.genre;
@@ -297,25 +297,30 @@ async function reloadAll() {
 /* ============================================================
    ШАГ 1 · Идеи
    ============================================================ */
+// Та же подстановка, что и на сервере (prompts.fill): только известные {name}, одна проходка.
+function fillPrompt(template, values) {
+  return String(template || '').replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (match, name) =>
+    Object.prototype.hasOwnProperty.call(values, name) ? String(values[name]) : match);
+}
+
 function updatePromptPreview() {
   const s = S.settings;
   if (!s.ideasPrompt) return;
   const count = $('#ideaCount').value || s.ideaCount;
   const genre = $('#genre').value || s.genre;
+  const values = { count, genre, episodes: s.episodes, duration: s.partDurationSec };
   $('#ideasPromptPreview').textContent =
-    s.ideasPrompt.replace(/\{count\}/g, count).replace(/\{genre\}/g, genre)
-      .trim() +
-    `\n\nФОРМАТ ОТВЕТА (обязателен):\nВыведи строго ${count} идей. Каждая идея начинается с отдельной строки вида «#1. Заголовок» с решёткой и точкой, нумерация 1..${count}. Только названия, по одному на строке. Не пиши описания, сценарии, эпизоды и разбиение на части. Никакого вступления, списка литературы и заключительных комментариев.`;
+    fillPrompt(s.ideasPrompt, values).trim() + '\n\n' + fillPrompt(s.ideasFormatPrompt, values).trim();
 }
 
 function updateScriptPromptPreview() {
   const s = S.settings;
-  if (!s.scriptPrompt) return;
-  $('#scriptPromptPreview').textContent =
-    s.scriptPrompt
-      .replace(/\{topic\}/g, $('#topic').value.trim() || '[ВСТАВЬТЕ НАЗВАНИЕ ИЛИ ИДЕЮ]')
-      .replace(/\{min_words\}/g, s.minWords)
-      .replace(/\{max_words\}/g, s.maxWords).trim();
+  if (!s.scriptPartPrompt) return;
+  $('#scriptPromptPreview').textContent = fillPrompt(s.scriptPartPrompt, {
+    part: 1, topic: $('#topic').value.trim() || '[ВСТАВЬТЕ НАЗВАНИЕ ИЛИ ИДЕЮ]',
+    min_words: s.minWords, max_words: s.maxWords, part_goal: s.scriptPartGoal1 || '',
+    previous: '(это первая часть)', ending: 'Титры: Часть 2 — короткая интрига',
+  }).trim();
 }
 
 $('#topic').addEventListener('input', updateScriptPromptPreview);
@@ -1522,11 +1527,7 @@ function fillSettings() {
   $('#setMaxWords').value = s.maxWords;
   $('#setCW').value = s.canvasWidth;
   $('#setCH').value = s.canvasHeight;
-  $('#pIdeas').value = s.ideasPrompt || '';
-  $('#pScript').value = s.scriptPrompt || '';
-  $('#pVoice').value = s.voiceDirectorPrompt || '';
-  $('#pStyle').value = s.stylePrompt || '';
-  $('#pSvg').value = s.svgPrompt || '';
+  renderPromptEditor();
   const sel = $('#setFishModel');
   sel.innerHTML = (s.fishModels || []).map((m) => `<option ${m === s.fishModel ? 'selected' : ''}>${m}</option>`).join('');
   updateRatioHint();
@@ -1558,11 +1559,7 @@ $('#btnSaveSettings').onclick = async () => {
       maxWords: +$('#setMaxWords').value,
       canvasWidth: +$('#setCW').value,
       canvasHeight: +$('#setCH').value,
-      ideasPrompt: $('#pIdeas').value,
-      scriptPrompt: $('#pScript').value,
-      voiceDirectorPrompt: $('#pVoice').value,
-      stylePrompt: $('#pStyle').value,
-      svgPrompt: $('#pSvg').value,
+      ...collectPrompts(),
     };
     if ($('#setClodexKey').value.trim()) body.clodexApiKey = $('#setClodexKey').value.trim();
     if ($('#setFishKey').value.trim()) body.fishApiKey = $('#setFishKey').value.trim();
@@ -1655,20 +1652,82 @@ $('#btnResetSettings').onclick = async () => {
    Глобальные обработчики
    ============================================================ */
 $('#btnLogout').onclick = logout;
-for (const [id,key] of [['pIdeas','ideasPrompt'],['pScript','scriptPrompt'],['pVoice','voiceDirectorPrompt'],['pStyle','stylePrompt'],['pSvg','svgPrompt']]) {
-  const button = document.createElement('button');
-  button.className = 'btn btn-ghost btn-sm'; button.type = 'button'; button.textContent = 'Исходник';
-  button.title = 'Вернуть стандартный промпт';
-  $('#' + id).before(button);
-  button.onclick = async () => {
-    if (!confirm('Заменить текст этого промпта исходным? Изменение вступит в силу после сохранения настроек.')) return;
-    try {
-      const defaults = await api('/api/prompts/defaults');
-      $('#' + id).value = defaults[key];
-      S.settingsDirty = true; $('#settingsStatus').textContent = 'Исходный промпт восстановлен. Сохраните настройки.';
-    } catch (e) { toast(e.message,'err'); }
-  };
+/* ============================================================
+   Промпты в настройках: список и стандартные тексты приходят с сервера
+   ============================================================ */
+async function loadPromptCatalog() {
+  if (!S.promptCatalog) S.promptCatalog = await api('/api/prompts');
+  return S.promptCatalog;
 }
+
+function promptRows(text) {
+  return Math.max(3, Math.min(18, String(text || '').split('\n').length + Math.ceil(String(text || '').length / 140)));
+}
+
+function renderPromptEditor() {
+  const box = $('#promptGroups');
+  const catalog = S.promptCatalog;
+  if (!box || !catalog) return;
+  const s = S.settings || {};
+  box.innerHTML = catalog.groups.map((group) => {
+    const items = catalog.prompts.filter((p) => p.group === group.id);
+    if (!items.length) return '';
+    return `<details class="prompt-group" data-group="${esc(group.id)}"><summary>${esc(group.title)} <span class="muted tiny">· ${items.length}</span><span class="prompt-badge" data-group-badge></span></summary><div class="prompt-group-body">` +
+      items.map((p) => {
+        const value = typeof s[p.key] === 'string' && s[p.key].trim() ? s[p.key] : p.default;
+        return `<details class="prompt-item" data-prompt="${esc(p.key)}"><summary>${esc(p.title)}<span class="prompt-badge" data-badge></span></summary><div class="prompt-item-body">` +
+          `<div class="prompt-item-head"><span class="muted tiny">${p.hint ? 'Переменные: ' + esc(p.hint) : 'Без переменных'} · <code>${esc(p.key)}</code></span>` +
+          `<button type="button" class="btn btn-ghost btn-sm" data-reset title="Вернуть стандартный промпт">Исходник</button></div>` +
+          `<textarea class="mono-area" rows="${promptRows(value)}" data-prompt-key="${esc(p.key)}">${esc(value)}</textarea></div></details>`;
+      }).join('') + '</div></details>';
+  }).join('');
+  updatePromptBadges();
+  filterPrompts();
+}
+
+function updatePromptBadges() {
+  const defaults = Object.fromEntries((S.promptCatalog?.prompts || []).map((p) => [p.key, p.default]));
+  $$('#promptGroups .prompt-group').forEach((group) => {
+    let changed = 0;
+    group.querySelectorAll('textarea[data-prompt-key]').forEach((area) => {
+      const isChanged = area.value.trim() !== '' && area.value !== defaults[area.dataset.promptKey];
+      changed += isChanged ? 1 : 0;
+      area.closest('.prompt-item').querySelector('[data-badge]').textContent = isChanged ? 'изменён' : '';
+    });
+    group.querySelector('[data-group-badge]').textContent = changed ? `изменено: ${changed}` : '';
+  });
+}
+
+function filterPrompts() {
+  const query = ($('#promptFilter')?.value || '').trim().toLowerCase();
+  $$('#promptGroups .prompt-group').forEach((group) => {
+    let visible = 0;
+    group.querySelectorAll('.prompt-item').forEach((item) => {
+      const area = item.querySelector('textarea');
+      const match = !query || (item.querySelector('summary').textContent + ' ' + item.dataset.prompt + ' ' + area.value).toLowerCase().includes(query);
+      item.hidden = !match; visible += match ? 1 : 0;
+    });
+    group.hidden = !visible;
+    if (query) group.open = true;
+  });
+}
+
+function collectPrompts() {
+  return Object.fromEntries($$('#promptGroups textarea[data-prompt-key]').map((area) => [area.dataset.promptKey, area.value]));
+}
+
+$('#promptFilter').addEventListener('input', filterPrompts);
+$('#promptGroups').addEventListener('input', (event) => { if (event.target.matches('textarea[data-prompt-key]')) updatePromptBadges(); });
+$('#promptGroups').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-reset]');
+  if (!button) return;
+  const area = button.closest('.prompt-item').querySelector('textarea');
+  const prompt = S.promptCatalog.prompts.find((p) => p.key === area.dataset.promptKey);
+  if (!prompt || !confirm('Заменить текст этого промпта исходным? Изменение вступит в силу после сохранения настроек.')) return;
+  area.value = prompt.default;
+  updatePromptBadges();
+  S.settingsDirty = true; $('#settingsStatus').textContent = 'Исходный промпт восстановлен. Сохраните настройки.';
+});
 $('#btnProjects').onclick = () => showTab('library');
 $('#topSettings').onclick = () => showTab('settings');
 $('#projectSwitch').onchange = async e => { try { await openStory(+e.target.value); showTab('content'); } catch(error) { toast(error.message,'err'); } };
@@ -1838,7 +1897,8 @@ $('#btnSaveAnimSource').onclick = async () => {
   } catch (e) { $('#animEditStatus').textContent = e.message; toast(e.message, 'err', 9000); }
   finally { busy($('#btnSaveAnimSource'), false); }
 };
-$('.tab[data-tab="settings"]').addEventListener('input', () => {
+$('.tab[data-tab="settings"]').addEventListener('input', (event) => {
+  if (event.target.id === 'promptFilter') return;
   S.settingsDirty = true; $('#settingsStatus').textContent = 'Есть несохранённые изменения';
 });
 $('#btnDiscardSettings').onclick = () => {
