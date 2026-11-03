@@ -160,9 +160,11 @@
     try {
       while (S.story?.id === sid && S.viewedAnimId === aid) {
         const job = await api(`/api/stories/${sid}/exports/${jid}`);
+        // Сообщаем о готовности, только если сборка шла на наших глазах, а не при каждом открытии шага.
+        const wasActive = activeSeen.has(job.id);
         show(job);
         if (terminal(job)) {
-          if (job.status === 'done') toast('Видео готово: MP4 1080×1920, 60 кадров/с. Нажмите «Скачать».', 'ok', 7000);
+          if (job.status === 'done' && wasActive) toast('Видео готово: MP4 1080×1920, 60 кадров/с. Нажмите «Скачать».', 'ok', 7000);
           return;
         }
         await delay(1500);
@@ -213,6 +215,7 @@
         subtitles: w.__subtitleLayer?.settings || {enabled: false}, tracks, voiceVolumes, audioProject, target: where,
       }});
       localStorage.setItem(`offline-export:${sid}:${aid}`, job.id);
+      activeSeen.add(job.id);
       $('#exportDownload').hidden = true; $('#exportPreview').hidden = true;
       await watch(sid, aid, job.id);
     } catch (e) {

@@ -240,8 +240,11 @@
   function update() {
     renumber();
     const story = S.story, inProject = S.tab === 'content' && !!story;
-    steps.hidden = !story;
-    $('#sideProject').hidden = !story;
+    // Блок проекта в меню — только внутри проекта, на «Проектах» и «Настройках» его нет.
+    steps.hidden = !inProject;
+    $('#sideProject').hidden = !inProject;
+    const order = document.querySelector('.speech-workflow-status');
+    if (order) order.hidden = !inProject;
     if (story) {
       const link = $('#sideProjectTitle');
       link.textContent = story.title || 'Без названия';
