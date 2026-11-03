@@ -37,6 +37,26 @@ def duration(audio):
     return value
 
 
+def script_hash(body):
+    return hashlib.sha256(' '.join(str(body or '').split()).encode()).hexdigest()[:16]
+
+
+def cues_from_script(api, body):
+    return [dict(key=f'c{i+1}', text=text, start=0, end=0) for i, text in enumerate(api.split_cues(body))]
+
+
+def script_changed(api, sid, part, draft):
+    """Сценарий части поменялся после того, как из него собрали реплики."""
+    source = api.latest_final(sid, part)
+    if not source or not draft.get('cues'):
+        return False
+    if draft.get('source'):
+        return draft['source'] != script_hash(source['body'])
+    # Старые черновики без отметки: сравниваем сам текст реплик со сценарием.
+    flat = lambda items: ''.join(''.join(items).split())
+    return flat(c['text'] for c in draft['cues']) != flat(api.split_cues(source['body']))
+
+
 def snapshot(api, sid, part):
     state = settings(api, sid)
     draft = state.get('speechDrafts', {}).get(str(part), {})
@@ -100,8 +120,20 @@ def post(api, handler, sid, action, data):
             if not source:
                 raise ValueError('Сначала утвердите сценарий этой части')
             if not draft['cues']:
-                draft['cues'] = [dict(key=f'c{i+1}', text=text, start=0, end=0)
-                                 for i, text in enumerate(api.split_cues(source['body']))]
+                draft['cues'] = cues_from_script(api, source['body'])
+                draft['source'] = script_hash(source['body'])
+        elif action == 'reload':
+            # Заново из утверждённого сценария: реплики пересобираются, вся озвучка части сбрасывается.
+            source = api.latest_final(sid, part)
+            if not source:
+                raise ValueError('Сначала утвердите сценарий этой части')
+            voices = set(draft['assign'].values())
+            single = next(iter(voices)) if len(voices) == 1 and len(draft['assign']) >= len(draft['cues']) else None
+            cues = cues_from_script(api, source['body'])
+            if not cues:
+                raise ValueError('В сценарии нет текста для реплик')
+            draft.update(cues=cues, tracks={}, source=script_hash(source['body']),
+                         assign={c['key']: single for c in cues} if single else {})
         elif action == 'split':
             new_cues, new_assign, new_tracks = [], {}, {}
             used = {c['key'] for c in draft['cues']}
@@ -161,4 +193,4 @@ def post(api, handler, sid, action, data):
             speech_speed.write(api.store, cur.lastrowid, original, audio)
             draft['tracks'][key] = dict(id=cur.lastrowid, text=cue['text'], voice=voice, model=model, duration=length, speed=speed)
             save(api, sid, state)
-    return handler.ok({'draft': draft, 'fingerprint': fingerprint(draft)})
+    return handler.ok({'draft': draft, 'fingerprint': fingerprint(draft), 'scriptChanged': script_changed(api, sid, part, draft)})

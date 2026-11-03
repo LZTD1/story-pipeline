@@ -242,11 +242,13 @@
             <div class="card" id="cuesCard">
               <h3>Реплики озвучки</h3>
               <p class="muted tiny">Текст ролика разбит на реплики. Назначьте голос каждой или один на все.</p>
+              <p id="scriptChangedNote" class="setup-warning" hidden>Сценарий изменился после того, как из него собрали реплики. Нажмите «Заново из сценария», чтобы взять новый текст.</p>
               <div id="cueList" class="cue-list"></div>
               <button type="button" id="btnSplitSpeech" class="btn btn-ghost btn-sm" hidden>Разбить длинные реплики</button>
               <div class="row-btns">
                 <button id="btnAssign" class="btn btn-ghost btn-sm">Распределить голоса</button>
-                <button id="btnRelink" class="btn btn-ghost btn-sm">Обновить реплики из анимации</button>
+                <button type="button" id="btnReloadSpeech" class="btn btn-ghost btn-sm" hidden title="Собрать реплики заново из утверждённого сценария части. Вся озвучка части сбросится">Заново из сценария</button>
+                <button id="btnRelink" class="btn btn-ghost btn-sm" title="Перечитать реплики и тайминги из текущей версии анимации. Если вы поменяли сценарий — сначала нарисуйте анимацию заново">Перечитать из анимации</button>
               </div>
             </div>
 
@@ -459,7 +461,7 @@
 <script src="/export-client.js?v=7"></script>
 <script src="/model-picker.js?v=6"></script>
 <script src="/workspace-layout.js?v=6"></script>
-<script src="/speech-workflow.js?v=6"></script>
+<script src="/speech-workflow.js?v=7"></script>
 <script src="/stage-sort.js?v=2"></script>
 <script src="/library.js?v=1"></script>
 <script src="/navigation.js?v=2"></script>

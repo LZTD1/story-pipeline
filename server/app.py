@@ -1381,7 +1381,7 @@ class Handler(BaseHTTPRequestHandler):
                 settings.setdefault('animationDetails', {})[str(part)] = details
                 store.x('UPDATE stories SET settings_json=?,updated_at=? WHERE id=?', (json.dumps(settings, ensure_ascii=False), now(), sid))
             return self.ok({'details': details})
-        speech_match = re.fullmatch(r'/api/stories/(\d+)/speech/(workflow|prepare|save|tts|split)', path)
+        speech_match = re.fullmatch(r'/api/stories/(\d+)/speech/(workflow|prepare|save|tts|split|reload)', path)
         if speech_match:
             try:
                 return voice_first.post(sys.modules[__name__], self, int(speech_match[1]), speech_match[2], data)

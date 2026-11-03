@@ -62,6 +62,29 @@ class SpeechWorkflowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             voice_first.snapshot(self.api, 1, 1)
 
+    def test_reload_rebuilds_lines_from_new_script_and_resets_audio(self):
+        self.prepare_audio()
+        self.assertFalse(self.post('prepare')['scriptChanged'])
+        self.api.latest_final = lambda sid, part: {'body': 'Новая первая. Новая вторая. Третья.'}
+        self.api.split_cues = lambda text: ['Новая первая.', 'Новая вторая.', 'Третья.']
+        self.assertTrue(self.post('prepare')['scriptChanged'])
+        result = self.post('reload')
+        self.assertFalse(result['scriptChanged'])
+        self.assertEqual([c['text'] for c in result['draft']['cues']], ['Новая первая.', 'Новая вторая.', 'Третья.'])
+        self.assertEqual(result['draft']['tracks'], {})
+        self.assertEqual(result['draft']['assign'], {'c1': 'voice', 'c2': 'voice', 'c3': 'voice'})
+        with self.assertRaises(ValueError):
+            voice_first.snapshot(self.api, 1, 1)
+
+    def test_old_draft_without_source_detects_changed_script(self):
+        draft = self.post('prepare')['draft']
+        state = voice_first.settings(self.api, 1)
+        del state['speechDrafts']['1']['source']
+        voice_first.save(self.api, 1, state)
+        self.assertFalse(self.post('prepare')['scriptChanged'])
+        self.api.split_cues = lambda text: ['Совсем другое.']
+        self.assertTrue(self.post('prepare')['scriptChanged'])
+
     def test_snapshot_copies_audio_and_keeps_old_version(self):
         self.prepare_audio()
         shot = voice_first.snapshot(self.api, 1, 1)
