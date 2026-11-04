@@ -2,9 +2,10 @@
 
 Агент сам обращается к серверу (порты дома открывать не нужно) и предъявляет
 отдельный ключ `Authorization: Bearer …`. Ключ даёт доступ только к маршрутам
-/api/agent/*: забрать задание и его пакет, сообщить прогресс, загрузить MP4.
+/api/agent/*: забрать задание и его пакет, сообщить прогресс и итог.
 Звук сводит сервер, кадры рисует ПК тем же video_export.py — результат совпадает.
-Сервер принимает MP4 только после той же проверки, что и после своей сборки."""
+Готовый MP4 остаётся только на ПК: агент проверяет его той же проверкой, что и
+сервер, сохраняет в «Видео\\StoryStudio» и сообщает серверу лишь путь и размер."""
 import hashlib
 import hmac
 import io
@@ -24,6 +25,8 @@ TOKEN_PATH = SERVER_DIR / 'render_agent.json'
 AGENT_FILES = ('render_agent.py', 'video_export.py')
 ONLINE_SECONDS = 20
 MAX_RESULT = 4 * 1024 ** 3
+INSTALL_DIR = '%USERPROFILE%\\StoryStudioRender'
+QUICK_START = f'cd /d "{INSTALL_DIR}" && start-agent.bat'
 LOCK = threading.RLock()
 STATE = {'lastSeen': 0.0, 'info': {}}
 REQUIREMENTS = '# Агент рендера Story Studio: та же версия браузера, что и на сервере\nplaywright==1.64.1\n'
@@ -43,18 +46,24 @@ START_BAT = '\r\n'.join([
     'pause',
     '',
 ])
-README = '''Агент рендера Story Studio
+README = f'''Агент рендера Story Studio
 ==========================
 
 Собирает видео на этом компьютере вместо сервера. Запуск: start-agent.bat.
 Окно должно оставаться открытым, пока идёт сборка. Готовые ролики сохраняются
-в папку «Видео\\StoryStudio» и автоматически загружаются в приложение.
+только на этом компьютере — в папку «Видео\\StoryStudio». На сервер видео
+не загружается, в приложении видно лишь, куда сохранён файл.
+
+Быстрый запуск (всё уже установлено, например после перезагрузки) — одна
+команда в cmd (Win+R → cmd → Enter):
+  {QUICK_START}
+или без консоли: Win+R → вставьте "{INSTALL_DIR}\\start-agent.bat" → Enter.
 
 Настройки — в agent.json:
   server  — адрес приложения;
   token   — ключ этого компьютера (новый ключ создаётся в «Настроить компьютер»);
   workers — сколько браузеров рисуют кадры параллельно (0 — автоматически);
-  output  — папка для копий видео (пусто — «Видео\\StoryStudio»).
+  output  — папка для готовых видео (пусто — «Видео\\StoryStudio»).
 '''
 
 
@@ -75,6 +84,35 @@ def token(create=False, regenerate=False):
                 pass
             STATE.update(lastSeen=0.0, info={})
         return str(data.get('token') or '')
+
+
+def remember(info):
+    """Отмечает в render_agent.json, что ПК уже подключался: после перезапуска сервера
+    страница сразу предложит быстрый запуск, а не полную установку."""
+    with LOCK:
+        try:
+            data = json.loads(TOKEN_PATH.read_text('utf-8'))
+        except (OSError, ValueError):
+            return
+        seen = data.get('agent') or {}
+        if not data.get('token') or (seen.get('name') == info.get('name') and time.time() - (seen.get('seenAt') or 0) < 3600):
+            return
+        data['agent'] = {'name': info.get('name') or 'ПК', 'seenAt': time.time()}
+        tmp = TOKEN_PATH.with_suffix('.tmp')
+        tmp.write_text(json.dumps(data), 'utf-8')
+        try:
+            tmp.chmod(0o600)
+        except OSError:
+            pass
+        tmp.replace(TOKEN_PATH)
+
+
+def known():
+    try:
+        data = json.loads(TOKEN_PATH.read_text('utf-8'))
+    except (OSError, ValueError):
+        return None
+    return (data.get('agent') or None) if data.get('token') else None
 
 
 def check(header):
@@ -112,8 +150,11 @@ def status():
         seen, info = STATE['lastSeen'], dict(STATE['info'])
     busy = next((j['id'] for j in jobs() if j.get('target') == 'pc' and j.get('status') == 'running'), None)
     waiting = sum(1 for j in jobs() if j.get('target') == 'pc' and j.get('status') == 'waiting')
-    return {'online': bool(seen) and time.time() - seen < ONLINE_SECONDS, 'lastSeen': seen or None, 'info': info,
-            'tokenSet': bool(token()), 'agentVersion': agent_version(), 'protocol': PROTOCOL, 'busy': busy, 'waiting': waiting}
+    before = known()
+    return {'online': bool(seen) and time.time() - seen < ONLINE_SECONDS, 'lastSeen': seen or (before or {}).get('seenAt'),
+            'info': info or ({'name': before['name']} if before else {}), 'connectedBefore': bool(seen or before),
+            'tokenSet': bool(token()), 'agentVersion': agent_version(), 'protocol': PROTOCOL, 'busy': busy, 'waiting': waiting,
+            'installDir': INSTALL_DIR, 'quickStart': QUICK_START}
 
 
 def _text(value, limit):
@@ -140,7 +181,10 @@ def heartbeat(data):
     reply = {'ok': True, 'protocol': PROTOCOL, 'agentVersion': agent_version(), 'job': None}
     if info['protocol'] != PROTOCOL:
         return {**reply, 'ok': False, 'error': 'Агент устарел. Скачайте его заново: «Видео» → «Настроить компьютер».'}
+    remember(info)
     busy = data.get('busy')
+    if not busy and info['version'] and info['version'] != reply['agentVersion']:
+        return reply  # агент сначала обновится сам и заберёт задание уже новой версией
     with video.LOCK:
         for job in jobs():
             job = expire(job, now)
@@ -202,35 +246,44 @@ def progress(jid, data):
     return {'cancel': job.get('status') != 'running', 'status': job.get('status')}
 
 
+def complete(jid, data):
+    """Агент собрал и проверил MP4 у себя и сохранил его на ПК. На сервер видео не передаётся —
+    в задании остаются только имя файла, путь на ПК и размер."""
+    job = own(jid)
+    frames = data.get('frames')
+    if frames is not None and frames != job['totalFrames']:
+        raise ValueError('Компьютер собрал другое число кадров')
+    size = data.get('size')
+    path = _text(data.get('path'), 500)
+    name = _text(data.get('file'), 200) or video.output_name(job)
+    where = job.get('agent') or 'ПК'
+    message = f'Готово: видео сохранено на компьютере «{where}» · MP4 1080×1920, 60 кадров/с. На сервере его нет.'
+    return video.finish(jid, message, savedOn='pc', savedPath=path or None, savedFile=name,
+                        savedSize=size if isinstance(size, int) and not isinstance(size, bool) and 0 < size <= MAX_RESULT else None)
+
+
 def receive(jid, length, stream):
-    """Принимает MP4 потоком на диск, затем проверяет его так же, как результат сервера."""
+    """Старый агент (до самообновления) ещё присылает готовый MP4. Он уже сохранил копию на ПК,
+    поэтому файл не записывается на диск: поток читается и отбрасывается, задание отмечается готовым."""
     job = own(jid)
     if not 0 < length <= MAX_RESULT:
         raise ValueError('Некорректный размер видео')
-    video.FOLDER.mkdir(parents=True, exist_ok=True)
-    partial = video.FOLDER / f'{jid}.upload.mp4'
     received, touched = 0, time.monotonic()
-    try:
-        with partial.open('wb') as output:
-            while received < length:
-                block = stream.read(min(1024 * 1024, length - received))
-                if not block:
-                    raise ValueError('Загрузка прервалась')
-                output.write(block)
-                received += len(block)
-                if time.monotonic() - touched > 5:
-                    touched = time.monotonic()
-                    with LOCK:
-                        STATE['lastSeen'] = time.time()
-                    video.update(jid, leaseAt=time.time(), message=f'Загружаем видео с компьютера · {received * 100 // length}%')
-        video.update(jid, leaseAt=time.time(), message='Проверяем видео с компьютера')
-        video.verify_output(partial, job['totalFrames'])
-        if video.read(jid).get('status') != 'running':
-            raise LookupError('Задание отменено')
-        partial.replace(video.FOLDER / f'{jid}.mp4')
-    finally:
-        partial.unlink(missing_ok=True)
-    return video.finish(jid, f'Готово: собрано на компьютере «{job.get("agent") or "ПК"}» · MP4 1080×1920, 60 кадров/с')
+    while received < length:
+        block = stream.read(min(1024 * 1024, length - received))
+        if not block:
+            raise ValueError('Загрузка прервалась')
+        received += len(block)
+        if time.monotonic() - touched > 5:
+            touched = time.monotonic()
+            with LOCK:
+                STATE['lastSeen'] = time.time()
+            video.update(jid, leaseAt=time.time())
+    if video.read(jid).get('status') != 'running':
+        raise LookupError('Задание отменено')
+    where = job.get('agent') or 'ПК'
+    return video.finish(jid, f'Готово: видео сохранено на компьютере «{where}» в папку «Видео\\StoryStudio» · MP4 1080×1920, 60 кадров/с',
+                        savedOn='pc', savedFile=video.output_name(job), savedSize=length)
 
 
 def fail(jid, data):

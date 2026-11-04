@@ -52,12 +52,24 @@
         const b=await ctx.decodeAudioData(await r.arrayBuffer());lengths.set(tr.cueKey,b.duration);buffers.set(tr.cueKey,b);
       }));
       if(token!==revision||frame().contentWindow!==w)return;
-      let shift=0;const segments=[];
-      const cues=original.map(c=>{
-        const span=Math.max(.01,c.end-c.start),newSpan=S.story?.speechSnapshots?.[String(S.viewedAnimId)]?span:Math.max(span,(lengths.get(c.key)||0)+.12);
-        const start=c.start+shift,end=start+newSpan;segments.push({oldStart:c.start,oldEnd:c.end,start,end});shift+=newSpan-span;
-        return {...c,start,end};
-      });
+      const aid=String(S.viewedAnimId),plan=S.story?.speechTimelines?.[aid];
+      let shift=0,segments=[],cues;
+      if(plan?.cues?.length&&Array.isArray(plan.map)&&Number(plan.duration)>0){
+        // Ролик собран под прежнюю озвучку; сервер перенёс новую и посчитал карту времени:
+        // каждая сцена растягивается или сжимается под новую длину своей реплики.
+        const byKey=new Map(original.map(c=>[c.key,c]));
+        cues=plan.cues.map(c=>({...byKey.get(c.key),key:c.key,start:c.start,end:c.end,text:byKey.get(c.key)?.text??c.text}));
+        segments=plan.map.map(m=>({oldStart:+m.oldStart,oldEnd:+m.oldEnd,start:+m.start,end:+m.end}));
+        shift=Number(plan.duration)-duration;
+      }else{
+        const fixed=!!S.story?.speechSnapshots?.[aid];
+        cues=original.map(c=>{
+          // Ролик под готовую озвучку уже учитывает длину реплик; растягиваем, только если звук всё же длиннее.
+          const span=Math.max(.01,c.end-c.start),length=lengths.get(c.key)||0,newSpan=fixed?(length>span+.05?length+.05:span):Math.max(span,length+.12);
+          const start=c.start+shift,end=start+newSpan;segments.push({oldStart:c.start,oldEnd:c.end,start,end});shift+=newSpan-span;
+          return {...c,start,end};
+        });
+      }
       const render=w.STA_RENDER.bind(w);
       const oldTime=t=>{let offset=0;for(const s of segments){if(t<s.start)return t-offset;if(t<s.end)return s.oldStart+(t-s.start)*(s.oldEnd-s.oldStart)/(s.end-s.start);offset=s.end-s.oldEnd;}return t-offset;};
       // Retiming sits below the subtitle overlay so subtitles use real audio time.

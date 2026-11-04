@@ -20,12 +20,12 @@ class SpeechWorkflowTests(unittest.TestCase):
         self.db.execute("INSERT INTO voices(id,name) VALUES ('voice','Narrator')")
         self.store = SimpleNamespace(lock=threading.RLock(), x=self.db.execute,
                                      one=lambda sql, args=(): self.db.execute(sql, args).fetchone(),
-                                     q=lambda sql: self.db.execute(sql).fetchall())
+                                     q=lambda sql, args=(): self.db.execute(sql, args).fetchall())
         self.api = SimpleNamespace(store=self.store, now=lambda: 'now',
                                    story_row=lambda sid: self.db.execute('SELECT * FROM stories WHERE id=?', (sid,)).fetchone(),
                                    latest_final=lambda sid, part: {'body': 'Первая. Вторая.'},
                                    split_cues=lambda text: ['Первая.', 'Вторая.'],
-                                   split_speech_chunk=app.split_speech_chunk,
+                                   split_speech_chunk=app.split_speech_chunk, extract_cues=app.extract_cues,
                                    get_settings=lambda: {'fishModel': 'fish'}, FISH_MODELS=['fish'],
                                    call_fish_tts=Mock(return_value=b'audio'))
         self.handler = SimpleNamespace(ok=lambda value: value)
@@ -97,6 +97,119 @@ class SpeechWorkflowTests(unittest.TestCase):
         self.assertEqual(state['speechSnapshots'][str(aid)], shot['fingerprint'])
         self.assertEqual(state['voiceAssignments'][str(aid)]['c1'], 'voice')
         self.assertEqual(self.db.execute('SELECT audio FROM voice_audio WHERE track_id=?', (rows[0]['id'],)).fetchone()['audio'], b'audio')
+
+    def animation(self, shot):
+        """Ролик, собранный под снимок озвучки: CUES и DUR внутри HTML, как в scene_pipeline.assemble."""
+        html = f"<script>const DUR = {shot['duration']};\nconst CUES = {json.dumps(shot['cues'], ensure_ascii=False)};</script>"
+        aid = self.db.execute("INSERT INTO animations(story_id,part,version,html,brief,created_at) VALUES (1,1,1,?,'','now')", (html,)).lastrowid
+        voice_first.attach(self.api, 1, aid, shot)
+        return aid
+
+    def anim_audio(self, aid):
+        rows = self.db.execute('SELECT * FROM voicetracks WHERE anim_id=? ORDER BY cue_key', (aid,)).fetchall()
+        return {r['cue_key']: (r['stressed'], self.db.execute('SELECT audio FROM voice_audio WHERE track_id=?', (r['id'],)).fetchone()['audio'])
+                for r in rows}
+
+    def test_transcription_is_voiced_but_subtitles_keep_replica_text(self):
+        draft = self.post('prepare')['draft']
+        draft['cues'][0]['speech'] = 'Пе+рвая'
+        self.post('save', cues=draft['cues'], assign={'c1': 'voice', 'c2': 'voice'})
+        with patch.object(voice_first, 'duration', return_value=2.5):
+            self.post('tts', key='c1')
+            self.post('tts', key='c2')
+        self.assertEqual(self.api.call_fish_tts.call_args_list[0].args[0], 'Пе+рвая')
+        shot = voice_first.snapshot(self.api, 1, 1)
+        self.assertEqual([c['text'] for c in shot['cues']], ['Первая.', 'Вторая.'])
+        # Та же транскрипция, что и реплика, не сохраняется отдельно.
+        draft = self.post('prepare')['draft']
+        draft['cues'][1]['speech'] = 'Вторая.'
+        saved = self.post('save', cues=draft['cues'], assign=draft['assign'])['draft']
+        self.assertNotIn('speech', saved['cues'][1])
+        self.assertEqual(saved['cues'][0]['speech'], 'Пе+рвая')
+
+    def test_revoiced_line_reaches_existing_animation(self):
+        self.prepare_audio()
+        aid = self.animation(voice_first.snapshot(self.api, 1, 1))
+        draft = self.post('prepare')['draft']
+        draft['cues'][0]['text'] = 'Первая, но другая.'
+        result = self.post('save', cues=draft['cues'], assign=draft['assign'])
+        # Пока изменённая реплика не озвучена, ролик ждёт и звучит по-старому.
+        self.assertEqual(result['sync']['outdated'], [aid])
+        self.assertEqual(self.anim_audio(aid)['c1'][0], 'Первая.')
+        self.api.call_fish_tts.return_value = b'new-audio'
+        with patch.object(voice_first, 'duration', return_value=4.0):
+            result = self.post('tts', key='c1')
+        self.assertEqual(result['sync']['synced'], [aid])
+        audio = self.anim_audio(aid)
+        self.assertEqual(audio['c1'], ('Первая, но другая.', b'new-audio'))
+        self.assertEqual(audio['c2'][1], b'audio')
+        state = voice_first.settings(self.api, 1)
+        self.assertEqual(state['speechSnapshots'][str(aid)], result['fingerprint'])
+        self.assertEqual(state['cueTexts'][str(aid)]['c1'], 'Первая, но другая.')
+        plan = state['speechTimelines'][str(aid)]
+        self.assertEqual(plan['cues'][0], {'key': 'c1', 'text': 'Первая, но другая.', 'start': 0.0, 'end': 4.0})
+        self.assertEqual((plan['cues'][1]['start'], plan['cues'][1]['end']), (4.15, 6.65))
+        self.assertEqual(plan['map'][0], {'oldStart': 0.0, 'oldEnd': 2.5, 'start': 0.0, 'end': 4.0})
+        self.assertEqual(plan['duration'], 7.15)
+        # Повторный вызов ничего не меняет.
+        self.assertEqual(voice_first.sync(self.api, 1, 1)['synced'], [])
+
+    def test_split_line_maps_onto_animation_scene(self):
+        self.prepare_audio()
+        aid = self.animation(voice_first.snapshot(self.api, 1, 1))
+        draft = self.post('prepare')['draft']
+        draft['cues'][0]['text'] = ' '.join(f'слово{i}' for i in range(45))
+        self.post('save', cues=draft['cues'], assign=draft['assign'])
+        draft = self.post('split')['draft']
+        keys = [c['key'] for c in draft['cues']]
+        self.assertEqual(keys[0], 'c1')
+        self.assertTrue(keys[1].startswith('c1_split'))
+        with patch.object(voice_first, 'duration', return_value=1.0):
+            for key in keys:
+                if key != 'c2':
+                    result = self.post('tts', key=key)
+        self.assertEqual(result['sync']['synced'], [aid])
+        plan = voice_first.settings(self.api, 1)['speechTimelines'][str(aid)]
+        self.assertEqual([c['key'] for c in plan['cues']], keys)
+        first = plan['map'][0]
+        self.assertEqual((first['oldStart'], first['oldEnd']), (0.0, 2.5))
+        self.assertAlmostEqual(first['end'], (len(keys) - 1) * 1.0 + (len(keys) - 2) * 0.15)
+        self.assertEqual(sorted(self.anim_audio(aid)), sorted(keys))
+
+    def test_incompatible_structure_is_reported(self):
+        self.prepare_audio()
+        aid = self.animation(voice_first.snapshot(self.api, 1, 1))
+        self.api.latest_final = lambda sid, part: {'body': 'Раз. Два. Три.'}
+        self.api.split_cues = lambda text: ['Раз.', 'Два.', 'Три.']
+        self.post('reload')
+        with patch.object(voice_first, 'duration', return_value=1.0):
+            for key in ('c1', 'c2'):
+                self.post('tts', key=key)
+            result = self.post('tts', key='c3')
+        self.assertIn(aid, result['sync']['errors'])
+        self.assertEqual(self.anim_audio(aid)['c1'][0], 'Первая.')
+
+    def test_reset_returns_previous_audio_without_new_synthesis(self):
+        self.prepare_audio()
+        aid = self.animation(voice_first.snapshot(self.api, 1, 1))
+        draft = self.post('prepare')['draft']
+        draft['cues'][1]['speech'] = 'Втора-а-ая'
+        self.post('save', cues=draft['cues'], assign=draft['assign'])
+        self.api.call_fish_tts.return_value = b'transcribed'
+        with patch.object(voice_first, 'duration', return_value=3.0):
+            self.post('tts', key='c2')
+        self.assertEqual(self.anim_audio(aid)['c2'], ('Втора-а-ая', b'transcribed'))
+        calls = self.api.call_fish_tts.call_count
+        with patch.object(voice_first, 'duration', return_value=2.5):
+            result = self.post('reset')
+        self.assertEqual(self.api.call_fish_tts.call_count, calls)
+        self.assertEqual((result['restored'], result['missing']), (1, 0))
+        self.assertNotIn('speech', result['draft']['cues'][1])
+        self.assertEqual(result['draft']['tracks']['c2']['text'], 'Вторая.')
+        self.assertEqual(result['sync']['synced'], [aid])
+        self.assertEqual(self.anim_audio(aid)['c2'], ('Вторая.', b'audio'))
+        # Снова как при создании ролика: карта времени не нужна.
+        self.assertNotIn(str(aid), voice_first.settings(self.api, 1).get('speechTimelines', {}))
 
     def test_invalid_model_and_cross_part_audio_rejected(self):
         self.prepare_audio()

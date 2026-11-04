@@ -264,13 +264,13 @@
       </div>
 
       <div class="panel" data-panel="cues"><div class="panel-head"><h2>Реплики и голоса</h2><p>Проверьте таймкоды и назначьте голоса для выбранной части.</p></div><div id="cuesEditor"></div></div>
-       <div class="panel" data-panel="subtitles"><div class="panel-head"><h2>Субтитры</h2><p>Оформление и таймкоды субтитров для текущего ролика. ИИ не используется.</p></div><div id="subtitlePlayerSlot"></div><div class="card subtitle-settings"><label><input id="subsEnabled" type="checkbox"> Показывать субтитры</label><label class="field"><span>Шрифт</span><select id="subsFont"><option value="sans-serif">Без засечек</option><option value="serif">С засечками</option></select></label><label class="field"><span>Размер</span><input id="subsSize" type="number" min="14" max="48" value="26"></label><label class="field"><span>Отступ от нижнего края, px</span><input id="subsBottom" type="number" min="20" max="200" value="150"></label><label class="field"><span>Текст</span><input id="subsColor" type="color" value="#ffffff"></label><label class="field"><span>Подложка</span><input id="subsBackground" type="color" value="#080d19"></label><label class="field subs-opacity"><span>Непрозрачность подложки <output id="subsBoxOpacityValue">85%</output></span><input id="subsBoxOpacity" type="range" min="0" max="1" step="0.05" value="0.85" aria-describedby="subsBoxOpacityHint"><small id="subsBoxOpacityHint" class="muted tiny">0% — прозрачная, 100% — сплошная</small></label><label class="field"><span>Обводка</span><input id="subsOutlineColor" type="color" value="#000000"></label><label><input id="subsBox" type="checkbox" checked> Подложка</label><label><input id="subsOutline" type="checkbox" checked> Обводка</label><label><input id="subsBold" type="checkbox" checked> Жирный</label></div><div class="row-btns"><button id="subsFromCues" class="btn btn-ghost">Загрузить реплики</button><button id="subsSave" class="btn btn-primary">Сохранить оформление</button></div><p id="subsStatus" class="muted" role="status"></p><div id="subsCues"></div></div>
+       <div class="panel" data-panel="subtitles"><div class="panel-head"><h2>Субтитры</h2><p>Оформление и таймкоды субтитров для текущего ролика. Строки берутся из текстов реплик и не зависят от текста для озвучки; при новой озвучке они только сдвигаются по времени. ИИ не используется.</p></div><div id="subtitlePlayerSlot"></div><div class="card subtitle-settings"><label><input id="subsEnabled" type="checkbox"> Показывать субтитры</label><label class="field"><span>Шрифт</span><select id="subsFont"><option value="sans-serif">Без засечек</option><option value="serif">С засечками</option></select></label><label class="field"><span>Размер</span><input id="subsSize" type="number" min="14" max="48" value="26"></label><label class="field"><span>Отступ от нижнего края, px</span><input id="subsBottom" type="number" min="20" max="200" value="150"></label><label class="field"><span>Текст</span><input id="subsColor" type="color" value="#ffffff"></label><label class="field"><span>Подложка</span><input id="subsBackground" type="color" value="#080d19"></label><label class="field subs-opacity"><span>Непрозрачность подложки <output id="subsBoxOpacityValue">85%</output></span><input id="subsBoxOpacity" type="range" min="0" max="1" step="0.05" value="0.85" aria-describedby="subsBoxOpacityHint"><small id="subsBoxOpacityHint" class="muted tiny">0% — прозрачная, 100% — сплошная</small></label><label class="field"><span>Обводка</span><input id="subsOutlineColor" type="color" value="#000000"></label><label><input id="subsBox" type="checkbox" checked> Подложка</label><label><input id="subsOutline" type="checkbox" checked> Обводка</label><label><input id="subsBold" type="checkbox" checked> Жирный</label></div><div class="row-btns"><button id="subsFromCues" class="btn btn-ghost" title="Собрать строки заново из текстов реплик (не из текста для озвучки). Ручные правки строк пропадут">Загрузить реплики</button><button id="subsSave" class="btn btn-primary">Сохранить оформление</button></div><p id="subsStatus" class="muted" role="status"></p><div id="subsCues"></div></div>
 
       <!-- ===== ШАГ 4 · ОЗВУЧКА ===== -->
       <div class="panel" data-panel="voice">
        <div class="panel-head">
           <h2>Озвучка</h2>
-          <p>Модель разметила ударения сама — прописными на ударных слогах. Проверьте распределение голосов, поправьте текст при необходимости.</p>
+          <p>Проверьте голоса и послушайте реплики. Если голос произносит слово криво, впишите в «Текст для озвучки», как его читать: числа и сокращения словами, трудные слова — как слышатся. Это только для голоса: текст реплик и субтитры не меняются. «Сбросить озвучку к репликам» вернёт всё как было. Готовая анимация получает новую озвучку сама, когда все реплики озвучены.</p>
         </div>
         <div class="voice-layout">
           <div id="voicePlayerSlot" class="voice-player"></div>
@@ -291,7 +291,7 @@
       <div class="panel" data-panel="render">
         <div class="panel-head">
           <h2>Видео</h2>
-          <p>Готовый ролик собирается покадрово: MP4 1080×1920, 60 кадров/с. Собирать можно на сервере или на своём компьютере, вкладку можно закрыть.</p>
+          <p>Готовый ролик собирается покадрово: MP4 1080×1920, 60 кадров/с. Собирать можно на сервере или на своём компьютере, вкладку можно закрыть. Видео на сервере не хранится: сборка на ПК сохраняет его только на ПК, а файл серверной сборки удаляется сразу после скачивания.</p>
         </div>
         <div id="finalPlayerSlot"></div>
         <div class="card">
@@ -308,7 +308,7 @@
           <button id="btnStopRender" class="btn btn-ghost" hidden>Отменить сборку</button>
           <div class="render-progress"><div id="renderBar"></div></div>
           <p id="renderStatus" class="muted">Откройте готовую анимацию, чтобы собрать видео.</p>
-          <video id="exportPreview" controls playsinline hidden style="width:100%;max-width:320px;max-height:60vh"></video>
+          <div id="exportSaved" class="export-saved" hidden></div>
           <a id="exportDownload" class="btn btn-ghost" hidden>Скачать готовое видео</a>
         </div>
       </div>

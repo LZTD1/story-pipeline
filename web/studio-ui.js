@@ -74,7 +74,7 @@
       if(context!==key){context=key;assetId=null;versionId=null;pose={};subsDirty=false;subsSaved('');}
       project=data;drawUI();
       if(!subsDirty)fillSubs();
-      applySubs();
+      applySubs();adoptTimeline();
     }catch(e){for(const id of ['studioStatus','studioMotionStatus'])$('#'+id).textContent='Не удалось обновить статус: '+e.message+'. Нажмите «Обновить»; это не означает остановку задачи.';}
   }
   function drawUI(){
@@ -196,7 +196,36 @@
       return parts.map((text,i)=>{const start=time;time=i===parts.length-1?c.end:time+(c.end-c.start)*text.length/Math.max(1,total);return {...c,start,end:time,text};});});
     cueEditor();subsChanged();
   }
-  $('#subtitleEnable').onclick=()=>{if(!subsCues.length)subsCues=structuredClone(S.cues);$('#subsEnabled').checked=true;splitSubtitleCues();$('#subsStatus').textContent=subsCues.length?'Субтитры включены. Нажмите ▶ у строки или запустите плеер, чтобы проверить.':'В текущем плеере нет реплик. Сначала откройте готовый ролик на шаге «Анимация».';};
+  /* Строка субтитров помнит реплику (key), её текст (source) и тайминг (span), из которых собрана.
+     Субтитры не зависят от «Текста для озвучки»: новая озвучка только сдвигает строки по времени,
+     а заново из реплики строится лишь строка, чья реплика изменилась. */
+  const lineText=t=>plainCue(t).replace(/\s+/g,' ').trim();
+  const fromCues=cues=>cues.map(c=>({key:c.key,text:lineText(c.text),source:lineText(c.text),span:[c.start,c.end],start:c.start,end:c.end}));
+  function mergeSubtitles(cues){
+    const groups=new Map(),loose=[];let changed=false;
+    for(const line of subsCues){if(line.key==null){loose.push(line);continue;}if(!groups.has(line.key))groups.set(line.key,[]);groups.get(line.key).push(line);}
+    const out=[];
+    for(const cue of cues){
+      const text=lineText(cue.text),lines=groups.get(cue.key)||[];groups.delete(cue.key);
+      const legacy=lines.length&&lines.every(l=>l.source===undefined);
+      const same=lines.length&&(legacy?lineText(lines.map(l=>l.text).join(' '))===text:lines.every(l=>l.source===text));
+      if(!same){out.push(...fromCues([cue]));changed=true;continue;}
+      const from=Array.isArray(lines[0].span)?lines[0].span:[Math.min(...lines.map(l=>l.start)),Math.max(...lines.map(l=>l.end))];
+      if(Math.abs(from[0]-cue.start)<.005&&Math.abs(from[1]-cue.end)<.005){
+        for(const l of lines){out.push(l.span&&l.source!==undefined?l:{...l,source:text,span:[cue.start,cue.end]});if(!l.span||l.source===undefined)changed=true;}
+        continue;
+      }
+      // Новая длина реплики: строки сдвигаются и растягиваются вместе с ней, ручные правки текста сохраняются.
+      const k=(cue.end-cue.start)/Math.max(.01,from[1]-from[0]),at=t=>Math.max(0,+(cue.start+(t-from[0])*k).toFixed(3));
+      for(const l of lines){const start=at(l.start);out.push({...l,source:text,span:[cue.start,cue.end],start,end:Math.max(start+.05,at(l.end))});}
+      changed=true;
+    }
+    if(groups.size)changed=true; // строки удалённых реплик уходят вместе с ними
+    if(!changed)return false;
+    subsCues=[...out,...loose].sort((a,b)=>a.start-b.start);
+    return true;
+  }
+  $('#subtitleEnable').onclick=()=>{if(!subsCues.length)subsCues=fromCues(S.cues);$('#subsEnabled').checked=true;splitSubtitleCues();$('#subsStatus').textContent=subsCues.length?'Субтитры включены. Нажмите ▶ у строки или запустите плеер, чтобы проверить.':'В текущем плеере нет реплик. Сначала откройте готовый ролик на шаге «Анимация».';};
   $('#subtitleSplit').onclick=splitSubtitleCues;
   function subtitleSettings(){return {enabled:$('#subsEnabled').checked,font:$('#subsFont').value,size:+$('#subsSize').value,bottom:+$('#subsBottom').value,color:$('#subsColor').value,background:$('#subsBackground').value,boxOpacity:+$('#subsBoxOpacity').value,outlineColor:$('#subsOutlineColor').value,box:$('#subsBox').checked,outline:$('#subsOutline').checked,bold:$('#subsBold').checked,cues:subsCues};}
   function installSubtitleLayer(){
@@ -225,10 +254,10 @@
     const s=project?.subtitles||{};
     for(const [id,key,fallback] of [['subsEnabled','enabled',false],['subsFont','font','sans-serif'],['subsSize','size',26],['subsBottom','bottom',150],['subsColor','color','#ffffff'],['subsBackground','background','#080d19'],['subsBoxOpacity','boxOpacity',.85],['subsOutlineColor','outlineColor','#000000'],['subsBox','box',true],['subsOutline','outline',true],['subsBold','bold',true]]){
       const el=$('#'+id);el[el.type==='checkbox'?'checked':'value']=s[key]??fallback;
-    }subsCues=s.cues?.length?s.cues:structuredClone(S.cues);cueEditor();renderSubtitleSample();showBoxOpacity();
+    }subsCues=s.cues?.length?s.cues:fromCues(S.cues);cueEditor();renderSubtitleSample();showBoxOpacity();
   }
   subsInputs.forEach(id=>$('#'+id).oninput=()=>subsChanged());
-  $('#subsFromCues').onclick=()=>{subsCues=structuredClone(S.cues);splitSubtitleCues();};
+  $('#subsFromCues').onclick=()=>{subsCues=fromCues(S.cues);splitSubtitleCues();};
   // Автосохранение оформления и строк субтитров (без кнопки «Сохранить»).
   $('#subsSave').hidden=true;
   const subsSaved=saveIndicator($('#subsSave'),'subsSaved');
@@ -253,8 +282,18 @@
   // Встроенный шрифт субтитров грузится асинхронно: после загрузки перерисовываем кадр и образец.
   window.addEventListener('story-fonts-ready',()=>{renderSubtitleSample();const w=frame().contentWindow;if(w?.STA_RENDER)w.STA_RENDER(+$('#seek').value);});
   StudioRuntime.loadFonts(document);
-  window.addEventListener('studio-player-ready',()=>{if(project&&context===endpoint()){if(!subsCues.length)subsCues=structuredClone(S.cues);cueEditor();applySubs();}});
-  window.addEventListener('audio-timeline-ready',e=>{subsCues=structuredClone(e.detail.cues);subsDirty=true;cueEditor();applySubs();$('#subsStatus').textContent='';});
+  window.addEventListener('studio-player-ready',()=>{if(project&&context===endpoint()){if(!subsCues.length)subsCues=fromCues(S.cues);cueEditor();applySubs();}});
+  // Тайминги озвучки могут прийти раньше проекта субтитров — тогда применяем их после загрузки.
+  let timeline=null;
+  function adoptTimeline(){
+    if(!timeline||!S.story||!project||context!==endpoint()||timeline.key!==context)return;
+    const cues=timeline.cues;timeline=null;
+    if(!subsCues.length){subsCues=fromCues(cues);cueEditor();applySubs();return;}
+    // Сохраняем только реальные изменения: сдвиг под новую озвучку или новую строку изменённой реплики.
+    if(mergeSubtitles(cues)){cueEditor();subsChanged();$('#subsStatus').textContent='Субтитры подстроены под текущую озвучку.';}
+    else applySubs();
+  }
+  window.addEventListener('audio-timeline-ready',e=>{if(!S.story)return;timeline={key:endpoint(),cues:structuredClone(e.detail.cues)};adoptTimeline();});
   // Subtitles are drawn by the shared player on the video/audio steps too, so
   // the studio project must be loaded there, not only on the subtitle step.
   window.addEventListener('studio-context',()=>{if([3,4,7,8,9].includes(S.step)||(S.story&&context!==endpoint()))refresh();});

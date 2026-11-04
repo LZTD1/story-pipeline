@@ -78,7 +78,7 @@ def change(api, sid, data, measure):
             if not api.store.one('SELECT id FROM animations WHERE id=? AND story_id=?', (aid, sid)):
                 raise ValueError('Ролик не найден')
             if state.get('speechSnapshots', {}).get(str(aid)):
-                raise ValueError('Ролик собран под готовую озвучку: скорость меняется на этапе озвучки до создания анимации')
+                raise ValueError('Ролик собран под готовую озвучку: меняйте скорость на шаге «Озвучка» — ролик подстроится сам')
             state.setdefault('voiceSpeeds', {})[str(aid)] = speed
             ids = [r['id'] for r in api.store.q('SELECT id FROM voicetracks WHERE story_id=? AND anim_id=? AND ok=1', (sid, aid))]
         else:

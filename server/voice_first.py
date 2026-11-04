@@ -1,11 +1,28 @@
-"""Project-local speech-first drafts and immutable animation audio snapshots."""
+"""«Сначала озвучка»: черновик реплик части и звук, приложенный к анимациям.
+
+Три слоя текста не зависят друг от друга:
+  * реплика (cue.text) — то, что видит зритель: субтитры и бриф анимации;
+  * озвучка (cue.speech) — необязательная транскрипция для синтеза речи. Если она
+    задана, голос читает её, а субтитры и реплика остаются прежними; reset() возвращает
+    озвучку к тексту реплик;
+  * субтитры — свои строки на шаге «Субтитры» (по умолчанию из текста реплик).
+
+Анимация хранит собственную копию звука. Как только черновик снова полностью озвучен
+(после правки реплики, транскрипции, голоса или скорости), sync() переносит новый звук
+во все анимации части и строит карту времени: сцены растягиваются или сжимаются под
+новую длину реплик, поэтому перегенерировать ролик не нужно."""
 import hashlib
 import json
 import math
+import re
 import subprocess
 import tempfile
 
 import speech_speed
+
+GAP = 0.15   # пауза между репликами черновика
+TAIL = 0.35  # хвост после последней реплики
+DURATION = re.compile(r'\bconst\s+DUR\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*;')
 
 
 def settings(api, sid):
@@ -25,8 +42,27 @@ def fingerprint(draft):
                                     sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+def speech_text(cue):
+    """Текст, который читает голос: транскрипция, если задана, иначе сама реплика."""
+    value = cue.get('speech')
+    return value if isinstance(value, str) and value.strip() else cue.get('text', '')
+
+
+def voiced(draft):
+    """[(cue, track)], если все реплики озвучены актуальным текстом и голосом, иначе None."""
+    pairs = []
+    for cue in draft.get('cues', []):
+        track = draft.get('tracks', {}).get(cue['key']) or {}
+        length = track.get('duration')
+        if (track.get('text') != speech_text(cue) or track.get('voice') != draft.get('assign', {}).get(cue['key']) or
+                isinstance(length, bool) or not isinstance(length, (int, float)) or not math.isfinite(length) or length <= 0):
+            return None
+        pairs.append((cue, track))
+    return pairs or None
+
+
 def duration(audio):
-    with tempfile.NamedTemporaryFile(suffix='.mp3', dir='/tmp/opencode') as file:
+    with tempfile.NamedTemporaryFile(suffix='.mp3') as file:
         file.write(audio)
         file.flush()
         result = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
@@ -60,25 +96,23 @@ def script_changed(api, sid, part, draft):
 def snapshot(api, sid, part):
     state = settings(api, sid)
     draft = state.get('speechDrafts', {}).get(str(part), {})
+    if not draft.get('cues'):
+        raise ValueError('Сначала подготовьте и озвучьте реплики')
+    pairs = voiced(draft)
+    if not pairs:
+        raise ValueError('Сначала озвучьте все актуальные реплики выбранной части')
     cues, elapsed, tracks = [], 0.0, []
-    for cue in draft.get('cues', []):
-        track = draft.get('tracks', {}).get(cue['key'], {})
-        voice = draft.get('assign', {}).get(cue['key'])
-        length = track.get('duration')
-        if (track.get('text') != cue['text'] or track.get('voice') != voice or
-                not isinstance(length, (int, float)) or not math.isfinite(length) or length <= 0):
-            raise ValueError('Сначала озвучьте все актуальные реплики выбранной части')
+    for cue, track in pairs:
         row = api.store.one('SELECT id FROM voicetracks WHERE id=? AND story_id=? AND part=? AND voice_id=? AND raw=? AND ok=1',
-                            (track['id'], sid, part, voice, cue['text']))
+                            (track['id'], sid, part, track['voice'], track['text']))
         if not row:
             raise ValueError('Аудиодорожка не найдена. Повторите озвучку')
         end = elapsed + track['duration']
+        # В анимацию и субтитры идёт текст реплики, а не транскрипция для голоса.
         cues.append(dict(key=cue['key'], text=cue['text'], start=round(elapsed, 6), end=round(end, 6)))
         tracks.append(dict(track, key=cue['key']))
-        elapsed = end + 0.15
-    if not cues:
-        raise ValueError('Сначала подготовьте и озвучьте реплики')
-    return dict(cues=cues, tracks=tracks, duration=round(elapsed + 0.35, 6), fingerprint=fingerprint(draft))
+        elapsed = end + GAP
+    return dict(cues=cues, tracks=tracks, duration=round(elapsed + TAIL, 6), fingerprint=fingerprint(draft))
 
 
 def attach(api, sid, aid, snapshot):
@@ -99,6 +133,205 @@ def attach(api, sid, aid, snapshot):
     save(api, sid, state)
 
 
+def animation_base(api, html):
+    """Реплики и длительность, под которые собран ролик (CUES и DUR внутри HTML)."""
+    cues = api.extract_cues(html or '')
+    match = DURATION.search(html or '')
+    duration = float(match[1]) if match else (cues[-1]['end'] + GAP + TAIL if cues else 0.0)
+    return cues, duration
+
+
+def mapping(base, cues):
+    """Реплики анимации → группы реплик черновика. Разбитая реплика K → K, K_split1, …"""
+    base_keys, keys = [c['key'] for c in base], [c['key'] for c in cues]
+    if base_keys == keys:
+        return [[i] for i in range(len(keys))]
+    known, groups, j = set(base_keys), [], 0
+    for key in base_keys:
+        group = []
+        while j < len(keys) and (keys[j] == key or (keys[j].startswith(key + '_split') and keys[j] not in known)):
+            group.append(j)
+            j += 1
+        if not group:
+            break
+        groups.append(group)
+    if len(groups) == len(base_keys) and j == len(keys):
+        return groups
+    if len(base_keys) == len(keys):
+        return [[i] for i in range(len(keys))]  # реплики собраны заново, но их столько же
+    return None
+
+
+def timeline(base, duration, pairs, groups):
+    """Новые тайминги реплик и карта времени old→new для ролика, собранного под прежнюю озвучку.
+
+    Каждая реплика анимации растягивается/сжимается под новую длину своей озвучки;
+    паузы между репликами и хвост ролика сохраняются."""
+    cues, segments = [], []
+    prev_old = prev_new = 0.0
+    for item, group in zip(base, groups):
+        if not item['start'] >= prev_old - 1e-6 or not item['end'] > item['start']:
+            return None
+        start = prev_new + max(0.0, item['start'] - prev_old)
+        moment = start
+        for n, index in enumerate(group):
+            cue, track = pairs[index]
+            if n:
+                moment += GAP
+            end = moment + float(track['duration'])
+            cues.append({'key': cue['key'], 'text': cue['text'], 'start': round(moment, 6), 'end': round(end, 6)})
+            moment = end
+        segments.append({'oldStart': item['start'], 'oldEnd': item['end'], 'start': round(start, 6), 'end': round(moment, 6)})
+        prev_old, prev_new = item['end'], moment
+    total = prev_new + max(0.0, duration - prev_old)
+    if not total <= 3600:
+        return None
+    return {'cues': cues, 'map': segments, 'duration': round(total, 6)}
+
+
+def identity(base, plan):
+    return ([c['key'] for c in base] == [c['key'] for c in plan['cues']] and
+            all(abs(s['start'] - s['oldStart']) < 1e-6 and abs(s['end'] - s['oldEnd']) < 1e-6 for s in plan['map']))
+
+
+SYNC_STRUCTURE = ('Реплик стало больше или меньше, чем в этой версии анимации: перенести новую озвучку нельзя. '
+                  'Создайте анимацию заново под новую озвучку.')
+
+
+def sync(api, sid, part, only=None):
+    """Переносит полностью озвученный черновик части во все анимации, собранные под озвучку.
+
+    Возвращает {'synced': [id], 'errors': {id: текст}, 'outdated': [id]}: outdated — анимации,
+    которые ждут, пока все изменённые реплики будут озвучены."""
+    result = {'synced': [], 'errors': {}, 'outdated': []}
+    with api.store.lock:
+        state = settings(api, sid)
+        draft = state.get('speechDrafts', {}).get(str(part))
+        snapshots = state.get('speechSnapshots', {})
+        if not draft:
+            return result
+        mark = fingerprint(draft)
+        ids = [row['id'] for row in api.store.q('SELECT id FROM animations WHERE story_id=? AND part=? ORDER BY id', (sid, part))
+               if snapshots.get(str(row['id'])) and snapshots[str(row['id'])] != mark and (only is None or row['id'] in only)]
+        if not ids:
+            return result
+        anims = [api.store.one('SELECT id,html FROM animations WHERE id=?', (aid,)) for aid in ids]
+        pairs = voiced(draft)
+        if not pairs:
+            result['outdated'] = [row['id'] for row in anims]
+            return result
+        sources = {}
+        for cue, track in pairs:
+            row = api.store.one('SELECT * FROM voicetracks WHERE id=? AND story_id=? AND part=? AND ok=1', (track['id'], sid, part))
+            audio = api.store.one('SELECT audio FROM voice_audio WHERE track_id=?', (track['id'],)) if row else None
+            if not audio:
+                result['outdated'] = [row['id'] for row in anims]
+                for anim in anims:
+                    result['errors'][anim['id']] = f'Нет аудио реплики «{cue["text"][:40]}». Озвучьте её заново.'
+                break
+            sources[cue['key']] = (row, bytes(audio['audio']))
+        errors = state.setdefault('speechSyncErrors', {})
+        if result['errors']:
+            errors.update({str(k): v for k, v in result['errors'].items()})
+            save(api, sid, state)
+            return result
+        for anim in anims:
+            aid = str(anim['id'])
+            base, length = animation_base(api, anim['html'])
+            groups = mapping(base, [cue for cue, _ in pairs]) if base else None
+            plan = timeline(base, length, pairs, groups) if groups else None
+            if not plan:
+                errors[aid] = SYNC_STRUCTURE
+                result['errors'][anim['id']] = SYNC_STRUCTURE
+                result['outdated'].append(anim['id'])
+                continue
+            api.store.x('DELETE FROM voicetracks WHERE story_id=? AND anim_id=?', (sid, anim['id']))
+            assign = {}
+            for cue, track in pairs:
+                row, audio = sources[cue['key']]
+                cur = api.store.x('INSERT INTO voicetracks(story_id,part,anim_id,cue_key,voice_id,model,stressed,raw,bytes,ok,created_at) VALUES (?,?,?,?,?,?,?,?,?,1,?)',
+                                  (sid, part, anim['id'], cue['key'], row['voice_id'], row['model'], row['stressed'], row['raw'], len(audio), api.now()))
+                api.store.x('INSERT INTO voice_audio(track_id,audio) VALUES (?,?)', (cur.lastrowid, audio))
+                assign[cue['key']] = track['voice']
+            state.setdefault('voiceAssignments', {})[aid] = assign
+            state.setdefault('cueTexts', {})[aid] = {cue['key']: cue['text'] for cue, _ in pairs}
+            speech = {cue['key']: cue['speech'] for cue, _ in pairs if speech_text(cue) != cue['text']}
+            if speech:
+                state.setdefault('cueSpeech', {})[aid] = speech
+            else:
+                state.get('cueSpeech', {}).pop(aid, None)
+            if identity(base, plan):
+                state.get('speechTimelines', {}).pop(aid, None)
+            else:
+                state.setdefault('speechTimelines', {})[aid] = plan
+            state['speechSnapshots'][aid] = mark
+            errors.pop(aid, None)
+            result['synced'].append(anim['id'])
+        save(api, sid, state)
+    if result['synced']:
+        print(f'[{api.now()}] speech synced story={sid} part={part} animations={result["synced"]}', flush=True)
+    return result
+
+
+def restore_candidates(api, sid, part, draft, keys):
+    """Прежняя озвучка исходного текста реплик (из истории черновика) — без новой генерации."""
+    found = []
+    for cue in draft['cues']:
+        if keys is not None and cue['key'] not in keys:
+            continue
+        voice, track = draft['assign'].get(cue['key']), draft['tracks'].get(cue['key']) or {}
+        if not voice or (track.get('text') == cue['text'] and track.get('voice') == voice):
+            continue
+        row = api.store.one('SELECT id,model FROM voicetracks WHERE story_id=? AND part=? AND anim_id IS NULL AND voice_id=? '
+                            'AND raw=? AND ok=1 ORDER BY id DESC LIMIT 1', (sid, part, voice, cue['text']))
+        if row:
+            found.append({'key': cue['key'], 'id': row['id'], 'model': row['model'], 'voice': voice, 'text': cue['text']})
+    return found
+
+
+def reset(api, sid, part, keys):
+    """Сбрасывает транскрипции: голос снова читает текст реплик. Если такой текст уже
+    озвучивался этим голосом, прежняя дорожка возвращается без повторного синтеза."""
+    if keys is not None and (not isinstance(keys, list) or len(keys) > 1000 or any(not isinstance(k, str) for k in keys)):
+        raise ValueError('Некорректный список реплик')
+    with api.store.lock:
+        state = settings(api, sid)
+        draft = state.setdefault('speechDrafts', {}).setdefault(str(part), {'cues': [], 'assign': {}, 'tracks': {}})
+        for cue in draft['cues']:
+            if keys is None or cue['key'] in keys:
+                cue.pop('speech', None)
+        save(api, sid, state)
+        candidates = restore_candidates(api, sid, part, draft, keys)
+        speed = float(draft.get('speed', 1))
+        sources = {item['id']: speech_speed.source(api.store, item['id']) for item in candidates}
+    ready = {}
+    for item in candidates:  # ffmpeg/ffprobe — вне блокировки базы
+        original = sources.get(item['id'])
+        if original is None:
+            continue
+        audio = speech_speed.tempo(original, speed)
+        ready[item['key']] = (item, original, audio, duration(audio))
+    restored = 0
+    with api.store.lock:
+        state = settings(api, sid)
+        draft = state['speechDrafts'][str(part)]
+        for cue in draft['cues']:
+            entry = ready.get(cue['key'])
+            if not entry or speech_text(cue) != entry[0]['text'] or draft['assign'].get(cue['key']) != entry[0]['voice']:
+                continue
+            if float(draft.get('speed', 1)) != speed:
+                break
+            item, original, audio, length = entry
+            speech_speed.write(api.store, item['id'], original, audio)
+            draft['tracks'][cue['key']] = dict(id=item['id'], text=item['text'], voice=item['voice'], model=item['model'],
+                                               duration=length, speed=speed)
+            restored += 1
+        save(api, sid, state)
+        missing = sum(1 for cue in draft['cues'] if (keys is None or cue['key'] in keys) and
+                      (draft['tracks'].get(cue['key']) or {}).get('text') != speech_text(cue))
+    return draft, restored, missing
+
+
 def post(api, handler, sid, action, data):
     if action == 'workflow':
         mode = data.get('mode')
@@ -112,6 +345,18 @@ def post(api, handler, sid, action, data):
     part = data.get('part')
     if isinstance(part, bool) or not isinstance(part, int) or not 1 <= part <= 1000:
         raise ValueError('Выберите часть')
+    if action == 'reset':
+        draft, restored, missing = reset(api, sid, part, data.get('keys'))
+        return handler.ok({'draft': draft, 'fingerprint': fingerprint(draft), 'restored': restored, 'missing': missing,
+                           'scriptChanged': script_changed(api, sid, part, draft), 'sync': sync(api, sid, part)})
+    if action == 'sync':
+        only = data.get('animationId')
+        if only is not None and (isinstance(only, bool) or not isinstance(only, int)):
+            raise ValueError('Некорректный ролик')
+        result = sync(api, sid, part, None if only is None else {only})
+        draft = settings(api, sid).get('speechDrafts', {}).get(str(part), {'cues': [], 'assign': {}, 'tracks': {}})
+        return handler.ok({'draft': draft, 'fingerprint': fingerprint(draft), 'sync': result,
+                           'scriptChanged': script_changed(api, sid, part, draft)})
     with api.store.lock:
         state = settings(api, sid)
         draft = state.setdefault('speechDrafts', {}).setdefault(str(part), {'cues': [], 'assign': {}, 'tracks': {}})
@@ -145,7 +390,10 @@ def post(api, handler, sid, action, data):
                         while key in used:
                             key += '_1'
                         used.add(key)
-                    new_cues.append(dict(key=key, text=text, start=0, end=0))
+                    piece = dict(key=key, text=text, start=0, end=0)
+                    if len(parts) == 1 and cue.get('speech'):
+                        piece['speech'] = cue['speech']  # транскрипция остаётся у неразбитой реплики
+                    new_cues.append(piece)
                     if cue['key'] in draft['assign']:
                         new_assign[key] = draft['assign'][cue['key']]
                     if len(parts) == 1 and cue['key'] in draft['tracks']:
@@ -156,11 +404,19 @@ def post(api, handler, sid, action, data):
             known = {row['id'] for row in api.store.q('SELECT id FROM voices')}
             if (not isinstance(cues, list) or not 1 <= len(cues) <= 1000 or
                     any(not isinstance(c, dict) or not isinstance(c.get('key'), str) or
-                        not isinstance(c.get('text'), str) or not c['text'].strip() or len(c['text']) > 12000 for c in cues) or
+                        not isinstance(c.get('text'), str) or not c['text'].strip() or len(c['text']) > 12000 or
+                        not isinstance(c.get('speech') or '', str) or len(c.get('speech') or '') > 12000 for c in cues) or
                     len({c['key'] for c in cues}) != len(cues) or not isinstance(assign, dict) or
                     any(v not in known for v in assign.values())):
                 raise ValueError('Некорректные реплики или голоса')
-            draft['cues'] = [dict(key=c['key'], text=c['text'].strip(), start=0, end=0) for c in cues]
+            saved = []
+            for c in cues:
+                cue = dict(key=c['key'], text=c['text'].strip(), start=0, end=0)
+                speech = (c.get('speech') or '').strip()
+                if speech and speech != cue['text']:
+                    cue['speech'] = speech  # транскрипция только для голоса
+                saved.append(cue)
+            draft['cues'] = saved
             draft['assign'] = assign
         elif action != 'tts':
             raise ValueError('Неизвестное действие')
@@ -176,7 +432,8 @@ def post(api, handler, sid, action, data):
         if model not in api.FISH_MODELS:
             raise ValueError('Выберите модель Fish Audio')
         speed = float(captured.get('speed', 1))
-        original = api.call_fish_tts(cue['text'], voice, model)
+        spoken = speech_text(cue)
+        original = api.call_fish_tts(spoken, voice, model)
         audio = speech_speed.tempo(original, speed)
         length = duration(audio)
         print(f'[{api.now()}] speech synthesized story={sid} part={part} cue={key} duration={length:.3f}s bytes={len(audio)} model={model}', flush=True)
@@ -189,8 +446,12 @@ def post(api, handler, sid, action, data):
             if float(draft.get('speed', 1)) != speed:
                 raise ValueError('Скорость речи изменилась во время озвучки. Повторите генерацию')
             cur = api.store.x('INSERT INTO voicetracks(story_id,part,anim_id,cue_key,voice_id,model,stressed,raw,bytes,ok,created_at) VALUES (?,?,NULL,?,?,?,?,?,?,1,?)',
-                              (sid, part, key, voice, model, cue['text'], cue['text'], len(audio), api.now()))
+                              (sid, part, key, voice, model, spoken, spoken, len(audio), api.now()))
             speech_speed.write(api.store, cur.lastrowid, original, audio)
-            draft['tracks'][key] = dict(id=cur.lastrowid, text=cue['text'], voice=voice, model=model, duration=length, speed=speed)
+            draft['tracks'][key] = dict(id=cur.lastrowid, text=spoken, voice=voice, model=model, duration=length, speed=speed)
             save(api, sid, state)
-    return handler.ok({'draft': draft, 'fingerprint': fingerprint(draft), 'scriptChanged': script_changed(api, sid, part, draft)})
+    # Озвучка поменялась и снова полная — анимации части получают новый звук без перегенерации.
+    result = sync(api, sid, part)
+    draft = settings(api, sid).get('speechDrafts', {}).get(str(part), draft)
+    return handler.ok({'draft': draft, 'fingerprint': fingerprint(draft), 'scriptChanged': script_changed(api, sid, part, draft),
+                       'sync': result})

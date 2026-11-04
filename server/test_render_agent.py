@@ -1,4 +1,4 @@
-"""Рендер на ПК: ключ компьютера, выдача задания, прогресс, приём MP4 с той же проверкой, пакет агента."""
+"""Рендер на ПК: ключ компьютера, выдача задания, прогресс, итог без загрузки MP4 на сервер, пакет агента."""
 import http.client
 import json
 import os
@@ -143,21 +143,73 @@ class AgentHubTests(AgentCase):
         video.restore()
         self.assertEqual([video.read(j)['status'] for j in (waiting, running, server)], ['waiting', 'running', 'interrupted'])
 
-    def test_result_is_accepted_only_after_same_check(self):
+    def test_done_report_keeps_video_only_on_pc(self):
         jid = self.job(total=30)
         agent_hub.heartbeat({'name': 'PC', 'protocol': agent_hub.PROTOCOL})
-        bad = Path(self.tmp.name) / 'bad.mp4'
-        mp4(bad, 30, size='540x960')
-        with self.assertRaises(RuntimeError):
-            agent_hub.receive(jid, bad.stat().st_size, BytesIO(bad.read_bytes()))
+        with self.assertRaises(ValueError):
+            agent_hub.complete(jid, {'path': 'C:\\Videos\\x.mp4', 'frames': 29})
         self.assertEqual(video.read(jid)['status'], 'running')
-        self.assertFalse((video.FOLDER / f'{jid}.mp4').exists())
-        good = Path(self.tmp.name) / 'good.mp4'
-        mp4(good, 30)
-        job = agent_hub.receive(jid, good.stat().st_size, BytesIO(good.read_bytes()))
-        self.assertEqual((job['status'], job['url'], job['completedFrames']), ('done', f'/api/exports/{jid}.mp4', 30))
+        job = agent_hub.complete(jid, {'path': 'C:\\Users\\me\\Videos\\StoryStudio\\story-7-part4-1080p60.mp4',
+                                       'file': 'story-7-part4-1080p60.mp4', 'size': 12345, 'frames': 30})
+        self.assertEqual((job['status'], job['url'], job['completedFrames'], job['savedOn']), ('done', None, 30, 'pc'))
+        self.assertEqual(job['savedPath'], 'C:\\Users\\me\\Videos\\StoryStudio\\story-7-part4-1080p60.mp4')
         self.assertIn('компьютере', job['message'])
-        self.assertTrue((video.FOLDER / f'{jid}.mp4').is_file())
+        self.assertEqual(list(video.FOLDER.glob('*.mp4')), [])
+        # В папке задания не остаётся звука и анимации — только job.json.
+        self.assertEqual(sorted(p.name for p in video.folder(jid).iterdir()), ['job.json'])
+        with self.assertRaises(LookupError):
+            agent_hub.complete(jid, {'frames': 30})
+
+    def test_legacy_upload_is_discarded_not_stored(self):
+        jid = self.job(total=30)
+        agent_hub.heartbeat({'name': 'PC', 'protocol': agent_hub.PROTOCOL})
+        data = os.urandom(4096)
+        job = agent_hub.receive(jid, len(data), BytesIO(data))
+        self.assertEqual((job['status'], job['url'], job['savedOn']), ('done', None, 'pc'))
+        self.assertEqual(list(video.FOLDER.glob('**/*.mp4')), [])
+
+    def test_outdated_agent_version_updates_before_taking_a_job(self):
+        jid = self.job()
+        reply = agent_hub.heartbeat({'name': 'PC', 'protocol': agent_hub.PROTOCOL, 'version': 'old000000000'})
+        self.assertTrue(reply['ok'])
+        self.assertIsNone(reply['job'])
+        self.assertEqual(video.read(jid)['status'], 'waiting')
+        reply = agent_hub.heartbeat({'name': 'PC', 'protocol': agent_hub.PROTOCOL, 'version': agent_hub.agent_version()})
+        self.assertEqual(reply['job']['id'], jid)
+
+    def test_connected_pc_is_remembered_for_quick_start(self):
+        agent_hub.token(create=True)
+        self.assertFalse(agent_hub.status()['connectedBefore'])
+        agent_hub.heartbeat({'name': 'HOME-PC', 'protocol': agent_hub.PROTOCOL})
+        agent_hub.STATE.update(lastSeen=0.0, info={})  # сервер перезапустился
+        status = agent_hub.status()
+        self.assertTrue(status['connectedBefore'])
+        self.assertEqual(status['info']['name'], 'HOME-PC')
+        self.assertEqual(status['quickStart'], 'cd /d "%USERPROFILE%\\StoryStudioRender" && start-agent.bat')
+        agent_hub.token(regenerate=True)
+        self.assertFalse(agent_hub.status()['connectedBefore'])
+
+    def test_server_result_is_temporary(self):
+        jid = self.job(target='server', status='running')
+        video.result_path(jid).write_bytes(b'mp4')
+        job = video.finish(jid, 'Готово')
+        self.assertEqual(job['url'], f'/api/exports/{jid}.mp4')
+        self.assertGreater(job['expiresAt'], time.time())
+        self.assertEqual(sorted(p.name for p in video.folder(jid).iterdir()), ['job.json'])
+        stray = video.FOLDER / 'legacy-export-abc.mp4'
+        stray.write_bytes(b'old')
+        self.assertEqual(video.prune(), 1)
+        self.assertFalse(stray.exists())
+        self.assertTrue(video.result_path(jid).is_file())
+        self.assertEqual(video.prune(now=time.time() + video.SERVER_KEEP + 1), 1)
+        self.assertFalse(video.result_path(jid).exists())
+        self.assertIsNone(video.read(jid)['url'])
+
+    def test_running_server_render_is_not_pruned(self):
+        jid = self.job(target='server', status='running')
+        video.result_path(jid).write_bytes(b'partial')
+        video.prune()
+        self.assertTrue(video.result_path(jid).is_file())
 
     def test_bundle_and_package_contents(self):
         jid = self.job()
@@ -175,7 +227,11 @@ class AgentHubTests(AgentCase):
             config = json.loads(archive.read('agent.json'))
             bat = archive.read('start-agent.bat').decode()
             requirements = archive.read('requirements-agent.txt').decode()
+            readme = archive.read('README.txt').decode()
         self.assertTrue({'render_agent.py', 'video_export.py', 'README.txt'} <= names)
+        self.assertIn(agent_hub.QUICK_START, readme)
+        self.assertIn('\r\n', readme)
+        self.assertNotIn('загружаются в приложение', readme)
         self.assertEqual(config['server'], 'http://192.168.1.5:8760')
         self.assertTrue(agent_hub.check('Bearer ' + config['token']))
         self.assertIn('\r\n', bat)
@@ -225,6 +281,26 @@ class RoutesTests(AgentCase):
         self.assertEqual((response.status, json.loads(payload)['online']), (200, False))
         response, payload = self.request('POST', '/api/agent/token', {}, cookie)
         self.assertTrue(agent_hub.check('Bearer ' + json.loads(payload)['token']))
+
+    def test_server_mp4_is_deleted_after_full_download(self):
+        cookie = {'Cookie': f'{auth.SESSION_COOKIE}={auth.make_token()}'}
+        jid = self.job(target='server', status='running')
+        video.result_path(jid).write_bytes(b'x' * 5000)
+        video.finish(jid, 'Готово')
+        response, payload = self.request('GET', f'/api/exports/{jid}.mp4', headers={**cookie, 'Range': 'bytes=0-99'})
+        self.assertEqual((response.status, len(payload)), (206, 100))
+        self.assertTrue(video.result_path(jid).is_file(), 'Частичный запрос не удаляет файл')
+        response, payload = self.request('GET', f'/api/exports/{jid}.mp4', headers=cookie)
+        self.assertEqual((response.status, len(payload)), (200, 5000))
+        self.assertIn('attachment', response.getheader('Content-Disposition'))
+        for _ in range(50):
+            if not video.result_path(jid).exists() and video.read(jid).get('url') is None:
+                break
+            time.sleep(.05)
+        self.assertFalse(video.result_path(jid).exists())
+        self.assertIsNone(video.read(jid)['url'])
+        self.assertEqual(self.request('GET', f'/api/exports/{jid}.mp4', headers=cookie)[0].status, 410)
+        self.assertEqual(self.request('POST', '/api/exports/legacy', {}, cookie)[0].status, 404)
 
     def test_package_uses_page_origin(self):
         key = agent_hub.token(create=True)
@@ -309,8 +385,10 @@ class AgentEndToEndTests(AgentCase):
         done = video.read(job['id'])
         self.assertEqual(done['status'], 'done', done.get('message'))
         self.assertIn('TEST-PC', done['message'])
-        self.assertTrue((video.FOLDER / f'{job["id"]}.mp4').is_file())
+        self.assertIsNone(done['url'])
+        self.assertEqual(list(video.FOLDER.glob('**/*.mp4')), [], 'MP4 не должен попадать на сервер')
         self.assertEqual([p.name for p in out.iterdir()], ['story-7-part1-1080p60.mp4'])
+        self.assertEqual(done['savedPath'], str(out / 'story-7-part1-1080p60.mp4'))
 
 
 @unittest.skipUnless(os.environ.get('RUN_VIDEO_EXPORT_TESTS'), 'requires Chromium and FFmpeg')

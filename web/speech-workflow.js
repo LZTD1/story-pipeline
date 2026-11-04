@@ -38,7 +38,7 @@
   });
   function install(draft){
     S.story.speechDrafts||={};S.story.speechDrafts[String($('#animPart').value)]=draft;
-    let time=0;S.cues=draft.cues.map(c=>{const track=draft.tracks[c.key],duration=track?.text===c.text&&track.voice===draft.assign[c.key]?track.duration:0;const cue={...c,start:time,end:time+duration};time+=duration+.15;return cue;});S.assign={...draft.assign};syncCues();
+    let time=0;S.cues=draft.cues.map(c=>{const track=draft.tracks[c.key],duration=track?.text===speechText(c)&&track.voice===draft.assign[c.key]?track.duration:0;const cue={...c,start:time,end:time+duration};time+=duration+.15;return cue;});S.assign={...draft.assign};syncCues();
     renderCueList();renderVoiceTable();
   }
   function changed(flag){$('#scriptChangedNote').hidden=!flag;$('#btnReloadSpeech').classList.toggle('btn-primary',!!flag);$('#btnReloadSpeech').classList.toggle('btn-ghost',!flag);}
@@ -64,11 +64,11 @@
     if(ttsRunning)return toast('Дождитесь окончания озвучки','warn');
     const sid=S.story.id,part=+$('#animPart').value;
     const voiced=Object.keys(draft().tracks||{}).length;
-    const text=`Реплики части ${part} будут собраны заново из утверждённого сценария. Ручные правки реплик пропадут`+(voiced?`, озвучка всех реплик (${voiced}) сбросится — её нужно будет сделать заново.`:'.')+' Уже созданные анимации не изменятся.';
+    const text=`Реплики части ${part} будут собраны заново из утверждённого сценария. Ручные правки реплик и транскрипции пропадут`+(voiced?`, озвучка всех реплик (${voiced}) сбросится — её нужно будет сделать заново.`:'.')+' Готовые анимации получат новую озвучку, когда все реплики будут озвучены (если число реплик не изменится).';
     if(!(await uiConfirm(text,{title:'Собрать реплики заново?',ok:'Собрать заново',danger:voiced>0})))return;
     try{
       const result=await api(`/api/stories/${sid}/speech/reload`,{method:'POST',body:{part}});
-      if(S.story?.id===sid&&+$('#animPart').value===part&&editing()){apply(result.draft,result.fingerprint);changed(result.scriptChanged);
+      if(S.story?.id===sid&&+$('#animPart').value===part&&editing()){apply(result.draft,result.fingerprint);changed(result.scriptChanged);synced(result.sync,{quiet:true});
         toast(`Реплики собраны заново: ${result.draft.cues.length}. ${Object.keys(result.draft.assign).length?'Голос сохранён — нажмите «Озвучить недостающие».':'Назначьте голоса и озвучьте.'}`,'ok');}
     }catch(e){toast(e.message,'err');}
   };
@@ -82,32 +82,73 @@
       if(S.story?.id===sid&&+$('#animPart').value===part&&editing()){install(result.draft);toast('Длинные реплики разбиты; изменённые реплики нужно озвучить заново','ok');}
     }catch(e){toast(e.message,'err');}
   };
+  function outdated(part,fingerprint){
+    const samePart=(S.story.animations||[]).filter(a=>a.part===part).map(a=>a.id);
+    S.story.speechOutdated=[...(S.story.speechOutdated||[]).filter(id=>!samePart.includes(id)),...(S.story.animations||[]).filter(a=>a.part===part&&S.story.speechSnapshots?.[String(a.id)]&&S.story.speechSnapshots[String(a.id)]!==fingerprint).map(a=>a.id)];renderAnimSide();
+  }
   async function save(){
     const sid=S.story.id,part=+$('#animPart').value;
-    const result=await api(`/api/stories/${sid}/speech/save`,{method:'POST',body:{part,cues:S.cues,assign:S.assign}});
+    const result=await api(`/api/stories/${sid}/speech/save`,{method:'POST',body:{part,cues:S.cues.map(({key,text,speech})=>speech?{key,text,speech}:{key,text}),assign:S.assign}});
     if(S.story?.id===sid){
       S.story.speechDrafts||={};S.story.speechDrafts[String(part)]=result.draft;
-      const samePart=(S.story.animations||[]).filter(a=>a.part===part).map(a=>a.id);
-      S.story.speechOutdated=[...(S.story.speechOutdated||[]).filter(id=>!samePart.includes(id)),...(S.story.animations||[]).filter(a=>a.part===part&&S.story.speechSnapshots?.[String(a.id)]&&S.story.speechSnapshots[String(a.id)]!==result.fingerprint).map(a=>a.id)];renderAnimSide();
+      outdated(part,result.fingerprint);
+      await synced(result.sync);
     }
+  }
+  /* Сервер сам переносит полностью озвученный черновик в анимации части. Здесь — обновить
+     состояние на странице: дорожки роликов, тайминги, ошибки. Возвращает true, если перенос был. */
+  async function synced(result,{quiet=false,reload=false}={}){
+    if(!result||!S.story)return false;
+    const sid=S.story.id,ids=result.synced||[],errors=Object.values(result.errors||{});
+    if(!ids.length&&!errors.length)return false;
+    const story=await api(`/api/stories/${sid}`).catch(()=>null);
+    if(story&&S.story?.id===sid){
+      for(const key of ['voiceTracks','voiceAssignments','cueTexts','cueSpeech','speechSnapshots','speechTimelines','speechSyncErrors','speechOutdated','animations'])S.story[key]=story[key];
+      renderAnimSide();
+    }
+    const versions=ids.map(id=>'v'+((S.story?.animations||[]).find(a=>a.id===id)?.version??id)).join(', ');
+    if(!quiet&&ids.length)toast(`Новая озвучка перенесена в анимацию (${versions}) — перегенерировать ролик не нужно`,'ok',7000);
+    if(!quiet&&errors.length)toast(errors[0],'warn',10000);
+    if(reload&&!editing()&&ids.includes(S.viewedAnimId))await loadCurrentAnim(S.viewedAnimId);
+    return ids.length>0;
+  }
+  /* Сброс транскрипций (keys=null — всех реплик части): голос снова читает тексты реплик. */
+  async function reset(keys){
+    if(!editing())return;
+    if(ttsRunning)return toast('Дождитесь окончания озвучки','warn');
+    const sid=S.story.id,part=+$('#animPart').value;
+    try{
+      const result=await api(`/api/stories/${sid}/speech/reset`,{method:'POST',body:keys?{part,keys}:{part}});
+      if(S.story?.id!==sid||+$('#animPart').value!==part||!editing())return;
+      apply(result.draft,result.fingerprint);changed(result.scriptChanged);
+      const moved=await synced(result.sync,{quiet:true});
+      const back=result.restored?`Прежняя озвучка вернулась без новой генерации: ${result.restored}. `:'';
+      toast(result.missing?`Транскрипции сброшены — голос снова читает реплики. ${back}Озвучить заново: ${result.missing} — нажмите «Озвучить недостающие».`
+        :`Транскрипции сброшены — голос снова читает реплики. ${back}${moved?'Анимация получила эту озвучку.':''}`,'ok',8000);
+    }catch(e){toast(e.message,'err');}
   }
   async function tts(cues,force){
     if(ttsRunning)return;const sid=S.story.id,part=+$('#animPart').value;
     ttsRunning=true;ttsStop=false;$('#btnCancelTts').hidden=false;busy($('#btnTts'),true,'Озвучиваю…');
-    const label=`Озвучка ч.${part}`;let ok=false,interrupted=false;
+    const label=`Озвучка ч.${part}`;let ok=false,interrupted=false,moved=[],problem='';
     TaskStatus.progress('tts',label,0);
     try{
       await save();
       for(const [index,cue] of cues.entries()){
         if(ttsStop||S.story?.id!==sid||+$('#animPart').value!==part){interrupted=true;break;}
         const old=draft().tracks[cue.key];
-        if(!force&&old?.text===cue.text&&old.voice===S.assign[cue.key]&&old.model===window.stageModel('tts'))continue;
+        if(!force&&old?.text===speechText(cue)&&old.voice===S.assign[cue.key]&&old.model===window.stageModel('tts'))continue;
         TaskStatus.progress('tts',`${label} ${index+1}/${cues.length}`,index/cues.length*100);
         const result=await api(`/api/stories/${sid}/speech/tts`,{method:'POST',body:{part,key:cue.key,model:window.stageModel('tts')}});
-        if(S.story?.id===sid&&+$('#animPart').value===part)install(result.draft);
+        if(S.story?.id===sid&&+$('#animPart').value===part){install(result.draft);outdated(part,result.fingerprint);}
+        if(await synced(result.sync,{quiet:true}))moved=(result.sync.synced||[]).map(id=>'v'+((S.story?.animations||[]).find(a=>a.id===id)?.version??id));
+        const failure=Object.values(result.sync?.errors||{})[0];if(failure)problem=failure;
       }
       ok=!interrupted;
-      toast(ttsStop?'Очередь озвучки остановлена':'Озвучка сохранена. Теперь можно создать анимацию под её темп.',ttsStop?'warn':'ok');
+      if(ttsStop)toast('Очередь озвучки остановлена','warn');
+      else if(moved.length)toast(`Озвучка сохранена и перенесена в анимацию (${moved.join(', ')}) — перегенерировать ролик не нужно.`,'ok',7000);
+      else if(problem)toast(problem,'warn',10000);
+      else toast((S.story?.animations||[]).some(a=>a.part===part&&S.story.speechSnapshots?.[String(a.id)])?'Озвучка сохранена. Озвучьте все изменённые реплики — анимация получит новый звук сама.':'Озвучка сохранена. Теперь можно создать анимацию под её темп.','ok');
     }catch(e){toast(e.message,'err');}finally{ttsRunning=false;$('#btnCancelTts').hidden=true;busy($('#btnTts'),false);
       if(ok)TaskStatus.done('tts',`${label} готова`);else if(interrupted)TaskStatus.clear('tts');else TaskStatus.fail('tts',`${label}: ошибка`);}
   }
@@ -116,6 +157,6 @@
     const part=+$('#animPart').value;
     S.story.speechOutdated=[...(S.story.speechOutdated||[]).filter(id=>!(S.story.animations||[]).some(a=>a.id===id&&a.part===part)),...(S.story.animations||[]).filter(a=>a.part===part&&S.story.speechSnapshots?.[String(a.id)]&&S.story.speechSnapshots[String(a.id)]!==fingerprint).map(a=>a.id)];renderAnimSide();
   }
-  window.speechWorkflow={editing,save,tts,update,apply,tracks:()=>Object.entries(draft().tracks).map(([key,t])=>({id:t.id,cueKey:key,voiceId:t.voice,stressed:t.text,duration:t.duration,ok:true}))};
+  window.speechWorkflow={editing,save,tts,update,apply,reset,synced,tracks:()=>Object.entries(draft().tracks).map(([key,t])=>({id:t.id,cueKey:key,voiceId:t.voice,stressed:t.text,duration:t.duration,ok:true}))};
   window.addEventListener('studio-context',update);$('#animPart').addEventListener('change',()=>{context='';update();});
 })();

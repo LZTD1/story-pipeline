@@ -56,7 +56,8 @@
         const label = document.createElement('label'); label.className = 'field';
         label.innerHTML = '<span></span>';
         label.firstChild.textContent = input.label || '';
-        field = document.createElement('input');
+        field = document.createElement(input.multiline ? 'textarea' : 'input');
+        if (input.multiline) { field.rows = input.rows || 12; field.spellcheck = false; }
         field.value = input.value || ''; field.placeholder = input.placeholder || ''; field.maxLength = input.maxLength || 200;
         label.append(field); body.append(label);
       }

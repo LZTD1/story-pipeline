@@ -1,9 +1,11 @@
 """Story Studio — агент рендера видео на ПК.
 
 Запуск: start-agent.bat (или .venv\\Scripts\\python render_agent.py).
+Быстрый запуск после перезагрузки: cd /d "%USERPROFILE%\\StoryStudioRender" && start-agent.bat
 Агент сам обращается к серверу: забирает задание «Собрать видео на ПК», рисует
-кадры тем же кодом, что и сервер (video_export.py), склеивает MP4, проверяет его,
-сохраняет копию в «Видео\\StoryStudio» и загружает результат в приложение.
+кадры тем же кодом, что и сервер (video_export.py), склеивает MP4, проверяет его
+и сохраняет только на этом компьютере — в «Видео\\StoryStudio». На сервер видео
+не загружается: приложение узнаёт лишь, что ролик готов и куда он сохранён.
 Нужны Python 3.10+, FFmpeg в PATH и `python -m playwright install chromium`."""
 import hashlib
 import io
@@ -100,6 +102,11 @@ class Reporter:
             self.state.update(values)
         self.check()
 
+    def note(self, message):
+        """Сообщение без проверки отмены: видео уже сохранено, отменять нечего."""
+        with self.lock:
+            self.state['message'] = message
+
     def frames(self, done, fps=None, eta=None):
         self.set(completedFrames=done, renderFps=fps, etaSeconds=eta, message=video.progress_message(done, self.total, eta, 'ПК: '))
         percent = video.percent(done, self.total)
@@ -137,19 +144,33 @@ def extract(data, target):
         archive.extractall(target)
 
 
-def upload(api, jid, path, reporter):
-    size = path.stat().st_size
-    for attempt in range(1, 4):
-        reporter.set(message=f'ПК: загружаем видео на сервер ({size / 1024 / 1024:.0f} МБ)')
+def save_result(result, output_dir, filename):
+    """Переносит проверенный MP4 в папку готовых видео; одноимённый файл не затирается."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    final = output_dir / filename
+    if final.exists():
+        final = final.with_name(f'{final.stem}-{time.strftime("%Y%m%d-%H%M%S")}{final.suffix}')
+    shutil.move(str(result), str(final))
+    return final
+
+
+def report_done(api, jid, saved, total, reporter):
+    """Сообщает серверу только итог (путь, размер, число кадров) — сам MP4 остаётся на ПК."""
+    body = {'path': str(saved), 'file': saved.name, 'size': saved.stat().st_size, 'frames': total}
+    reporter.note(f'ПК: видео сохранено — {saved}')
+    for attempt in range(1, 7):
         try:
-            with path.open('rb') as stream:
-                return api.json('POST', f'/api/agent/jobs/{jid}/result', stream, timeout=900, length=size, ctype='video/mp4')
-        except (urllib.error.HTTPError, InterruptedError):
+            return api.json('POST', f'/api/agent/jobs/{jid}/done', body, timeout=30)
+        except urllib.error.HTTPError as error:
+            if error.code in (404, 409):
+                say('  в приложении сборку уже отменили — видео всё равно сохранено на этом компьютере')
+                return None
             raise
         except (OSError, ValueError) as error:
-            say(f'  загрузка не удалась ({error}); попытка {attempt}/3')
+            say(f'  не удалось сообщить серверу о готовности ({error}); попытка {attempt}/6')
             time.sleep(5 * attempt)
-    raise RuntimeError('Не удалось загрузить видео на сервер. Копия сохранена на этом компьютере.')
+    say('  сервер не ответил: видео сохранено на этом компьютере, но приложение пока об этом не знает')
+    return None
 
 
 def process(api, job, workers, output_dir):
@@ -178,14 +199,10 @@ def process(api, job, workers, output_dir):
         video.encode_final(work, total, engine, result, check=reporter.check)
         reporter.set(message='ПК: проверяем готовый файл')
         video.verify_output(result, total)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        copy = output_dir / job.get('filename', f'{jid}.mp4')
-        if copy.exists():
-            copy = copy.with_name(f'{copy.stem}-{time.strftime("%Y%m%d-%H%M%S")}{copy.suffix}')
-        shutil.copyfile(result, copy)
-        say(f'  копия сохранена: {copy}')
-        upload(api, jid, result, reporter)
-        say('Готово: видео загружено в приложение')
+        reporter.check()
+        saved = save_result(result, output_dir, job.get('filename') or f'{jid}.mp4')
+        say(f'Готово: видео сохранено на этом компьютере — {saved}')
+        report_done(api, jid, saved, total, reporter)
         shutil.rmtree(work, ignore_errors=True)
     except Exception as error:  # noqa: BLE001
         if reporter.cancelled or isinstance(error, InterruptedError):
@@ -243,7 +260,7 @@ def main():
             'workers': workers, 'gpu': gpu_name(), 'version': version(), 'protocol': PROTOCOL}
     cleanup_old_jobs()
     say(f'Агент рендера Story Studio {info["version"]} · сервер {api.server}')
-    say(f'Потоков рендера: {workers} · копии видео: {output_dir}')
+    say(f'Потоков рендера: {workers} · готовые видео сохраняются сюда: {output_dir}')
     say('Ждём задания. Окно можно свернуть, но не закрывайте его во время сборки.')
     offline = False
     while True:

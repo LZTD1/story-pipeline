@@ -2,7 +2,11 @@
 
 render_frames → encode_final → verify_output не зависят от job.json сервера. Тот же
 файл копируется агенту рендера на ПК (render_agent.py), поэтому кадры, тайминги и
-проверка результата одинаковы для «Сервер» и «Мой ПК»."""
+проверка результата одинаковы для «Сервер» и «Мой ПК».
+
+Готовые MP4 на сервере не хранятся: сборка на ПК сохраняет ролик только на ПК, а
+MP4 серверной сборки — временный файл, который удаляется сразу после скачивания
+(или через SERVER_KEEP секунд, если его так и не скачали)."""
 import copy
 import base64
 import json
@@ -28,6 +32,8 @@ ROOT = Path(__file__).resolve().parent.parent
 FOLDER = ROOT / 'server' / 'exports'
 TARGETS = ('server', 'pc')
 PC_LEASE = 90  # секунд без вестей от ПК — сборка считается прерванной
+SERVER_KEEP = 24 * 3600  # MP4 серверной сборки ждёт скачивания не дольше суток
+STALE_WORK = 7 * 24 * 3600  # фрагменты остановленной сборки хранятся неделю для «Продолжить»
 WAITING_PC = 'Ждём компьютер: запустите агент рендера на ПК'
 
 
@@ -203,6 +209,7 @@ def restore():
             continue
         if job['status'] in ('queued', 'running'):
             update(job['id'], status='interrupted', message='Сервер перезапускался. Нажмите «Продолжить с места остановки».')
+    prune()
 
 
 def mix_audio(jid, payload):
@@ -262,15 +269,107 @@ def output_name(job):
     return f'story-{job["storyId"]}-part{job.get("part") or 1}-1080p60.mp4'
 
 
-def finish(jid, message):
+def result_path(jid):
+    """Временный MP4 серверной сборки (только до скачивания)."""
+    return FOLDER / f'{jid}.mp4'
+
+
+def finish(jid, message, **extra):
+    """Задание готово. Сборка на ПК оставляет ролик только на ПК — ссылки на сервере нет."""
     job = read(jid)
-    return update(jid, status='done', message=message, completedFrames=job['totalFrames'], etaSeconds=0,
-                  url=f'/api/exports/{jid}.mp4', filename=output_name(job), finishedAt=time.time())
+    now = time.time()
+    patch = dict(status='done', message=message, completedFrames=job['totalFrames'], etaSeconds=0,
+                 filename=output_name(job), finishedAt=now, **extra)
+    if job.get('target') == 'pc':
+        patch.update(url=None, expiresAt=None)
+    else:
+        patch.update(url=f'/api/exports/{jid}.mp4', expiresAt=now + SERVER_KEEP)
+    job = update(jid, **patch)
+    drop_work(jid)
+    return job
 
 
 def cleanup_chunks(target):
     for path in Path(target).glob('chunk-*'):
         path.unlink(missing_ok=True)
+
+
+def drop_work(jid):
+    """Звук, кадры и копия анимации нужны только во время сборки: остаются job.json и журналы."""
+    target = folder(jid)
+    if not target.is_dir():
+        return
+    for path in target.iterdir():
+        if path.is_file() and path.name != 'job.json' and path.suffix != '.log':
+            path.unlink(missing_ok=True)
+
+
+def discard_result(jid, message):
+    """Удаляет временный MP4 серверной сборки; задание остаётся «готово», но без ссылки."""
+    with LOCK:
+        try:
+            job = read(jid)
+            if job.get('url'):
+                job = update(jid, url=None, expiresAt=None, message=message, removedAt=time.time())
+        except (OSError, ValueError):
+            job = None
+        result_path(jid).unlink(missing_ok=True)
+        return job
+
+
+def downloaded(jid):
+    return discard_result(jid, 'Видео скачано и удалено с сервера. Собрать заново можно в любой момент.')
+
+
+def prune(now=None):
+    """Удаляет MP4 с сервера: скачанные/просроченные результаты, загрузки старых версий и чужие файлы.
+
+    Вызывается при запуске сервера и периодически."""
+    if not FOLDER.exists():
+        return 0
+    now = now or time.time()
+    keep, removed = set(), 0
+    for path in FOLDER.glob('job-*/job.json'):
+        try:
+            job = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        jid = job.get('id') or ''
+        if not re.fullmatch(r'[a-f0-9]{24}', jid):
+            continue
+        if job.get('status') in ('queued', 'running', 'waiting') or jid in ACTIVE:
+            keep.add(result_path(jid).name)  # идёт сборка: FFmpeg пишет файл прямо сейчас
+            continue
+        live = job.get('status') == 'done' and job.get('target') != 'pc' and job.get('url') and result_path(jid).is_file()
+        if live and (job.get('expiresAt') or (job.get('finishedAt') or 0) + SERVER_KEEP) > now:
+            keep.add(result_path(jid).name)
+            continue
+        if job.get('status') == 'done':
+            if result_path(jid).exists() or job.get('url'):
+                discard_result(jid, 'Копия с сервера удалена — видео хранится на компьютере.' if job.get('target') == 'pc'
+                               else 'Видео удалено с сервера: готовые ролики здесь не хранятся. Соберите заново, если нужно.')
+                removed += 1
+            if any(p.name != 'job.json' and p.suffix != '.log' for p in path.parent.iterdir()):
+                drop_work(jid)
+        elif job.get('status') in ('error', 'cancelled', 'interrupted') and now - (path.stat().st_mtime or now) > STALE_WORK:
+            cleanup_chunks(path.parent)
+    with LOCK:
+        for path in list(FOLDER.glob('*.mp4')) + list(FOLDER.glob('*.webm')):
+            if path.name not in keep and path.is_file():
+                path.unlink(missing_ok=True)
+                removed += 1
+    return removed
+
+
+def start_pruner(interval=600):
+    def loop():
+        while True:
+            time.sleep(interval)
+            try:
+                prune()
+            except Exception as error:  # noqa: BLE001 — уборка не должна ронять сервер
+                print('[exports] prune failed:', error, flush=True)
+    threading.Thread(target=loop, name='export-pruner', daemon=True).start()
 
 
 def run(jid, attempt=None):
@@ -290,16 +389,16 @@ def run(jid, attempt=None):
             engine = render_job(jid, payload, count)
             checked(jid)
             update(jid, message='Склеиваем видео и звук', completedFrames=count)
-            output = FOLDER / (jid + '.mp4')
+            output = result_path(jid)
             encode_final(target, count, engine, output, check=lambda: checked(jid))
             checked(jid)
             update(jid, message='Проверяем готовый файл')
             verify_output(output, count)
-            finish(jid, 'Готово: MP4 1080×1920, 60 кадров/с')
-            cleanup_chunks(target)
+            finish(jid, 'Готово: MP4 1080×1920, 60 кадров/с. Скачайте его — после скачивания файл удалится с сервера.')
         except InterruptedError:
-            pass
+            result_path(jid).unlink(missing_ok=True)
         except Exception as error:
+            result_path(jid).unlink(missing_ok=True)
             if read(jid)['status'] != 'cancelled':
                 update(jid, status='error', message=str(error)[:2000])
         finally:

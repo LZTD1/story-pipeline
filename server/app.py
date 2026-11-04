@@ -674,6 +674,10 @@ def story_payload(row: sqlite3.Row) -> dict:
         "speechDrafts": settings.get('speechDrafts', {}),
         "voiceSpeeds": settings.get('voiceSpeeds', {}),
         "speechSnapshots": settings.get('speechSnapshots', {}),
+        # Новая озвучка, перенесённая в уже собранный ролик: тайминги реплик и карта времени.
+        "speechTimelines": settings.get('speechTimelines', {}),
+        "speechSyncErrors": settings.get('speechSyncErrors', {}),
+        "cueSpeech": settings.get('cueSpeech', {}),
         "speechOutdated": [a['id'] for a in anim_full
                            if settings.get('speechSnapshots', {}).get(str(a['id'])) and
                            settings['speechSnapshots'][str(a['id'])] != voice_first.fingerprint(
@@ -1015,7 +1019,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(401, "Нужен ключ компьютера")
         if path == "/api/agent/heartbeat":
             return self.ok(agent_hub.heartbeat(self.body_json()))
-        action = re.fullmatch(r"/api/agent/jobs/([a-f0-9]{24})/(progress|result|fail)", path)
+        action = re.fullmatch(r"/api/agent/jobs/([a-f0-9]{24})/(progress|done|result|fail)", path)
         if not action:
             return self.fail(404, "Неизвестный маршрут")
         jid, name = action.groups()
@@ -1024,6 +1028,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.ok(agent_hub.progress(jid, self.body_json()))
             if name == "fail":
                 return self.ok(agent_hub.fail(jid, self.body_json()))
+            if name == "done":
+                # Готовый MP4 остаётся на ПК: агент присылает только путь и размер.
+                return self.ok(agent_hub.complete(jid, self.body_json()))
+            # Старый агент до самообновления: поток читается и отбрасывается, на диск не пишется.
             return self.ok(agent_hub.receive(jid, int(self.headers.get("Content-Length") or 0), self.rfile))
         except FileNotFoundError:
             return self.fail(404, "Задание не найдено")
@@ -1097,7 +1105,8 @@ class Handler(BaseHTTPRequestHandler):
         self.json_out(200, target.read_bytes(), ctype)
 
     # --- GET API ------------------------------------------------------------ #
-    def export_file(self, target, ctype='video/mp4', cache=None):
+    def export_file(self, target, ctype='video/mp4', cache=None, filename=None):
+        """Отдаёт файл (с поддержкой Range). True — файл целиком передан одним ответом без Range."""
         size = target.stat().st_size
         start, end = 0, size - 1
         partial = self.headers.get('Range')
@@ -1117,12 +1126,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Accept-Ranges', 'bytes')
         if cache:
             self.send_header('Cache-Control', cache)
+        if filename:
+            self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
         self.send_header('Content-Length', str(end - start + 1))
         if partial:
             self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
         self.end_headers()
         if self.command == 'HEAD':
-            return
+            return False
         try:
             with target.open('rb') as file:
                 file.seek(start)
@@ -1133,8 +1144,10 @@ class Handler(BaseHTTPRequestHandler):
                         break
                     self.wfile.write(chunk)
                     remaining -= len(chunk)
+            self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            return False
+        return not partial and not remaining
 
     def api_get(self, path: str):
         export_job = re.fullmatch(r'/api/stories/(\d+)/exports/([a-f0-9]{24})', path)
@@ -1158,12 +1171,20 @@ class Handler(BaseHTTPRequestHandler):
             # changes: the browser may cache it instead of re-downloading ~35 MB WAV.
             ctype = 'audio/mpeg' if filename.endswith('.mp3') else 'audio/wav'
             return self.export_file(target, ctype, 'private, max-age=31536000, immutable')
-        export_file = re.fullmatch(r'/api/exports/([A-Za-z0-9_-]+\.mp4)', path)
+        export_file = re.fullmatch(r'/api/exports/([a-f0-9]{24})\.mp4', path)
         if export_file:
-            target = ROOT / 'server' / 'exports' / export_file[1]
-            if not target.is_file():
-                return self.fail(404, 'Экспорт не найден')
-            return self.export_file(target)
+            # MP4 серверной сборки временный: после полного скачивания он удаляется с сервера.
+            jid = export_file[1]
+            try:
+                job = video_export.read(jid)
+            except (OSError, ValueError):
+                job = None
+            target = video_export.result_path(jid)
+            if not job or not job.get('url') or not target.is_file():
+                return self.fail(410, 'Видео уже скачано и удалено с сервера. Соберите его заново.')
+            if self.export_file(target, 'video/mp4', 'no-store', job.get('filename') or f'{jid}.mp4'):
+                video_export.downloaded(jid)
+            return
         audio_job = re.fullmatch(r'/api/stories/(\d+)/audio-jobs/([a-f0-9]+)', path)
         if audio_job:
             job = audio_ai.JOBS.get(audio_job[2])
@@ -1233,7 +1254,8 @@ class Handler(BaseHTTPRequestHandler):
             rows = store.q("SELECT id,title,status,settings_json,created_at,updated_at FROM stories ORDER BY updated_at DESC")
             videos: dict = {}
             for job in agent_hub.jobs():
-                if job.get('status') == 'done' and (video_export.FOLDER / f"{job['id']}.mp4").is_file():
+                # Видео готово, даже если MP4 уже скачан с сервера или хранится только на ПК.
+                if job.get('status') == 'done':
                     videos.setdefault(job.get('storyId'), set()).add(job.get('part') or 0)
             out = []
             for r in rows:
@@ -1325,25 +1347,6 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 if not keep_preview:
                     source.unlink(missing_ok=True)
-        export_upload = re.fullmatch(r'/api/exports/([A-Za-z0-9_-]+)', path)
-        if export_upload:
-            folder = ROOT / 'server' / 'exports'
-            folder.mkdir(exist_ok=True)
-            token = export_upload[1] + '-' + secrets.token_hex(6)
-            source, target = folder / (token + '.webm'), folder / (token + '.mp4')
-            try:
-                source.write_bytes(self.raw_body())
-                subprocess.run(['ffmpeg', '-y', '-i', str(source), '-map', '0:v:0', '-map', '0:a?',
-                                '-vf', 'fps=60', '-r', '60', '-c:v', 'libx264', '-preset', 'veryfast',
-                                '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k',
-                                '-movflags', '+faststart', str(target)], check=True,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=600)
-                return self.ok({'url': f'/api/exports/{target.name}', 'filename': target.name, 'fps': 60, 'format': 'mp4'})
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
-                target.unlink(missing_ok=True)
-                return self.fail(422, 'Не удалось преобразовать экспорт в MP4: ' + str(error)[:500])
-            finally:
-                source.unlink(missing_ok=True)
         data = self.body_json()
         export_start = re.fullmatch(r'/api/stories/(\d+)/exports', path)
         if export_start:
@@ -1381,7 +1384,7 @@ class Handler(BaseHTTPRequestHandler):
                 settings.setdefault('animationDetails', {})[str(part)] = details
                 store.x('UPDATE stories SET settings_json=?,updated_at=? WHERE id=?', (json.dumps(settings, ensure_ascii=False), now(), sid))
             return self.ok({'details': details})
-        speech_match = re.fullmatch(r'/api/stories/(\d+)/speech/(workflow|prepare|save|tts|split|reload)', path)
+        speech_match = re.fullmatch(r'/api/stories/(\d+)/speech/(workflow|prepare|save|tts|split|reload|reset|sync)', path)
         if speech_match:
             try:
                 return voice_first.post(sys.modules[__name__], self, int(speech_match[1]), speech_match[2], data)
@@ -1394,8 +1397,15 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
                 return self.fail(400, str(error))
             draft = state.get('speechDrafts', {}).get(str(data.get('part')), {}) if data.get('animationId') is None else None
+            synced = None
+            if draft is not None and applied:
+                # Скорость озвучки части изменилась: собранные под неё ролики подстраиваются сами.
+                try:
+                    synced = voice_first.sync(sys.modules[__name__], int(speed_match[1]), int(data['part']))
+                except (ValueError, TypeError, KeyError) as error:
+                    synced = {'synced': [], 'errors': {}, 'outdated': [], 'error': str(error)}
             return self.ok({'applied': applied, 'voiceSpeeds': state.get('voiceSpeeds', {}), 'draft': draft,
-                            'fingerprint': voice_first.fingerprint(draft) if draft is not None else None})
+                            'fingerprint': voice_first.fingerprint(draft) if draft is not None else None, 'sync': synced})
         assignments_match = re.fullmatch(r'/api/stories/(\d+)/voice-assignments/(\d+)', path)
         if assignments_match:
             sid, aid = map(int, assignments_match.groups())
@@ -1403,8 +1413,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(404, 'Ролик не найден')
             assignment = data.get('assign')
             texts = data.get('texts')
-            if texts is not None and (not isinstance(texts, dict) or len(texts) > 1000 or any(not isinstance(k,str) or not isinstance(v,str) or len(v)>12000 for k,v in texts.items())):
-                return self.fail(400, 'Некорректные тексты реплик')
+            speech = data.get('speech')  # транскрипции для голоса: не меняют текст реплик и субтитров
+            for value in (texts, speech):
+                if value is not None and (not isinstance(value, dict) or len(value) > 1000 or any(not isinstance(k,str) or not isinstance(v,str) or len(v)>12000 for k,v in value.items())):
+                    return self.fail(400, 'Некорректные тексты реплик')
             known = {v['id'] for v in store.q('SELECT id FROM voices')}
             if not isinstance(assignment, dict) or len(assignment) > 1000 or any(not isinstance(k, str) or v not in known for k, v in assignment.items()):
                 return self.fail(400, 'Некорректные назначения голосов')
@@ -1413,6 +1425,12 @@ class Handler(BaseHTTPRequestHandler):
                 settings.setdefault('voiceAssignments', {})[str(aid)] = assignment
                 if texts is not None:
                     settings.setdefault('cueTexts', {})[str(aid)] = texts
+                if speech is not None:
+                    clean = {k: v.strip() for k, v in speech.items() if v.strip() and v.strip() != (texts or {}).get(k, '').strip()}
+                    if clean:
+                        settings.setdefault('cueSpeech', {})[str(aid)] = clean
+                    else:
+                        settings.get('cueSpeech', {}).pop(str(aid), None)
                 store.x('UPDATE stories SET settings_json=?,updated_at=? WHERE id=?', (json.dumps(settings, ensure_ascii=False), now(), sid))
             return self.ok({'ok': True})
         audio_generate = re.fullmatch(r'/api/stories/(\d+)/audio-generate/(\d+)', path)
@@ -1960,7 +1978,10 @@ class Handler(BaseHTTPRequestHandler):
                     failed.append({"key": key, "error": "не назначен голос"})
                     continue
                 text = re.sub(r'<[^>]*>', '', c.get('text') or '')
-                text = re.sub(r'\b[А-Яа-яЁё]+\b', lambda m: m[0][0] + m[0][1:].lower() if any(ch.islower() for ch in m[0]) else m[0], text)
+                if not c.get('verbatim'):
+                    # Текст реплики: убираем «ударения прописными». Транскрипцию (verbatim) голос читает как есть.
+                    text = re.sub(r'\b[А-Яа-яЁё]+\b', lambda m: m[0][0] + m[0][1:].lower() if any(ch.islower() for ch in m[0]) else m[0], text)
+                text = text.strip()
                 if not text.strip():
                     failed.append({"key": key, "error": "пустая реплика"})
                     continue
@@ -2088,7 +2109,8 @@ def main():
     SERVER_DIR.mkdir(parents=True, exist_ok=True)
     store = Store(DB_PATH)
     restore_jobs()
-    video_export.restore()
+    video_export.restore()   # заодно удаляет с сервера скачанные/просроченные MP4
+    video_export.start_pruner()
     load_settings()   # прогрев кеша и создание settings.json
 
     pwd = auth.get_password()

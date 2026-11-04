@@ -153,7 +153,7 @@
     const story = S.story, p = String(part());
     if (story?.workflowMode === 'voice-first' && !S.viewedAnimId) {
       const draft = story.speechDrafts?.[p] || {}, cues = draft.cues || [];
-      return {total: cues.length, ok: cues.filter(c => { const t = draft.tracks?.[c.key]; return t && t.text === c.text && t.voice === draft.assign?.[c.key]; }).length};
+      return {total: cues.length, ok: cues.filter(c => { const t = draft.tracks?.[c.key]; return t && t.text === speechText(c) && t.voice === draft.assign?.[c.key]; }).length};
     }
     const tracks = (story?.voiceTracks || []).filter(t => t.ok && t.animId === S.viewedAnimId);
     return {total: S.cues.length, ok: S.cues.filter(c => tracks.some(t => t.cueKey === c.key && t.voiceId === S.assign[c.key])).length};

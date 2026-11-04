@@ -538,9 +538,25 @@ body:not(.advanced) :is(.prompt-preview,.animation-editor,.job-prompt){display:n
 .cmd-row .icon-btn{display:grid;place-items:center;width:34px;padding:0;flex:none;border:1px solid var(--line);border-radius:8px}
 .cmd-row .icon-btn:hover,.cmd-row .icon-btn:focus-visible{border-color:var(--line-strong)}
 [data-copy].copied{color:var(--ok);border-color:#6bc89e55}
+.agent-quick{display:flex;flex-direction:column;gap:6px;flex-basis:100%}
+.setup-quick{display:flex;flex-direction:column;gap:6px;margin-top:14px;padding:12px;border:1px solid var(--line);border-radius:10px}
+.setup-quick.setup-quick-main{margin-top:4px;border-color:var(--line-strong);background:#ffffff05}
+.setup-quick>b{font-weight:500;color:var(--warm)}
+.setup-quick p{margin:0}
+.setup-full{margin-top:12px}.setup-full>summary{cursor:pointer;color:var(--muted);padding:6px 0}
+.setup-full[open]>summary{margin-bottom:10px}
+.export-saved{display:flex;flex-direction:column;gap:6px;width:100%;max-width:640px}
+.ui-dialog textarea{width:100%;box-sizing:border-box;font:12px/1.45 ui-monospace,monospace}
 .setup-warning{padding:10px 12px;border:1px solid #dfbd7544;border-radius:8px;background:#dfbd750f;color:var(--warn)}
 /* автосохранение */
 .save-state{display:inline-flex;align-items:center;min-height:20px;color:var(--muted);font-size:11px}
 .save-state:empty{display:none}
 .save-state[data-state=saved]{color:var(--ok)}
 .save-state[data-state=error]{color:var(--danger)}
+/* Озвучка: реплика (видит зритель) и отдельный текст для голоса */
+.vt-replica{display:block;margin-bottom:6px;color:var(--warm);font-size:13px;line-height:1.55;white-space:normal}
+.vt-speech{display:flex;flex-direction:column;gap:3px}.vt-speech>span{color:var(--muted);font-size:10px;letter-spacing:.02em}.vt-speech>span b{color:var(--warn);font-weight:600}
+.vt-speech textarea{width:100%;resize:vertical}
+.vt-speech-reset{margin-top:6px}
+.ver-error{margin:-2px 0 6px;padding:6px 10px;border-left:2px solid var(--warn);color:var(--warn);line-height:1.5}
+.ver-row .vs.warn{color:var(--warn)}
