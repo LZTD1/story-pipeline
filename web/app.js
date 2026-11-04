@@ -239,6 +239,8 @@ async function loadSettings() {
   // ключи не приходят из сервера — только признак наличия
   $('#setClodexKey').placeholder = s.clodexKeySet ? 'ключ сохранён на сервере' : 'не задан';
   $('#setFishKey').placeholder = s.fishKeySet ? 'ключ сохранён на сервере' : 'не задан';
+  $('#setElevenKey').placeholder = s.elevenLabsKeySet ? 'ключ сохранён на сервере' : 'не задан';
+  $('#setFreesoundKey').placeholder = s.freesoundKeySet ? 'ключ сохранён на сервере' : 'не задан';
   $('#keysHint').textContent = s.clodexKeySet && s.fishKeySet
     ? 'Оба ключа заданы на сервере и не отправляются в браузер.'
     : 'Задайте ключи — они сохранятся только на сервере.';
@@ -1454,8 +1456,12 @@ function fillSettings() {
   const s = S.settings;
   $('#setClodexKey').value = '';
   $('#setFishKey').value = '';
+  $('#setElevenKey').value = '';
+  $('#setFreesoundKey').value = '';
   $('#setClodexKey').placeholder = s.clodexKeySet ? 'ключ сохранён на сервере' : 'не задан';
   $('#setFishKey').placeholder = s.fishKeySet ? 'ключ сохранён на сервере' : 'не задан';
+  $('#setElevenKey').placeholder = s.elevenLabsKeySet ? 'ключ сохранён на сервере' : 'не задан';
+  $('#setFreesoundKey').placeholder = s.freesoundKeySet ? 'ключ сохранён на сервере' : 'не задан';
   $('#setChatModel').value = s.chatModel;
   $('#setAnimModel').value = s.animModel;
   fillModelSelects();
@@ -1508,6 +1514,8 @@ $('#btnSaveSettings').onclick = async () => {
     };
     if ($('#setClodexKey').value.trim()) body.clodexApiKey = $('#setClodexKey').value.trim();
     if ($('#setFishKey').value.trim()) body.fishApiKey = $('#setFishKey').value.trim();
+    if ($('#setElevenKey').value.trim()) body.elevenLabsApiKey = $('#setElevenKey').value.trim();
+    if ($('#setFreesoundKey').value.trim()) body.freesoundApiKey = $('#setFreesoundKey').value.trim();
 
     await api('/api/settings', { method: 'POST', body });
     await saveVoices();

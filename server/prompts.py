@@ -548,45 +548,107 @@ _add('studioMotionFixPrompt', 'studio', 'Таймлайн движения · и
 # --------------------------------------------------------------------------- #
 # Звук и музыка
 # --------------------------------------------------------------------------- #
-_add('soundEffectsPrompt', 'sound', 'Звуковые эффекты', '''Ты саунд-дизайнер. Сам придумай уникальные звуки под конкретные события сюжета.
-НЕТ каталога готовых эффектов. Не выбирай hit/whoosh/bell и не повторяй одинаковый звук.
-Создай ТОЛЬКО эффекты, без музыки, нот, вокала и исполняемого кода.
-Верни JSON {"effects":[{"name":"авторское название звука", "time":4,"duration":1.2,"volume":0.5,"reason":"конкретное действие", "layers":[{"source":"noise","offset":0,"duration":1.2,"frequency":220,"endFrequency":80,"gain":0.3,"pan":-0.3,"attack":0.02,"release":0.8,"lowpass":3000,"modRate":8,"modDepth":0.2,"echo":0.15,"echoDelay":0.12}]}]}.
-Слои — низкоуровневые строительные блоки, НЕ готовые эффекты. Создавай собственные сочетания
-фактуры, резонансов, шорохов, тела, движения и хвостов. 1–8 слоёв на событие.
-source: noise|sine|triangle|sawtooth; offset 0..duration эффекта; duration слоя .01..15 и не выходит за конец эффекта;
-frequency/endFrequency 20..16000 Hz (плавный сдвиг), gain 0..1, pan -1..1,
-attack .001..5, release .005..15 секунд, lowpass 40..20000 Hz,
-modRate 0..100 Hz, modDepth 0..1, echo 0..0.7, echoDelay .02..1 секунд.
-Громкость эффекта 0..1, длительность .05..15 секунд, максимум 80 событий.
-Все времена относятся к итоговому таймлайну после озвучки;
-конец эффекта не позже конца видео. Привязывай эффекты к действиям сценария и
-коду анимации, а не случайным моментам. Не мешай диктору, оставляй тишину.
-Это анализ сценария и кода, не просмотр видео. Не выдумывай проверку синхронизации.
-''', 'Ответ проверяется сервером: допустимые поля и диапазоны указаны в тексте.')
-_add('soundLevelLow', 'sound', 'Уровень эффектов · низкий',
-     'Низкий уровень: редкие деликатные акценты, 1–2 слоя, много тишины.')
-_add('soundLevelMedium', 'sound', 'Уровень эффектов · средний',
-     'Средний уровень: выразительные ситуационные эффекты, 2–4 слоя, умеренная ширина и детализация.')
-_add('soundLevelHigh', 'sound', 'Уровень эффектов · высокий',
-     'Высокий уровень: широкие, сложные, красивые, кинематографичные звуки. 4–8 осмысленных слоёв, '
-     'стереопространство, фактура, глубина, богатые резонансы и плавные хвосты. Высокий уровень означает '
-     'качество и насыщенность, НЕ чрезмерную громкость. Не заглушай речь.')
-_add('soundEffectsRulesPrompt', 'sound', 'Звуковые эффекты · названия и синтез', '''Название name: по-русски, 2–5 слов, максимум 80 символов, без технических объяснений.
-Синтез выполняется в браузере Web Audio API из шума и осцилляторов с фильтрами.
-Рассчитывай пропорции gain между слоями: отчётливая короткая атака для хлопка/удара,
-отдельное тело и затухание. Не заменяй удар протяжным тоном. Сумма gain слоёв <= 1.
-Для широкого звука разнеси разные фактуры по pan, не просто дублируй громкость.
-Обязательные хлопки и столкновения привязывай к действиям, оставляй паузы.
+_add('sfxPlanPrompt', 'sound', 'Звуковые эффекты · лист эффектов', '''Ты — звукорежиссёр (foley и sound design) короткого вертикального ролика.
+Составь лист звуковых эффектов: какие РЕАЛИСТИЧНЫЕ звуки, в какой момент и сколько они звучат.
+Звук каждого эффекта потом создаёт генератор звуковых эффектов по английскому описанию (ElevenLabs Sound Effects)
+или находит реальную запись в библиотеке Freesound. Поэтому описывай звук так, как его назвал бы звукорежиссёр
+на записи: источник, материал, действие, дистанция, пространство — а не синтезатор, эмоцию или картинку.
+
+Что озвучивать:
+- конкретные действия и предметы, которые видно в кадре или о которых говорит диктор: шаги по снегу, скрип двери,
+  треск костра, звон ключей, удар кулаком по столу, всплеск воды, щелчок выключателя;
+- среду сцены (kind=ambience): ночной лес, дождь по крыше, гул вагона метро, шум кафе — тихо, на всю сцену,
+  не больше одной подложки одновременно;
+- переходы (kind=transition) — только на смене сцен или на сюжетном повороте, а не на каждой склейке.
+Не озвучивай музыку, мелодии, пение, речь и голоса. Абстракции («тревога», «тайна») заменяй физическим звуком
+(далёкий гром, низкий гул ветра в трубе, тиканье часов).
+
+Поля эффекта:
+- name — по-русски, 2–5 слов: что звучит («Треск костра», «Скрип старой двери»);
+- time — начало в секундах по итоговому таймлайну ролика; duration — длительность в секундах:
+  oneshot 0.2–4, transition 0.5–2.5, ambience — на всю сцену или её часть (длинную подложку программа зациклит сама);
+- kind — oneshot | ambience | transition;
+- prompt — английское описание звука для генератора, 6–25 слов (правила ниже);
+- search — 2–4 английских слова для поиска реальной записи: "campfire crackle", "wooden door creak";
+- category — fire | water | weather | nature | animals | footsteps | foley | impact | door | glass | mechanical |
+  vehicle | electric | crowd | household | alarm | transition | other;
+- volume — 0.05–1; речь важнее эффектов: ambience 0.15–0.35, foley 0.3–0.6, редкие сильные акценты до 0.85;
+- fadeIn, fadeOut — плавный вход и выход в секундах: ambience 0.5–2, oneshot 0–0.1;
+- pan — от -1 (слева) до 1 (справа), если источник в кадре сбоку; иначе 0;
+- cue — key реплики, к которой привязан звук (если звук относится к реплике), иначе пусто;
+- reason — по-русски: какое событие сценария или кадра озвучивает звук.
+
+Тайминг:
+- ставь звук точно на момент действия: по сценам и beats раскадровки или по реплике, где действие названо;
+  звук может начаться на 0.1–0.3 с раньше слова;
+- не клади громкие акценты на ключевые слова реплик, оставляй тишину между событиями;
+- не повторяй один и тот же звук подряд без причины; все эффекты в пределах 0…duration ролика.
+''', 'К тексту добавляются уровень насыщенности, правила описаний, формат ответа и данные ролика: длительность, раскадровка, реплики, сценарий.')
+_add('sfxLevelLow', 'sound', 'Звуковые эффекты · уровень низкий',
+     'Насыщенность низкая: только самые важные события — 3–6 звуков на минуту ролика и не больше одной '
+     'тихой подложки среды на сцену. Много тишины.')
+_add('sfxLevelMedium', 'sound', 'Звуковые эффекты · уровень средний',
+     'Насыщенность средняя: подложка среды у каждой сцены с явным местом действия и 8–15 звуков действий '
+     'и акцентов на минуту ролика.')
+_add('sfxLevelHigh', 'sound', 'Звуковые эффекты · уровень высокий',
+     'Насыщенность высокая: подробный foley — шаги, касания, предметы, одежда, 15–30 звуков на минуту, '
+     'плотная, но тихая среда. Насыщенность — это детализация, а не громкость: речь всегда разборчива.')
+_add('sfxPromptRules', 'sound', 'Звуковые эффекты · как писать prompt', '''Как писать prompt (по-английски):
+- один звук или одна звуковая сцена на эффект; начинай с источника и действия: "heavy wooden door slowly creaking open";
+- добавь материал и поверхность (wood, metal, gravel, snow, glass, fabric), силу и темп (soft, heavy, rapid, distant),
+  дистанцию и пространство (close-up, distant, small room, large hall, outdoors, inside a car);
+- ambience — "ambience" или "room tone", ровный фон без резких событий; oneshot — одно событие без лишних хвостов;
+- не пиши "sound effect of", "SFX", "music", "melody", "song", "voice", "talking", "cinematic", "epic",
+  не перечисляй эмоции и не описывай изображение;
+- search — то же коротко, как ищут в библиотеке звуков: источник + действие ("glass shatter", "rain on window").
 ''')
-_add('musicPrompt', 'sound', 'Промпт музыки для Suno', '''Write a concise English Suno music generation prompt based on the story below.
-Return ONLY JSON {"musicPrompt":"..."}. Specify instrumental background score: no vocals,
-no lyrics, no spoken words. Interesting musical identity and subtle development, but restrained
-and supportive under narration, never attention-grabbing. Match the story's setting, emotional arc,
-pace and visual atmosphere with specific instrumentation and tempo. Avoid named artists,
-overpowering leads, dramatic drops and excessive percussion. Aim for a seamless background
-bed for the supplied duration. Do not compose notes, sound effects or executable code.
-''', 'К тексту добавляется JSON с сюжетом и таймингом. Ответ — JSON {"musicPrompt"}.')
+_add('sfxJsonFormat', 'sound', 'Звуковые эффекты · формат ответа (JSON)', '''Верни только JSON {"effects":[{"name":"Треск костра","time":12.4,"duration":6,"kind":"ambience",
+"prompt":"dry wood campfire crackling and popping, close, small embers hissing, quiet night forest",
+"search":"campfire crackle","category":"fire","volume":0.3,"fadeIn":1,"fadeOut":1.5,"pan":0,"cue":"c4",
+"reason":"герои греются у костра"}]} без пояснений.
+''', 'Для встроенного ИИ. Внешней нейросети («Экспорт») вместо этого отдаётся Markdown-формат ниже.')
+_add('sfxExportFormat', 'sound', 'Звуковые эффекты · формат ответа внешней нейросети', '''## Формат ответа
+Верни ТОЛЬКО Markdown в этом формате — его импортирует программа (кнопка «Импорт»). Одна секция на эффект:
+
+# SFX
+## SFX 1
+- name: Треск костра
+- time: 12.4
+- duration: 6
+- kind: ambience
+- prompt: dry wood campfire crackling and popping, close, small embers hissing, quiet night forest
+- search: campfire crackle
+- category: fire
+- volume: 0.3
+- fadeIn: 1
+- fadeOut: 1.5
+- pan: 0
+- cue: c4
+- reason: герои греются у костра
+
+## SFX 2
+…
+
+Время — секунды по итоговому таймлайну ролика (можно 12.4 или 0:12.4). Обязательны name, time, duration и prompt,
+остальные поля можно пропустить. Не добавляй пояснений до и после списка.
+''', 'Добавляется в конец Markdown-задачи «Экспорт» звуковых эффектов.')
+_add('musicPrompt', 'sound', 'Промпт музыки для Suno', '''You write settings for Suno (v4.5 or newer, Custom mode, Instrumental ON) for the background
+score of a short vertical video. The track sits UNDER a narrator: supportive, steady and never attention-grabbing.
+Use the story, setting, emotional arc, visual style and the author's wishes below.
+Return ONLY JSON {"style":"...","exclude":"...","title":"..."}:
+- style — the "Style of Music" field: 8–20 comma-separated English tags, at most 600 characters, in this order:
+  genre/subgenre; mood (2–3 words); tempo as a number like "72 BPM"; 2–4 concrete lead and texture instruments;
+  production/texture words (warm, intimate, airy, analog, lo-fi…); arrangement words such as "steady",
+  "sparse arrangement", "minimal percussion", "consistent energy"; and the tag "instrumental".
+  Positive descriptors only: never write "no …", "without …", "avoid …". Never name artists, bands, songs,
+  films, games or brands. Do not mention vocals, singers, lyrics, voices or a duration.
+- exclude — the "Exclude styles" field: 3–8 comma-separated things to keep out, always starting with
+  "vocals, choir, spoken word", then anything that would fight the narration (e.g. "heavy drums, bass drops, distorted guitar").
+- title — 2–5 English words, no quotes.
+Match energy to the story: calm and intimate for quiet stories, tense pulse for thrillers, playful for comedy;
+the music must stay in the background for the whole track.
+''', 'К тексту добавляется JSON с сюжетом, стилем и пожеланиями. Ответ — JSON {"style","exclude","title"}; '
+       'сервер убирает отрицания и имена из style и переносит их в exclude.')
 
 # --------------------------------------------------------------------------- #
 # Служебные

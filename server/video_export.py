@@ -237,7 +237,16 @@ def mix_audio(jid, payload):
             raise ValueError('Старый музыкальный проект: создайте новый вариант на шаге «Музыка и эффекты»')
         inputs.append({'file': 'music.wav', 'start': 0, 'volume': volume(project.get('musicVolume', .25))})
     effects = project.get('effects', [])
-    if effects:
+    import sound_fx
+    if effects and sound_fx.is_v2(project):
+        # Эффекты v2: клипы ElevenLabs / Freesound / встроенного синтеза из кэша части, недостающие создаются заново.
+        if not isinstance(effects, list) or len(effects) > 300:
+            raise ValueError('Слишком много эффектов')
+        mixed = sound_fx.mix_for_export(read(jid)['storyId'], payload['part'], project, payload.get('cues', []), duration,
+                                        target / 'effects.wav', check=lambda: checked(jid))
+        if mixed:
+            inputs.append({'file': 'effects.wav', 'start': 0, 'volume': volume(project.get('effectsVolume', .5))})
+    elif effects:
         if len(effects) > 200:
             raise ValueError('Слишком много эффектов')
         for e in effects:

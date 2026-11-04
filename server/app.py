@@ -36,6 +36,7 @@ import delegation
 import speech_speed
 import studio
 import audio_ai
+import sound_fx
 import video_export
 import agent_hub
 import content_profiles
@@ -78,6 +79,9 @@ def now() -> str:
 # --------------------------------------------------------------------------- #
 DEFAULT_SETTINGS = {
     "clodexApiKey": "",
+    # Звуковые эффекты: ElevenLabs Sound Effects (платные кредиты) и Freesound (бесплатный ключ); без ключей — встроенный синтез.
+    "elevenLabsApiKey": "",
+    "freesoundApiKey": "",
     "fishApiKey": "",
     "chatModel": "gpt-5.6-terra",
     "animModel": "claude-sonnet-5-5",
@@ -107,6 +111,8 @@ DEFAULT_SETTINGS = {
 }
 # Промпты: ключи настроек = ключи prompts.PROMPTS, значения по умолчанию — стандартные тексты.
 DEFAULT_SETTINGS.update(prompts.defaults())
+# Ключи никогда не уходят в браузер: только признак «задан».
+SECRET_SETTINGS = ("clodexApiKey", "fishApiKey", "elevenLabsApiKey", "freesoundApiKey")
 
 
 def load_settings() -> dict:
@@ -116,7 +122,8 @@ def load_settings() -> dict:
             data.update(json.loads(SETTINGS_PATH.read_text("utf-8")))
         except json.JSONDecodeError:
             pass
-    for env_key, field in (("CLODEX_API_KEY", "clodexApiKey"), ("API_FISH", "fishApiKey")):
+    for env_key, field in (("CLODEX_API_KEY", "clodexApiKey"), ("API_FISH", "fishApiKey"),
+                           ("ELEVENLABS_API_KEY", "elevenLabsApiKey"), ("FREESOUND_API_KEY", "freesoundApiKey")):
         if not data.get(field) and os.environ.get(env_key):
             data[field] = os.environ[env_key]
     return data
@@ -135,6 +142,7 @@ def get_settings() -> dict:
 
 # Позднее связывание: тесты и рабочий код подменяют get_settings, промпты читают актуальные настройки.
 prompts.configure(lambda: get_settings())
+sound_fx.configure(lambda: get_settings())
 
 
 def stored_settings(values: dict) -> dict:
@@ -1242,8 +1250,10 @@ class Handler(BaseHTTPRequestHandler):
             # ключи никогда не уходят в браузер — только признак наличия
             s["clodexKeySet"] = bool(s.get("clodexApiKey"))
             s["fishKeySet"] = bool(s.get("fishApiKey"))
-            s.pop("clodexApiKey", None)
-            s.pop("fishApiKey", None)
+            s["elevenLabsKeySet"] = bool(s.get("elevenLabsApiKey"))
+            s["freesoundKeySet"] = bool(s.get("freesoundApiKey"))
+            for secret in SECRET_SETTINGS:
+                s.pop(secret, None)
             s["fishModels"] = FISH_MODELS
             return self.ok(s)
         if path == "/api/voices":
@@ -1433,6 +1443,17 @@ class Handler(BaseHTTPRequestHandler):
                         settings.get('cueSpeech', {}).pop(str(aid), None)
                 store.x('UPDATE stories SET settings_json=?,updated_at=? WHERE id=?', (json.dumps(settings, ensure_ascii=False), now(), sid))
             return self.ok({'ok': True})
+        audio_sfx = re.fullmatch(r'/api/stories/(\d+)/audio-sfx/(\d+)/(plan|export|import|render)', path)
+        if audio_sfx:
+            sid, part, action = int(audio_sfx[1]), int(audio_sfx[2]), audio_sfx[3]
+            if not story_row(sid) or not 1 <= part <= 1000:
+                return self.fail(404, 'История или часть не найдена')
+            try:
+                if action == 'export':
+                    return self.ok(sound_fx.export(sys.modules[__name__], sid, part, data))
+                return self.json_out(202, sound_fx.start(sys.modules[__name__], sid, part, action, data))
+            except (ValueError, TypeError) as error:
+                return self.fail(400, str(error))
         audio_generate = re.fullmatch(r'/api/stories/(\d+)/audio-generate/(\d+)', path)
         if audio_generate:
             sid, part = map(int, audio_generate.groups())
@@ -1449,7 +1470,7 @@ class Handler(BaseHTTPRequestHandler):
             if not story_row(sid) or not 1 <= part <= 1000:
                 return self.fail(404, 'История или часть не найдена')
             project = data.get('project')
-            if not isinstance(project, dict) or len(json.dumps(project)) > 100000:
+            if not isinstance(project, dict) or len(json.dumps(project)) > 600000:
                 return self.fail(400, 'Некорректный аудиопроект')
             with store.lock:
                 settings = json.loads(story_row(sid)['settings_json'])
@@ -1618,14 +1639,19 @@ class Handler(BaseHTTPRequestHandler):
                     return self.fail(400, f'Некорректное значение {key}: допустимо {lo}–{hi}')
             if patch.get('sceneMinCount', s['sceneMinCount']) > patch.get('sceneMaxCount', s['sceneMaxCount']):
                 return self.fail(400, 'Минимум сцен не может превышать максимум')
-            for key_field in ("clodexApiKey", "fishApiKey"):
-                if key_field in patch and not str(patch[key_field]).strip():
-                    patch.pop(key_field)
+            for key_field in SECRET_SETTINGS:
+                if key_field in patch:
+                    if not isinstance(patch[key_field], str) or not patch[key_field].strip():
+                        patch.pop(key_field)
+                    else:
+                        patch[key_field] = patch[key_field].strip()
             saved = save_settings(patch)
             saved["clodexKeySet"] = bool(saved.get("clodexApiKey"))
             saved["fishKeySet"] = bool(saved.get("fishApiKey"))
-            saved.pop("clodexApiKey", None)
-            saved.pop("fishApiKey", None)
+            saved["elevenLabsKeySet"] = bool(saved.get("elevenLabsApiKey"))
+            saved["freesoundKeySet"] = bool(saved.get("freesoundApiKey"))
+            for secret in SECRET_SETTINGS:
+                saved.pop(secret, None)
             return self.ok({"ok": True, "settings": saved})
 
         if path == '/api/logs/clear':
@@ -1675,7 +1701,7 @@ class Handler(BaseHTTPRequestHandler):
             title = (data.get("title") or "Новая история").strip()
             cur = store.x(
                 "INSERT INTO stories(created_at,updated_at,title,settings_json) VALUES (?,?,?,?)",
-                (now(), now(), title, json.dumps(s, ensure_ascii=False)),
+                (now(), now(), title, json.dumps({k: v for k, v in s.items() if k not in SECRET_SETTINGS}, ensure_ascii=False)),
             )
             return self.ok({"id": cur.lastrowid})
 
@@ -2133,6 +2159,8 @@ def main():
     print(f"  БД:    {DB_PATH}")
     print(f"  CLODEX: {'задан' if s['clodexApiKey'] else 'НЕ ЗАДАН (нужен для генерации)'}")
     print(f"  FISH:   {'задан' if s['fishApiKey'] else 'НЕ ЗАДАН (нужен для озвучки)'}")
+    engines = [name for name, ok in (("ElevenLabs", s.get('elevenLabsApiKey')), ("Freesound", s.get('freesoundApiKey'))) if ok]
+    print(f"  Звуки:  {' + '.join(engines + ['встроенный синтез']) if engines else 'встроенный синтез (ключи ElevenLabs / Freesound не заданы)'}")
     print(f"  Модели: {s['chatModel']} (текст) · {s['animModel']} (анимация) · {s['fishModel']} (озвучка)")
     print("=" * 62)
     try:

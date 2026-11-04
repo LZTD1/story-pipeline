@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Story Studio</title>
-<link rel="stylesheet" href="/styles.css?v=6">
+<link rel="stylesheet" href="/styles.css?v=7">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>🎬</text></svg>">
 </head>
 <body>
@@ -341,7 +341,7 @@
     <section class="tab" data-tab="settings">
       <div class="panel-head">
         <h2>Настройки</h2>
-        <p>Ключи берутся из переменных окружения <code>CLODEX_API_KEY</code> и <code>API_FISH</code>. Поля ниже перекрывают их.</p>
+        <p>Ключи берутся из переменных окружения <code>CLODEX_API_KEY</code>, <code>API_FISH</code>, <code>ELEVENLABS_API_KEY</code> и <code>FREESOUND_API_KEY</code>. Поля ниже перекрывают их.</p>
       </div>
 
        <div class="settings-grid">
@@ -353,6 +353,11 @@
           <label class="field"><span>Fish Audio API ключ</span>
             <input type="password" id="setFishKey" placeholder="не задан" autocomplete="off"></label>
           <p id="keysHint" class="muted tiny"></p>
+          <label class="field"><span>ElevenLabs API ключ — звуковые эффекты по описанию</span>
+            <input type="password" id="setElevenKey" placeholder="не задан" autocomplete="off"></label>
+          <label class="field"><span>Freesound API ключ — реальные записи CC0 / CC BY</span>
+            <input type="password" id="setFreesoundKey" placeholder="не задан" autocomplete="off"></label>
+          <p id="sfxKeysHint" class="muted tiny">Без ключей эффекты создаёт встроенный синтез. Freesound — бесплатный ключ: <a href="https://freesound.org/apiv2/apply" target="_blank" rel="noopener noreferrer">freesound.org/apiv2/apply</a> (поле «Client secret/Api key»). ElevenLabs — платные кредиты: <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener noreferrer">API Keys</a>, доступ «Sound Effects».</p>
           <label class="field"><span>Модель текста (идеи, сценарий, голоса)</span>
             <select id="setChatModel"></select></label>
           <label class="field"><span>Модель анимации</span>
@@ -451,19 +456,19 @@
 </div>
 
 <script src="/studio-runtime.js?v=6"></script>
-<script src="/ui-kit.js?v=1"></script>
-<script src="/app.js?v=6"></script>
-<script src="/studio-ui.js?v=6"></script>
+<script src="/ui-kit.js?v=2"></script>
+<script src="/app.js?v=7"></script>
+<script src="/studio-ui.js?v=7"></script>
 <script src="/sound-synth.js"></script>
-<script src="/audio-timeline.js?v=6"></script>
+<script src="/audio-timeline.js?v=7"></script>
 <script src="/content-profile.js"></script>
-<script src="/audio-editor.js?v=6"></script>
-<script src="/export-client.js?v=7"></script>
+<script src="/audio-editor.js?v=7"></script>
+<script src="/export-client.js?v=8"></script>
 <script src="/model-picker.js?v=6"></script>
 <script src="/workspace-layout.js?v=6"></script>
-<script src="/speech-workflow.js?v=7"></script>
+<script src="/speech-workflow.js?v=8"></script>
 <script src="/stage-sort.js?v=2"></script>
 <script src="/library.js?v=1"></script>
-<script src="/navigation.js?v=2"></script>
+<script src="/navigation.js?v=3"></script>
 </body>
 </html>

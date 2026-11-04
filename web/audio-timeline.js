@@ -25,11 +25,37 @@
     for(const key of [...AUDIO_CACHE.keys()]){if(AUDIO_CACHE.size<=4)break;if(key!==url&&AUDIO_CACHE.get(key).state!=='loading')AUDIO_CACHE.delete(key);}
     return entry;
   }
+  // Клипы звуковых эффектов v2 (ElevenLabs / Freesound / встроенный синтез): маленькие файлы, свой кэш побольше.
+  const CLIP_CACHE=window.__studioClipCache||(window.__studioClipCache=new Map());
+  const isClipEffect=e=>!!e&&!e.layers&&!e.type&&!!(e.source?.preview||e.source?.clip);
+  // Короткую подложку браузер зацикливает: берём WAV — у MP3 есть паузы кодека на стыках петли.
+  const clipUrl=e=>{const s=e?.source||{};return (e?.kind==='ambience'&&s.clip&&(+s.length||0)<=40?s.clip:s.preview)||s.clip||'';};
+  window.sfxClipUrl=clipUrl;
+  function clipEntry(url){
+    let entry=CLIP_CACHE.get(url);
+    if(entry&&entry.state!=='error'){CLIP_CACHE.delete(url);CLIP_CACHE.set(url,entry);return entry;}
+    entry={state:'loading',buffer:null,error:''};CLIP_CACHE.set(url,entry);notifyAudio();
+    entry.promise=(async()=>{try{const r=await fetch(url);if(!r.ok)throw Error(`HTTP ${r.status}`);
+      const decoder=window.__studioAudioDecoder||(window.__studioAudioDecoder=new OfflineAudioContext(2,1,48000));
+      entry.buffer=await decoder.decodeAudioData(await r.arrayBuffer());entry.state='ready';return entry.buffer;}
+      catch(e){entry.state='error';entry.error=e.message||String(e);throw e;}
+      finally{notifyAudio();}})();
+    entry.promise.catch(()=>{});
+    for(const key of [...CLIP_CACHE.keys()]){if(CLIP_CACHE.size<=240)break;if(key!==url&&CLIP_CACHE.get(key).state!=='loading')CLIP_CACHE.delete(key);}
+    return entry;
+  }
+  window.sfxClipBuffer=e=>CLIP_CACHE.get(clipUrl(e))?.buffer||null;
   function stemState(url,fallback){if(!url)return {state:fallback};const entry=AUDIO_CACHE.get(url);return entry?{state:entry.state==='decoding'?'loading':entry.state,progress:entry.progress,error:entry.error}:{state:'loading',progress:0};}
   function sceneAudioStatus(){
     const project=window.audioProject?.()||{},track=project.variants?.find(v=>v.id===project.selected),count=(project.effects||[]).length;
     const music={...stemState(track?.audioUrl&&(track.previewUrl||track.audioUrl),track?'ready':'none'),name:track?.name||''};
-    const effects={...stemState(project.stems?.effectsUrl,count?'ready':'none'),count};
+    const clips=(project.effects||[]).filter(isClipEffect);
+    let effects;
+    if(!project.stems?.effectsUrl&&clips.length){
+      // Ошибка одного клипа не блокирует запуск: этот эффект просто не прозвучит.
+      const states=clips.map(e=>CLIP_CACHE.get(clipUrl(e))?.state||'loading');
+      effects={state:states.some(x=>x==='loading')?'loading':'ready',count,failed:states.filter(x=>x==='error').length};
+    }else effects={...stemState(project.stems?.effectsUrl,count?'ready':'none'),count};
     return {music,effects,pending:[music.state,effects.state].some(x=>x==='loading'||x==='error')};
   }
   window.sceneAudioStatus=sceneAudioStatus;
@@ -39,9 +65,12 @@
     const token=++revision,w=frame().contentWindow;
     if(!w?.STA_RENDER)return;
     installSound(w);
+    // STA_TIMELINE_FINAL: тайминг реплик окончательный (озвучки нет или ролик уже подогнан под неё) —
+    // к репликам можно привязывать звуковые эффекты.
+    w.STA_TIMELINE_FINAL=false;
     const original=S.cues.map(c=>({...c})),duration=Number(w.STA_DURATION)||Number($('#seek').max);
     const tracks=(S.story?.voiceTracks||[]).filter(t=>t.ok&&t.animId===S.viewedAnimId&&S.assign[t.cueKey]===t.voiceId);
-    if(!tracks.length)return;
+    if(!tracks.length){w.STA_TIMELINE_FINAL=true;return;}
     w.STA_TIMELINE_PENDING=true;
     $('#renderStatus').textContent=`Подгоняем анимацию под голос… Скорость речи ${String(S.story?.voiceSpeeds?.[String(S.viewedAnimId)]||1).replace('.',',')}×`;
     const ctx=new AudioContext();let retained=false;
@@ -100,7 +129,7 @@
           }
           ctx.resume().catch(e=>{$('#renderStatus').textContent='Не удалось включить аудио: '+e.message;pause();});
         }};
-      retained=true;
+      retained=true;w.STA_TIMELINE_FINAL=true;
       window.dispatchEvent(new CustomEvent('audio-timeline-ready',{detail:{cues}}));
       syncCues();renderCueList();
       $('#renderStatus').textContent=`Анимация подогнана под голос · ролик ${clockTime(duration+shift)}`;
@@ -114,7 +143,9 @@
     function init(){if(ctx)return;ctx=new AudioContext();ownsContext=true;connect();}
     function connect(target){dest=target||ctx.createMediaStreamDestination();music=ctx.createGain();effects=ctx.createGain();monitor=ctx.createGain();monitor.gain.value=target?0:1;monitor.connect(ctx.destination);for(const gain of [music,effects]){gain.connect(monitor);gain.connect(dest);}setVolumes(volumes);}
     const synthesized=new Map();
-    async function loadEffects(){const config=window.audioProject?.()||{};await Promise.all((config.effects||[]).filter(e=>e.layers).map(async e=>{const key=JSON.stringify(e);if(!synthesized.has(key))synthesized.set(key,StudioSoundSynth.render(e));try{await synthesized.get(key);}catch(error){synthesized.delete(key);throw error;}}));}
+    async function loadEffects(){const config=window.audioProject?.()||{};
+      await Promise.all((config.effects||[]).filter(isClipEffect).map(e=>clipEntry(clipUrl(e)).promise.catch(error=>console.warn('SFX clip:',e.name,error))));
+      await Promise.all((config.effects||[]).filter(e=>e.layers).map(async e=>{const key=JSON.stringify(e);if(!synthesized.has(key))synthesized.set(key,StudioSoundSynth.render(e));try{await synthesized.get(key);}catch(error){synthesized.delete(key);throw error;}}));}
     function stemUrls(){const project=window.audioProject?.()||{};const urls=[];const track=project.variants?.find(v=>v.id===project.selected);if(track?.audioUrl)urls.push(['music',track.previewUrl||track.audioUrl]);if(project.stems?.effectsUrl)urls.push(['effects',project.stems.effectsUrl]);return urls;}
     async function loadStems(){const urls=stemUrls();for(const key of ['music','effects'])if(!urls.some(([k])=>k===key))stemBuffers.delete(key);await Promise.all(urls.map(async([key,url])=>{try{stemBuffers.set(key,await audioEntry(url).promise);}catch(e){stemBuffers.delete(key);throw e;}}));}
     const preload=()=>Promise.all([loadStems(),loadEffects()]).finally(notifyAudio);
@@ -134,8 +165,29 @@
        if(stemBuffers.has('effects')){const source=ctx.createBufferSource(),gain=ctx.createGain(),buffer=stemBuffers.get('effects');source.buffer=buffer;gain.gain.value=1;source.connect(gain);gain.connect(effects);source.start(now,Math.max(0,t),Math.max(.01,buffer.duration-t));nodes.push(source);
         }else for(const effect of config.effects||[]){const length=effect.duration||.5;if(effect.time+length<=t||effect.time>=total)continue;
          if(effect.layers){const source=ctx.createBufferSource();source.buffer=await synthesized.get(JSON.stringify(effect));source.connect(effects);source.start(now+Math.max(0,effect.time-t),Math.max(0,t-effect.time));nodes.push(source);continue;}
+         if(!effect.type){if(isClipEffect(effect))scheduleClip(effect,t,now,total);continue;}
         const start=now+Math.max(0,effect.time-t),remaining=length-Math.max(0,t-effect.time),gain=ctx.createGain();gain.gain.setValueAtTime(.12*(effect.volume??1),start);gain.gain.exponentialRampToValueAtTime(.0001,start+remaining);gain.connect(effects);
         let source;if(['wind','hit','step'].includes(effect.type)){const buffer=ctx.createBuffer(1,Math.ceil(ctx.sampleRate*remaining),ctx.sampleRate),data=buffer.getChannelData(0);let seed=effect.id||1;for(let i=0;i<data.length;i++){seed=(seed*1664525+1013904223)>>>0;data[i]=(seed/4294967296*2-1)*.6;}source=ctx.createBufferSource();source.buffer=buffer;}else{source=ctx.createOscillator();source.type='sine';source.frequency.setValueAtTime(effect.type==='bell'?880:220,start);source.frequency.exponentialRampToValueAtTime(effect.type==='bell'?660:70,start+remaining);}source.connect(gain);source.start(start);source.stop(start+remaining);nodes.push(source);}
+    }
+    function scheduleClip(effect,t,now,total){
+      // Клип эффекта на общих аудиочасах: громкость = нормировка клипа × громкость эффекта, фейды и панорама как в экспорте.
+      const buffer=CLIP_CACHE.get(clipUrl(effect))?.buffer;if(!buffer)return;
+      const time=Number(effect.time)||0,length=Math.min(Number(effect.duration)||.5,total-time),skip=Math.max(0,t-time);
+      if(length<=.02||skip>=length)return;
+      const loop=effect.kind==='ambience'&&buffer.duration+.01<length;
+      if(!loop&&skip>=buffer.duration)return;
+      const node=ctx.createBufferSource(),gain=ctx.createGain(),pan=ctx.createStereoPanner?ctx.createStereoPanner():null;
+      node.buffer=buffer;node.loop=loop;
+      const peak=Math.max(0,(Number(effect.source.gain)||1)*(effect.volume??.5));
+      const fadeIn=Math.min(Number(effect.fadeIn)||0,length/2),fadeOut=Math.min(Number(effect.fadeOut)||0,length/2);
+      const level=x=>peak*Math.min(1,fadeIn>0?x/fadeIn:1,fadeOut>0?(length-x)/fadeOut:1);
+      const start=now+Math.max(0,time-t),end=start+(length-skip);
+      gain.gain.setValueAtTime(level(skip),start);
+      if(fadeIn>0&&skip<fadeIn)gain.gain.linearRampToValueAtTime(level(fadeIn),start+(fadeIn-skip));
+      if(fadeOut>0){const from=length-fadeOut;if(skip<from)gain.gain.setValueAtTime(level(from),start+(from-skip));gain.gain.linearRampToValueAtTime(0,end);}
+      node.connect(gain);
+      if(pan){pan.pan.value=Math.max(-1,Math.min(1,Number(effect.pan)||0));gain.connect(pan);pan.connect(effects);}else gain.connect(effects);
+      node.start(start,loop?skip%buffer.duration:skip);node.stop(end);nodes.push(node);
     }
     w.STA_AUDIO={play,pause,preload,ready:preload,pending:()=>sceneAudioStatus().pending,unlock:()=>{init();ctx.resume().catch(()=>{});},prepareExport,finishExport,seek:t=>{if(playing)return play(t);pause();},setVolumes,get stream(){return dest?.stream;},diagnostics:()=>({state:ctx?.state,musicVolume:volumes.music,effectsVolume:volumes.effects,musicLoaded:stemBuffers.has('music'),nodes:nodes.length})};
     updateSceneAudio();$('#sceneAudioHint').textContent='Музыка и эффекты добавляются только во вкладке «Аудио». Без выбранной дорожки музыка не звучит.';
