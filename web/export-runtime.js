@@ -37,6 +37,14 @@
     const a = args.length === 1 ? [args[0].a ?? 1, args[0].b ?? 0, args[0].c ?? 0, args[0].d ?? 1, args[0].e ?? 0, args[0].f ?? 0] : args;
     return transform.apply(this, a.map(v => v * 2));
   };
+  // getTransform() отдаёт логическую матрицу (без внутреннего 2×). Иначе сцена, которая
+  // запоминает матрицу (const BASE = g.getTransform()) и потом делает g.setTransform(BASE),
+  // получила бы 4× и в видео остался бы только левый верхний угол кадра.
+  const getTransform = CanvasRenderingContext2D.prototype.getTransform;
+  CanvasRenderingContext2D.prototype.getTransform = function() {
+    const m = getTransform.call(this);
+    return scaled.has(this.canvas) ? new DOMMatrix([m.a / 2, m.b / 2, m.c / 2, m.d / 2, m.e / 2, m.f / 2]) : m;
+  };
   CanvasRenderingContext2D.prototype.resetTransform = function() {
     return scaled.has(this.canvas) ? transform.call(this, 2, 0, 0, 2, 0, 0) : reset.call(this);
   };
