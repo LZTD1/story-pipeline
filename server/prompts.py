@@ -646,18 +646,35 @@ _add('sfxExportFormat', 'sound', 'Звуковые эффекты · форма�
 Время — секунды по итоговому таймлайну ролика (можно 12.4 или 0:12.4). Обязательны name, time, duration и prompt,
 остальные поля можно пропустить. Не добавляй пояснений до и после списка.
 ''', 'Добавляется в конец Markdown-задачи «Экспорт» звуковых эффектов.')
-_add('musicPrompt', 'sound', 'Промпт музыки для Suno', '''Write ONE prompt for Suno that generates the instrumental background music of a short vertical video.
-The track sits UNDER a narrator: supportive, steady and never attention-grabbing.
-Use the story, setting, emotional arc, visual style and the author's wishes below.
+_add('musicPrompt', 'sound', 'Промпт музыки для Suno', '''Write ONE prompt for Suno that generates the instrumental BACKGROUND BED of a vertical story video.
+The music plays quietly UNDER a narrator for the whole video (durationSeconds in the context, usually about 3 minutes).
+Its only job is to set the mood; the listener should barely notice it. If the music draws attention, it has failed.
+Use the story, setting, tone, visual style and the author's wishes below to choose the mood.
+
 Return ONLY JSON {"prompt":"..."}.
-"prompt" is a single English paragraph of 2–4 sentences, at most 900 characters, that describes the music itself:
-genre, mood, tempo in BPM, lead and texture instruments, production feel, and how the energy develops along the story.
-It must clearly say the track is instrumental, without vocals. Do not add a title, lists, field names, labels,
-quotes or explanations. Never name artists, bands, songs, films, games or brands, and do not mention a duration.
-Match energy to the story: calm and intimate for quiet stories, tense pulse for thrillers, playful for comedy;
-the music must stay in the background for the whole track.
-''', 'К тексту добавляется JSON с сюжетом, стилем и пожеланиями. Ответ — JSON {"prompt"}: один промпт музыки, '
-       'который копируется в Suno целиком.')
+"prompt" is a single English paragraph of 3–5 sentences, at most 900 characters, that describes the music itself.
+Always state all of these:
+- instrumental background / underscore music, no vocals, no choir, no spoken word;
+- a long continuous piece of about N minutes (N = durationSeconds rounded to whole minutes, at least 1) that
+  starts softly without an intro build-up and ends softly without a final climax;
+- low, even volume and narrow dynamics: no sudden loud hits, drops, stingers, risers, big crescendos,
+  booming drums or bass drops, no jump scares;
+- a simple, repetitive, unobtrusive texture: sustained pads, soft keys or light plucks; no catchy hook,
+  no prominent lead melody, no solos; sparse and warm, leaving the voice frequencies free;
+- slow or moderate tempo in BPM and the mood in one or two words.
+
+Mood follows the genre, but stays subtle:
+- horror, thriller, mystery: tension is welcome — low drones, slow quiet pulse, dark ambient textures —
+  but it stays quiet and steady, without loud hits or screeching;
+- drama, sad, nostalgic: soft and warm, gentle piano or strings, no swelling climax;
+- comedy, light, everyday: light and neutral, soft plucks or mellow keys, never bouncy or flashy;
+- facts, explainers, neutral stories: calm, neutral ambient bed with almost no emotion.
+Do not add tension, epic or dramatic energy unless the story clearly needs it.
+
+Do not add a title, lists, field names, labels, quotes or explanations.
+Never name artists, bands, songs, films, games or brands.
+''', 'К тексту добавляется JSON с сюжетом, стилем и пожеланиями. Ответ — JSON {"prompt"}: один промпт тихой фоновой '
+       'музыки на всю длину ролика, который копируется в Suno целиком.')
 
 # --------------------------------------------------------------------------- #
 # Служебные
