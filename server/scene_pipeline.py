@@ -75,8 +75,11 @@ def parse_plan(text, duration, max_duration=15, min_count=4, max_count=12):
     if not isinstance(plan, dict) or not isinstance(plan.get('concept'), str) or not isinstance(plan.get('styleBible'), str):
         raise ValueError('В плане нет концепции или style bible')
     scenes = plan.get('scenes')
-    if not isinstance(scenes, list) or not max(min_count, math.ceil(duration / max_duration)) <= len(scenes) <= max(max_count, math.ceil(duration / max_duration) + 1, min_count):
-        raise ValueError('Некорректное число сцен для длительности ролика')
+    low = max(min_count, math.ceil(duration / max_duration))
+    high = max(max_count, math.ceil(duration / max_duration) + 1, min_count)
+    if not isinstance(scenes, list) or not low <= len(scenes) <= high:
+        count = len(scenes) if isinstance(scenes, list) else 0
+        raise ValueError(f'В плане {count} сцен, а для ролика {sec(duration)} с нужно от {low} до {high}')
     previous = 0
     for index, scene in enumerate(scenes, 1):
         if not isinstance(scene, dict) or not all(isinstance(scene.get(k), str) and scene[k].strip() for k in ('title', 'direction')):
@@ -84,12 +87,38 @@ def parse_plan(text, duration, max_duration=15, min_count=4, max_count=12):
         a, b = scene.get('start'), scene.get('end')
         if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in (a, b)):
             raise ValueError('Некорректное время сцены')
-        if abs(a - previous) > .001 or not a < b <= duration + .001 or b - a > max_duration + .001:
-            raise ValueError(f'Сцена {index}: {a:g}–{b:g} с, длительность {b-a:.3f} с; предыдущая граница {previous:g} с, максимум {max_duration} с')
+        # Каждое правило — отдельное сообщение с точными числами: по общему тексту
+        # нельзя понять, какое условие нарушено (183.694 и 183.6935 выглядят одинаково).
+        if abs(a - previous) > .001:
+            raise ValueError(f'Сцена {index}: начало {sec(a)} с не совпадает с концом предыдущей сцены {sec(previous)} с')
+        if not a < b:
+            raise ValueError(f'Сцена {index}: конец {sec(b)} с не позже начала {sec(a)} с')
+        if b > duration + .001:
+            raise ValueError(f'Сцена {index}: конец {sec(b)} с позже конца ролика {sec(duration)} с')
+        if b - a > max_duration + .001:
+            raise ValueError(f'Сцена {index}: длительность {sec(b - a)} с больше максимума {sec(max_duration)} с')
         scene['start'] = previous
         previous = b
     if abs(previous - duration) > .001:
-        raise ValueError('План не покрывает всю длительность')
+        raise ValueError(f'Последняя сцена заканчивается в {sec(previous)} с, а ролик длится {sec(duration)} с')
+    return plan
+
+
+def sec(value):
+    """Секунды для сообщений: до 6 знаков после запятой, без хвостовых нулей."""
+    return f'{value:.6f}'.rstrip('0').rstrip('.')
+
+
+def fit_plan(plan, old, new):
+    """Пропорционально растянуть таймлайн плана с длительности old на new (озвучка изменилась после экспорта)."""
+    factor = new / old
+    scenes = plan['scenes']
+    for i, scene in enumerate(scenes):
+        scene['start'] = scenes[i - 1]['end'] if i else 0
+        scene['end'] = new if i == len(scenes) - 1 else round(scene['end'] * factor, 6)
+        for beat in scene.get('beats') or []:
+            if isinstance(beat, dict) and isinstance(beat.get('time'), (int, float)) and not isinstance(beat['time'], bool):
+                beat['time'] = round(beat['time'] * factor, 3)
     return plan
 
 

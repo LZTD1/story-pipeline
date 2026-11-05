@@ -121,6 +121,24 @@ def parse_package(text):
     return meta, plan, scenes
 
 
+def fit_imported_plan(plan_text, planned, duration, limits, error):
+    """План из пакета не сошёлся с текущей длительностью. Если он корректен для длительности
+    на момент экспорта (озвучка с тех пор изменилась), растягиваем его под текущую."""
+    if not planned or abs(planned - duration) <= .001:
+        raise ValueError(f'План пакета не прошёл проверку: {error}') from error
+    try:
+        plan = scene_pipeline.parse_plan(plan_text, planned, *limits)
+    except ValueError:
+        raise ValueError(f'План пакета не прошёл проверку: {error}') from error
+    fitted = scene_pipeline.fit_plan(plan, planned, duration)
+    try:
+        return scene_pipeline.parse_plan(json.dumps(fitted, ensure_ascii=False), duration, *limits)
+    except ValueError as fit_error:
+        raise ValueError(f'План рассчитан на {scene_pipeline.sec(planned)} с, а текущая озвучка длится '
+                         f'{scene_pipeline.sec(duration)} с; подогнать сцены не удалось ({fit_error}). '
+                         'Экспортируйте задачу заново') from fit_error
+
+
 def import_package(api, sid, part, data):
     text = data.get('text')
     if not isinstance(text, str) or not text.strip():
@@ -129,7 +147,7 @@ def import_package(api, sid, part, data):
         raise ValueError('Пакет больше 5 МБ')
     meta, plan_text, scene_texts = parse_package(text)
     row, options, mode, source = prepare(api, sid, part, data)
-    warning = ''
+    warning, planned = '', None
     if meta:
         if meta.get('story') not in (None, sid):
             raise ValueError('Пакет создан для другого проекта. Откройте его или экспортируйте задачу заново')
@@ -144,14 +162,19 @@ def import_package(api, sid, part, data):
             warning = ('Озвучка изменилась после экспорта задачи. Ролик собран под текущую озвучку; '
                        'если движение не совпадает с репликами, экспортируйте задачу заново')
         duration = meta.get('duration')
-        if (mode == 'animation-first' and isinstance(duration, (int, float)) and not isinstance(duration, bool)
+        if (isinstance(duration, (int, float)) and not isinstance(duration, bool)
                 and math.isfinite(duration) and 1 <= duration <= 3600):
-            source['duration'] = float(duration)
+            planned = float(duration)
+            if mode == 'animation-first':
+                source['duration'] = planned
     limits = scene_pipeline.plan_limits(source)
     try:
         plan = scene_pipeline.parse_plan(plan_text, source['duration'], *limits)
     except ValueError as error:
-        raise ValueError(f'План пакета не прошёл проверку: {error}') from error
+        plan = fit_imported_plan(plan_text, planned, source['duration'], limits, error)
+        warning = ' '.join(filter(None, [warning, (
+            f'План рассчитан на {scene_pipeline.sec(planned)} с, а текущая озвучка длится '
+            f'{scene_pipeline.sec(source["duration"])} с — границы сцен растянуты под неё.')]))
     cues = scene_pipeline.job_cues(options, source, api)
     steps = [{'title': 'Режиссёрский план · импорт', 'status': 'done', 'message': 'План получен из внешней нейросети.'}]
     results, problems = {}, []

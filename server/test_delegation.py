@@ -100,11 +100,40 @@ class DelegationTests(unittest.TestCase):
             self.assertIn('"speech": "speech-v2"', text)
             self.assertIn('сначала озвучка', text)
             self.assertIn('ОЗВУЧКА УЖЕ ГОТОВА', text)
-            with self.assertRaisesRegex(ValueError, 'Озвучка изменилась'):
-                delegation.import_package(app, 1, 1, {'text': package(self.meta(workflow='voice-first', speech='speech-v1'))})
             job = delegation.import_package(app, 1, 1, {'text': package(self.meta(workflow='voice-first', speech='speech-v2'))})
+            self.assertEqual(job['importWarning'], '')
+            self.jobs.clear()
+            # Озвучка изменилась после экспорта — импорт не блокируется, только предупреждение.
+            stale = delegation.import_package(app, 1, 1, {'text': package(self.meta(workflow='voice-first', speech='speech-v1'))})
+            self.assertIn('Озвучка изменилась', stale['importWarning'])
         self.assertEqual(job['status'], 'done', job.get('message'))
         self.assertEqual(job['cues'], cues)
+
+    def test_plan_for_old_speech_duration_is_fitted(self):
+        cues = [{'key': 'c1', 'text': 'Первая реплика.', 'start': 0, 'end': 30}, {'key': 'c2', 'text': 'Вторая реплика.', 'start': 30, 'end': 57}]
+        shot = {'cues': cues, 'duration': 57.5, 'fingerprint': 'speech-v2', 'tracks': []}
+        row = {'id': 1, 'title': 'Тест', 'settings_json': json.dumps({'workflowMode': 'voice-first'})}
+        with patch.object(app, 'story_row', return_value=row), patch.object(delegation.voice_first, 'snapshot', return_value=shot), \
+                patch.object(delegation.voice_first, 'attach'):
+            # План на 60 с (старая озвучка), сейчас озвучка 57.5 с: сцены растягиваются, импорт проходит.
+            job = delegation.import_package(app, 1, 1, {'text': package(self.meta(workflow='voice-first', speech='speech-v1'))})
+            self.assertEqual(job['plan']['scenes'][-1]['end'], 57.5)
+            self.assertIn('растянуты', job['importWarning'])
+            self.jobs.clear()
+            # Без метки длительности подгонять не к чему — понятная ошибка с точными числами.
+            with self.assertRaisesRegex(ValueError, 'позже конца ролика 57.5 с'):
+                delegation.import_package(app, 1, 1, {'text': package('')})
+        self.assertEqual(job['status'], 'done', job.get('message'))
+
+    def test_plan_errors_name_the_rule(self):
+        plan = sample_plan()
+        plan['scenes'][-1]['end'] = 60.5
+        with self.assertRaisesRegex(ValueError, 'Сцена 4: конец 60.5 с позже конца ролика 60 с'):
+            delegation.scene_pipeline.parse_plan(json.dumps(plan), 60)
+        plan = sample_plan()
+        plan['scenes'][1]['start'] = 14
+        with self.assertRaisesRegex(ValueError, 'Сцена 2: начало 14 с не совпадает с концом предыдущей сцены 15 с'):
+            delegation.scene_pipeline.parse_plan(json.dumps(plan), 60)
 
 if __name__ == '__main__':
     unittest.main()
