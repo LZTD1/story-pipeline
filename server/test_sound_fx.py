@@ -69,7 +69,7 @@ class EngineCase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         patches = [mock.patch.object(sound_fx, 'AUDIO_ROOT', Path(self.tmp.name)),
                    mock.patch.object(sound_fx, '_loader', lambda: {}),
-                   mock.patch.dict(os.environ, {'ELEVENLABS_API_KEY': '', 'FREESOUND_API_KEY': ''})]
+                   mock.patch.dict(os.environ, {'FREESOUND_API_KEY': ''})]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -268,55 +268,18 @@ class EngineTests(EngineCase):
     def http_error(code, body):
         return urllib.error.HTTPError('https://api.example', code, 'error', {}, io.BytesIO(json.dumps(body).encode()))
 
-    def test_elevenlabs_request_cache_and_reuse(self):
-        calls = []
-
-        def http(url, **kw):
-            calls.append((url, kw))
-            return self.mp3
-
-        effect = self.effect(kind='ambience', duration=45, prompt='quiet night forest ambience, distant owl')
-        with mock.patch.object(sound_fx, '_http', http):
-            source = sound_fx.ensure(1, 1, effect, 'auto', {'elevenlabs': 'el-key', 'freesound': ''})
-            body = json.loads(calls[0][1]['body'])
-            self.assertEqual((body['duration_seconds'], body['loop'], body['model_id']), (20.0, True, 'eleven_text_to_sound_v2'))
-            self.assertEqual(calls[0][1]['headers']['xi-api-key'], 'el-key')
-            self.assertEqual(source['engine'], 'elevenlabs')
-            self.assertNotIn('fallback', source)
-            folder = sound_fx.cache_dir(1, 1)
-            for ext in ('wav', 'mp3', 'json'):
-                self.assertTrue((folder / f'{source["key"]}.{ext}').is_file())
-            self.assertTrue(sound_fx.CLIP_URL.fullmatch(source['clip']))
-            # Громкость, время и фейды не меняют звук — клип берётся из кэша без нового запроса.
-            again = sound_fx.ensure(1, 1, dict(effect, volume=.9, time=3, source=source), 'auto', {'elevenlabs': 'el-key', 'freesound': ''})
-            self.assertEqual((again['key'], len(calls)), (source['key'], 1))
-            sound_fx.ensure(1, 1, dict(effect, prompt='heavy rain on a tin roof', source=source), 'auto', {'elevenlabs': 'el-key', 'freesound': ''})
-            self.assertEqual(len(calls), 2)
-
-    def test_elevenlabs_bad_key_falls_back_once(self):
-        calls = []
-
-        def http(url, **kw):
-            calls.append(url)
-            raise self.http_error(401, {'detail': {'status': 'invalid_api_key', 'message': 'Invalid API key'}})
-
-        disabled, k = {}, {'elevenlabs': 'bad', 'freesound': ''}
-        with mock.patch.object(sound_fx, '_http', http):
-            first = sound_fx.ensure(1, 1, self.effect(), 'elevenlabs', k, disabled)
-            second = sound_fx.ensure(1, 1, self.effect(name='Шаги', prompt='footsteps on snow', search='snow footsteps'), 'elevenlabs', k, disabled)
-        self.assertEqual(len(calls), 1)  # ключ отключён до конца задачи
-        for source in (first, second):
-            self.assertEqual(source['engine'], 'procedural')
-            self.assertTrue(source['fallback'])
-            self.assertIn('invalid_api_key', source['error'])
-        self.assertIn('elevenlabs', disabled)
+    def test_old_elevenlabs_source_is_recreated(self):
+        old = {'engine': 'elevenlabs', 'key': 'deadbeef', 'clip': '/audio/1/1/fx/deadbeef.mp3'}
+        source = sound_fx.ensure(1, 1, dict(self.effect(), source=old), 'auto', {'freesound': ''})
+        self.assertEqual(source['engine'], 'procedural')
+        self.assertNotEqual(source['key'], 'deadbeef')
 
     def test_missing_key_uses_synthesis_with_hint(self):
-        source = sound_fx.ensure(1, 1, self.effect(), 'freesound', {'elevenlabs': '', 'freesound': ''})
+        source = sound_fx.ensure(1, 1, self.effect(), 'freesound', {'freesound': ''})
         self.assertEqual(source['engine'], 'procedural')
         self.assertTrue(source['fallback'])
         self.assertIn('не задан API-ключ', source['error'])
-        plain = sound_fx.ensure(1, 1, self.effect(), 'auto', {'elevenlabs': '', 'freesound': ''})
+        plain = sound_fx.ensure(1, 1, self.effect(), 'auto', {'freesound': ''})
         self.assertNotIn('fallback', plain)
 
     def test_freesound_prefers_cc0_and_keeps_attribution(self):
@@ -342,7 +305,7 @@ class EngineTests(EngineCase):
             fetched.append(url)
             return self.mp3
 
-        k = {'elevenlabs': '', 'freesound': 'fs-key'}
+        k = {'freesound': 'fs-key'}
         with mock.patch.object(sound_fx, '_http', http):
             zero = sound_fx.ensure(1, 1, self.effect(), 'auto', k)
             by = sound_fx.ensure(1, 1, self.effect(variant=1), 'auto', k)
@@ -361,8 +324,6 @@ class EngineTests(EngineCase):
         self.assertAlmostEqual(sound_fx.mix_gain({'mean': -40, 'peak': -1}, 'ambience'), 10 ** (7 / 20), places=3)
         self.assertAlmostEqual(sound_fx.mix_gain({'mean': -10, 'peak': -1}, 'oneshot'), 10 ** (-6 / 20), places=3)
         self.assertEqual(sound_fx.mix_gain({'mean': -30, 'peak': -1}, 'oneshot'), 1.0)
-        self.assertEqual([sound_fx.eleven_length({'kind': 'ambience', 'duration': d}) for d in (3, 12.3, 45)], [5, 13, 20])
-        self.assertEqual([sound_fx.eleven_length({'kind': 'oneshot', 'duration': d}) for d in (.2, 1.2, 15)], [.5, 1.5, 15])
 
 
 class MixTests(EngineCase):
@@ -473,7 +434,7 @@ class JobTests(EngineCase):
 class SunoTests(unittest.TestCase):
     def test_music_job_sends_story_context(self):
         import types
-        reply = 'Вот настройки: {"style": "warm acoustic folk, calm, 70 BPM, fingerpicked guitar, no drums", "exclude": "heavy drums", "title": "Night Fire"}'
+        reply = 'Вот промпт: {"prompt": "Instrumental warm acoustic folk, calm, 70 BPM, fingerpicked guitar, soft crackle of a night fire"}'
         api = FakeApi(reply)
         api.studio = types.SimpleNamespace(decode=json.loads)
         job = audio_ai.start(api, 1, 1, {'mode': 'music-prompt', 'animationId': 7, 'duration': 10, 'direction': 'спокойно'})
@@ -483,8 +444,8 @@ class SunoTests(unittest.TestCase):
             time.sleep(.05)
         done = audio_ai.JOBS[job['id']]
         self.assertEqual(done['status'], 'done', done.get('message'))
-        self.assertEqual(done['result']['suno'], {'style': 'warm acoustic folk, calm, 70 BPM, fingerpicked guitar, instrumental',
-                                                  'exclude': 'vocals, choir, spoken word, drums, heavy drums', 'title': 'Night Fire'})
+        text = 'Instrumental warm acoustic folk, calm, 70 BPM, fingerpicked guitar, soft crackle of a night fire'
+        self.assertEqual(done['result'], {'musicPrompt': text, 'suno': {'style': text}})
         self.assertEqual(done['result']['musicPrompt'], done['result']['suno']['style'])
         context = json.loads(api.calls[0][0][0]['content'].split('\n\n', 1)[1].rsplit('\n\n', 1)[-1])
         self.assertEqual((context['title'], context['durationSeconds'], context['wishes']), ('Ночной лес', 10, 'спокойно'))
@@ -511,7 +472,13 @@ class SunoTests(unittest.TestCase):
             time.sleep(.05)
         done = audio_ai.JOBS[job['id']]
         self.assertEqual(done['status'], 'done', done.get('message'))
-        self.assertEqual(done['result']['suno']['style'], 'Calm cinematic ambient, soft piano, warm strings, 70 BPM, instrumental')
+        self.assertEqual(done['result']['musicPrompt'], 'Instrumental. Calm cinematic ambient, soft piano, warm strings, 70 BPM, no vocals')
+
+    def test_music_prompt_cleanup_and_limit(self):
+        self.assertEqual(audio_ai.music_prompt({'prompt': '  "**Dreamy** lo-fi piano, instrumental"  '}), 'Dreamy lo-fi piano, instrumental')
+        self.assertLessEqual(len(audio_ai.music_prompt({'prompt': 'calm ' * 500})), audio_ai.PROMPT_LIMIT)
+        with self.assertRaises(ValueError):
+            audio_ai.music_prompt({'prompt': 'short'})
 
     def test_limits_and_defaults(self):
         suno = audio_ai.suno_fields({'style': ', '.join(f'texture {i}' for i in range(400))})

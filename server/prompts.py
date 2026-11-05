@@ -317,6 +317,8 @@ _add('scenePlanPrompt', 'scenes', 'Режиссёрский план (JSON)', ''
 "continuity":"позы, опоры и позиции предметов на входе и выходе"}]}
 Разбей ролик на {min_scenes}–{max_scenes} последовательных коротких сцен, каждая не длиннее {max_duration} секунд.
 Первый start=0, последний end={duration}, никаких пробелов или пересечений.
+Повторяй структуру примера ТОЧНО: "styleBible" — одна строка текста, не объект и не массив;
+в beats ключи только "time" и "action" (не "t", не "at"); другие ключи не переименовывай.
 Генерация будет идти ПО ОДНОЙ сцене отдельными ответами в этом диалоге.
 Для каждой сцены дай 3–5 beats с локальным временем внутри её длительности.
 Не растягивай неподвижную позу на 12 секунд: событие развивается через жест, контакт,
@@ -342,6 +344,11 @@ p — её нормированный прогресс 0..1; env={time: глоб
 сложные плоские силуэты можно задать inline SVG path-данными и рисовать в Canvas.
 Three.js/WebGL не подключай: bundle отсутствует, внешние скрипты запрещены. Никаких внешних переменных,
 window/document, загрузок, таймеров, eval, случайности Math.random, отдельных canvas и звука.
+Код проверяется на необъявленные имена. Доступны только g, t, p, env и встроенные объекты JavaScript
+(Math, Number, Array, Object, JSON, parseFloat). Браузерные имена НЕДОСТУПНЫ: Path2D, Image, DOMMatrix,
+OffscreenCanvas, requestAnimationFrame, performance — сцена с ними не пройдёт проверку.
+SVG path-данные не передавай в Path2D: разбирай их вручную в g.moveTo / g.lineTo / g.quadraticCurveTo /
+g.bezierCurveTo / g.closePath. Перед ответом проверь, что каждое имя объявлено внутри функции.
 Внешность персонажей и их главные атрибуты бери ТОЛЬКО из styleBible плана: те же пропорции, лицо,
 причёска, одежда, цвета #RRGGBB и предметы на той же стороне тела, что и в других сценах. Объяви их
 константами в начале функции и не добавляй, не убирай и не перекрашивай атрибуты без указания сценария.
@@ -434,11 +441,16 @@ _add('delegateIntroPrompt', 'delegate', 'Экспорт · задание аге
 2. Режиссёрский план. Выполни промпт из раздела «Шаг 1». Получи JSON плана.
 3. Проверь план по критериям: первая сцена start=0, последняя end={duration}, сцены идут без пропусков
    и пересечений, каждая не длиннее {max_duration} с, сцен от {min_scenes} до {max_scenes}; есть concept,
-   styleBible с листом персонажей и у каждой сцены title, direction и beats. Если что-то не так —
-   выполни промпт «Исправление плана» и проверь снова.
+   styleBible с листом персонажей и у каждой сцены title, direction и beats. Формат — точно как в шаблоне:
+   "styleBible" — ОДНА СТРОКА (не объект и не массив), в beats ключи "time" и "action" (не "t").
+   Если что-то не так — выполни промпт «Исправление плана» и проверь снова.
 4. Сцены. Для КАЖДОЙ сцены плана по порядку выполни промпт из раздела «Шаг 2», подставив номер сцены,
    JSON этой сцены из плана и реплики из таблицы «Реплики», которые пересекаются с её интервалом.
    Ответ на каждую сцену — одна функция function(g,t,p,env){...}.
+   Перед тем как принять сцену, проверь код на внешние имена: разрешены только g, t, p, env, объявленные
+   внутри функции имена и встроенные объекты JavaScript (Math, Number, Array, Object, JSON, parseFloat).
+   Path2D, Image, DOMMatrix, OffscreenCanvas, window, document и другие имена браузера приложение отклонит,
+   даже если в твоём браузере код рисуется. SVG path разбирай вручную в moveTo/lineTo/quadraticCurveTo/bezierCurveTo.
 5. Перепроверка (рекомендуется). После каждой сцены выполни «Ревью сцены»; если есть замечания —
    «Доработка сцены» (не больше 4 циклов на сцену). Сверь внешность персонажей со styleBible.
 6. Собери все результаты в «Пакет анимации» и верни его целиком, без сокращений и пропусков.
@@ -473,6 +485,8 @@ function(g,t,p,env){ ...полный код сцены 2... }
 ```
 ````
 Раздел SCENE N нужен для каждой сцены плана, нумерация с 1 по порядку плана.
+Перед отправкой сверь пакет: в PLAN "styleBible" — строка, в beats ключ "time"; в каждой SCENE нет Path2D,
+Image, DOMMatrix и других внешних имён.
 Не добавляй HTML, плеер, субтитры и звук: приложение соберёт ролик само.
 Не сокращай код многоточиями и не пиши «аналогично предыдущей сцене».''', '{meta} — служебная строка задачи')
 _add('delegateImportReviewNote', 'delegate', 'Импорт · отметка о проверке сцены',
@@ -550,8 +564,8 @@ _add('studioMotionFixPrompt', 'studio', 'Таймлайн движения · и
 # --------------------------------------------------------------------------- #
 _add('sfxPlanPrompt', 'sound', 'Звуковые эффекты · лист эффектов', '''Ты — звукорежиссёр (foley и sound design) короткого вертикального ролика.
 Составь лист звуковых эффектов: какие РЕАЛИСТИЧНЫЕ звуки, в какой момент и сколько они звучат.
-Звук каждого эффекта потом создаёт генератор звуковых эффектов по английскому описанию (ElevenLabs Sound Effects)
-или находит реальную запись в библиотеке Freesound. Поэтому описывай звук так, как его назвал бы звукорежиссёр
+Звук каждого эффекта потом находит реальную запись в библиотеке Freesound по английскому описанию
+или создаёт встроенный синтез. Поэтому описывай звук так, как его назвал бы звукорежиссёр
 на записи: источник, материал, действие, дистанция, пространство — а не синтезатор, эмоцию или картинку.
 
 Что озвучивать:
@@ -632,23 +646,18 @@ _add('sfxExportFormat', 'sound', 'Звуковые эффекты · форма�
 Время — секунды по итоговому таймлайну ролика (можно 12.4 или 0:12.4). Обязательны name, time, duration и prompt,
 остальные поля можно пропустить. Не добавляй пояснений до и после списка.
 ''', 'Добавляется в конец Markdown-задачи «Экспорт» звуковых эффектов.')
-_add('musicPrompt', 'sound', 'Промпт музыки для Suno', '''You write settings for Suno (v4.5 or newer, Custom mode, Instrumental ON) for the background
-score of a short vertical video. The track sits UNDER a narrator: supportive, steady and never attention-grabbing.
+_add('musicPrompt', 'sound', 'Промпт музыки для Suno', '''Write ONE prompt for Suno that generates the instrumental background music of a short vertical video.
+The track sits UNDER a narrator: supportive, steady and never attention-grabbing.
 Use the story, setting, emotional arc, visual style and the author's wishes below.
-Return ONLY JSON {"style":"...","exclude":"...","title":"..."}:
-- style — the "Style of Music" field: 8–20 comma-separated English tags, at most 600 characters, in this order:
-  genre/subgenre; mood (2–3 words); tempo as a number like "72 BPM"; 2–4 concrete lead and texture instruments;
-  production/texture words (warm, intimate, airy, analog, lo-fi…); arrangement words such as "steady",
-  "sparse arrangement", "minimal percussion", "consistent energy"; and the tag "instrumental".
-  Positive descriptors only: never write "no …", "without …", "avoid …". Never name artists, bands, songs,
-  films, games or brands. Do not mention vocals, singers, lyrics, voices or a duration.
-- exclude — the "Exclude styles" field: 3–8 comma-separated things to keep out, always starting with
-  "vocals, choir, spoken word", then anything that would fight the narration (e.g. "heavy drums, bass drops, distorted guitar").
-- title — 2–5 English words, no quotes.
+Return ONLY JSON {"prompt":"..."}.
+"prompt" is a single English paragraph of 2–4 sentences, at most 900 characters, that describes the music itself:
+genre, mood, tempo in BPM, lead and texture instruments, production feel, and how the energy develops along the story.
+It must clearly say the track is instrumental, without vocals. Do not add a title, lists, field names, labels,
+quotes or explanations. Never name artists, bands, songs, films, games or brands, and do not mention a duration.
 Match energy to the story: calm and intimate for quiet stories, tense pulse for thrillers, playful for comedy;
 the music must stay in the background for the whole track.
-''', 'К тексту добавляется JSON с сюжетом, стилем и пожеланиями. Ответ — JSON {"style","exclude","title"}; '
-       'сервер убирает отрицания и имена из style и переносит их в exclude.')
+''', 'К тексту добавляется JSON с сюжетом, стилем и пожеланиями. Ответ — JSON {"prompt"}: один промпт музыки, '
+       'который копируется в Suno целиком.')
 
 # --------------------------------------------------------------------------- #
 # Служебные

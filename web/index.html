@@ -120,6 +120,7 @@
             <label class="field"><span id="partDescriptionLabel">Пожелания к части 1 · необязательно</span><textarea id="scriptDetails" rows="3" maxlength="12000" placeholder="Что должно произойти в этой части? Персонажи, события, настроение…"></textarea></label>
             <div class="two-col part-length"><label class="field"><span>Слов от</span><input id="partMinWords" type="number" min="50" max="600" value="120"></label><label class="field"><span>до</span><input id="partMaxWords" type="number" min="50" max="600" value="180"></label></div>
             <button id="btnGenScript" class="btn btn-primary">Написать часть 1</button>
+            <button id="btnAddScriptManual" type="button" class="btn btn-ghost" title="Добавить часть своим текстом, без ИИ">Добавить вручную</button>
             <div id="scriptProgress" class="generation-progress" hidden>
               <div class="generation-progress-head"><b id="scriptProgressTitle">Сценарий</b><span id="scriptProgressPercent">0%</span></div>
               <div class="render-progress"><div id="scriptProgressBar"></div></div>
@@ -209,6 +210,7 @@
           <label id="animationReferenceField" class="field" hidden><span>Выбор референса</span><select id="animationReference"><option value="voice-from-train">Голос из поезда</option></select></label>
           <span id="animationReferenceHint" class="muted tiny"></span>
         </div>
+        <p id="importWarning" class="setup-warning" role="status" hidden></p>
         <p id="motionStyleHint" class="muted tiny" role="status"></p>
            <p class="muted tiny">Анимация создаётся в выбранном визуальном стиле. После генерации её можно просмотреть, озвучить и экспортировать.</p>
         <div id="animProgress" class="generation-progress" hidden>
@@ -341,7 +343,7 @@
     <section class="tab" data-tab="settings">
       <div class="panel-head">
         <h2>Настройки</h2>
-        <p>Ключи берутся из переменных окружения <code>CLODEX_API_KEY</code>, <code>API_FISH</code>, <code>ELEVENLABS_API_KEY</code> и <code>FREESOUND_API_KEY</code>. Поля ниже перекрывают их.</p>
+        <p>Ключи берутся из переменных окружения <code>CLODEX_API_KEY</code>, <code>API_FISH</code> и <code>FREESOUND_API_KEY</code>. Поля ниже перекрывают их.</p>
       </div>
 
        <div class="settings-grid">
@@ -353,11 +355,9 @@
           <label class="field"><span>Fish Audio API ключ</span>
             <input type="password" id="setFishKey" placeholder="не задан" autocomplete="off"></label>
           <p id="keysHint" class="muted tiny"></p>
-          <label class="field"><span>ElevenLabs API ключ — звуковые эффекты по описанию</span>
-            <input type="password" id="setElevenKey" placeholder="не задан" autocomplete="off"></label>
           <label class="field"><span>Freesound API ключ — реальные записи CC0 / CC BY</span>
             <input type="password" id="setFreesoundKey" placeholder="не задан" autocomplete="off"></label>
-          <p id="sfxKeysHint" class="muted tiny">Без ключей эффекты создаёт встроенный синтез. Freesound — бесплатный ключ: <a href="https://freesound.org/apiv2/apply" target="_blank" rel="noopener noreferrer">freesound.org/apiv2/apply</a> (поле «Client secret/Api key»). ElevenLabs — платные кредиты: <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener noreferrer">API Keys</a>, доступ «Sound Effects».</p>
+          <p id="sfxKeysHint" class="muted tiny">Без ключа эффекты создаёт встроенный синтез. Freesound — бесплатный ключ: <a href="https://freesound.org/apiv2/apply" target="_blank" rel="noopener noreferrer">freesound.org/apiv2/apply</a> (поле «Client secret/Api key»).</p>
           <label class="field"><span>Модель текста (идеи, сценарий, голоса)</span>
             <select id="setChatModel"></select></label>
           <label class="field"><span>Модель анимации</span>

@@ -129,6 +129,7 @@ def import_package(api, sid, part, data):
         raise ValueError('Пакет больше 5 МБ')
     meta, plan_text, scene_texts = parse_package(text)
     row, options, mode, source = prepare(api, sid, part, data)
+    warning = ''
     if meta:
         if meta.get('story') not in (None, sid):
             raise ValueError('Пакет создан для другого проекта. Откройте его или экспортируйте задачу заново')
@@ -139,7 +140,9 @@ def import_package(api, sid, part, data):
                              f"«{WORKFLOWS[mode]}». Верните порядок этапов или экспортируйте задачу заново")
         speech = (options.get('speechSnapshot') or {}).get('fingerprint')
         if meta.get('speech') and speech and meta['speech'] != speech:
-            raise ValueError('Озвучка изменилась после экспорта задачи. Экспортируйте задачу заново')
+            # Не блокируем импорт: сцены собираются под текущую озвучку, автор только получает предупреждение.
+            warning = ('Озвучка изменилась после экспорта задачи. Ролик собран под текущую озвучку; '
+                       'если движение не совпадает с репликами, экспортируйте задачу заново')
         duration = meta.get('duration')
         if (mode == 'animation-first' and isinstance(duration, (int, float)) and not isinstance(duration, bool)
                 and math.isfinite(duration) and 1 <= duration <= 3600):
@@ -182,7 +185,7 @@ def import_package(api, sid, part, data):
            'input': source, 'plan': plan, 'storyboard': json.dumps(plan, ensure_ascii=False, indent=2),
            'cues': cues, 'steps': steps, 'sceneResults': results, 'sceneCodes': prefix,
            'sceneReviews': [results[str(k)]['review'] for k in range(len(prefix))],
-           'dialogue': dialogue, 'planResponse': plan_text,
+           'dialogue': dialogue, 'planResponse': plan_text, 'importWarning': warning,
            'progress': {'completed': sum(s['status'] == 'done' for s in steps), 'total': len(steps)}}
     if problems:
         job.update(status='error', stage='error', message='Импорт: ' + '; '.join(problems)[:1200]

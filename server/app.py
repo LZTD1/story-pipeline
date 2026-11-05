@@ -79,8 +79,7 @@ def now() -> str:
 # --------------------------------------------------------------------------- #
 DEFAULT_SETTINGS = {
     "clodexApiKey": "",
-    # Звуковые эффекты: ElevenLabs Sound Effects (платные кредиты) и Freesound (бесплатный ключ); без ключей — встроенный синтез.
-    "elevenLabsApiKey": "",
+    # Звуковые эффекты: Freesound (бесплатный ключ); без ключа — встроенный синтез.
     "freesoundApiKey": "",
     "fishApiKey": "",
     "chatModel": "gpt-5.6-terra",
@@ -112,7 +111,7 @@ DEFAULT_SETTINGS = {
 # Промпты: ключи настроек = ключи prompts.PROMPTS, значения по умолчанию — стандартные тексты.
 DEFAULT_SETTINGS.update(prompts.defaults())
 # Ключи никогда не уходят в браузер: только признак «задан».
-SECRET_SETTINGS = ("clodexApiKey", "fishApiKey", "elevenLabsApiKey", "freesoundApiKey")
+SECRET_SETTINGS = ("clodexApiKey", "fishApiKey", "freesoundApiKey")
 
 
 def load_settings() -> dict:
@@ -122,8 +121,9 @@ def load_settings() -> dict:
             data.update(json.loads(SETTINGS_PATH.read_text("utf-8")))
         except json.JSONDecodeError:
             pass
+    data.pop("elevenLabsApiKey", None)  # ElevenLabs удалён: старый ключ из settings.json не используется
     for env_key, field in (("CLODEX_API_KEY", "clodexApiKey"), ("API_FISH", "fishApiKey"),
-                           ("ELEVENLABS_API_KEY", "elevenLabsApiKey"), ("FREESOUND_API_KEY", "freesoundApiKey")):
+                           ("FREESOUND_API_KEY", "freesoundApiKey")):
         if not data.get(field) and os.environ.get(env_key):
             data[field] = os.environ[env_key]
     return data
@@ -1250,7 +1250,6 @@ class Handler(BaseHTTPRequestHandler):
             # ключи никогда не уходят в браузер — только признак наличия
             s["clodexKeySet"] = bool(s.get("clodexApiKey"))
             s["fishKeySet"] = bool(s.get("fishApiKey"))
-            s["elevenLabsKeySet"] = bool(s.get("elevenLabsApiKey"))
             s["freesoundKeySet"] = bool(s.get("freesoundApiKey"))
             for secret in SECRET_SETTINGS:
                 s.pop(secret, None)
@@ -1648,7 +1647,6 @@ class Handler(BaseHTTPRequestHandler):
             saved = save_settings(patch)
             saved["clodexKeySet"] = bool(saved.get("clodexApiKey"))
             saved["fishKeySet"] = bool(saved.get("fishApiKey"))
-            saved["elevenLabsKeySet"] = bool(saved.get("elevenLabsApiKey"))
             saved["freesoundKeySet"] = bool(saved.get("freesoundApiKey"))
             for secret in SECRET_SETTINGS:
                 saved.pop(secret, None)
@@ -2159,8 +2157,7 @@ def main():
     print(f"  БД:    {DB_PATH}")
     print(f"  CLODEX: {'задан' if s['clodexApiKey'] else 'НЕ ЗАДАН (нужен для генерации)'}")
     print(f"  FISH:   {'задан' if s['fishApiKey'] else 'НЕ ЗАДАН (нужен для озвучки)'}")
-    engines = [name for name, ok in (("ElevenLabs", s.get('elevenLabsApiKey')), ("Freesound", s.get('freesoundApiKey'))) if ok]
-    print(f"  Звуки:  {' + '.join(engines + ['встроенный синтез']) if engines else 'встроенный синтез (ключи ElevenLabs / Freesound не заданы)'}")
+    print(f"  Звуки:  {'Freesound + встроенный синтез' if s.get('freesoundApiKey') else 'встроенный синтез (ключ Freesound не задан)'}")
     print(f"  Модели: {s['chatModel']} (текст) · {s['animModel']} (анимация) · {s['fishModel']} (озвучка)")
     print("=" * 62)
     try:

@@ -1,5 +1,5 @@
 'use strict';
-// Шаг «Аудио»: звуковые эффекты v2 (лист эффектов → реальные звуки ElevenLabs / Freesound / встроенного синтеза)
+// Шаг «Аудио»: звуковые эффекты v2 (лист эффектов → реальные звуки Freesound / встроенного синтеза)
 // и фоновая музыка из Suno. Эффекты и музыка — отдельные каналы; время эффектов — по итоговому таймлайну после озвучки.
 (() => {
   const step = document.createElement('button');
@@ -8,25 +8,24 @@
   $('.step[data-step="8"]').before(step);
 
   const KINDS = {oneshot: 'Событие', ambience: 'Фон', transition: 'Переход'};
-  const ENGINES = {elevenlabs: 'ElevenLabs', freesound: 'Freesound', procedural: 'Синтез'};
+  const ENGINES = {freesound: 'Freesound', procedural: 'Синтез'};
   const MAX_LENGTH = {oneshot: 15, transition: 8, ambience: 600};
   const panel = document.createElement('div');
   panel.className = 'panel'; panel.dataset.panel = 'audio';
-  panel.innerHTML = `<div class="panel-head"><h2>Музыка и эффекты</h2><p>Эффекты — реалистичные звуки на таймлайне ролика. Лист эффектов составляет ИИ (или внешняя нейросеть через «Экспорт» и «Импорт»), а звук создаёт ElevenLabs по описанию, находит Freesound среди настоящих записей или, без ключей, встроенный синтез. Музыку создайте в Suno по готовым настройкам и загрузите MP3. Музыка и эффекты остаются отдельными каналами.</p></div>
+  panel.innerHTML = `<div class="panel-head"><h2>Музыка и эффекты</h2><p>Эффекты — реалистичные звуки на таймлайне ролика. Лист эффектов составляет ИИ (или внешняя нейросеть через «Экспорт» и «Импорт»), а звук находит Freesound среди настоящих записей или, без ключа, создаёт встроенный синтез. Музыку создайте в Suno по готовому промпту и загрузите MP3. Музыка и эффекты остаются отдельными каналами.</p></div>
   <div class="audio-workspace"><div class="audio-preview"><div id="audioPlayerSlot"></div></div><div class="audio-controls">
     <section class="studio-guide sfx-section">
       <h3>1. Звуковые эффекты</h3>
       <div class="sfx-options">
         <label class="field sfx-model"><span>ИИ эффектов</span><select id="audioAiModel"></select></label>
         <label class="field"><span>Насыщенность</span><select id="effectsLevel" title="Сколько звуков ставить: только главное, среда и действия или подробный foley"><option value="low">Низкая</option><option value="medium" selected>Средняя</option><option value="high">Высокая</option></select></label>
-        <label class="field"><span>Источник звука</span><select id="sfxEngine" title="ElevenLabs создаёт звук по описанию, Freesound находит реальную запись, встроенный синтез работает без сети"><option value="auto">Авто</option><option value="elevenlabs">ElevenLabs</option><option value="freesound">Freesound</option><option value="procedural">Встроенный синтез</option></select></label>
+        <label class="field"><span>Источник звука</span><select id="sfxEngine" title="Freesound находит реальную запись, встроенный синтез работает без сети"><option value="auto">Авто</option><option value="freesound">Freesound</option><option value="procedural">Встроенный синтез</option></select></label>
       </div>
       <label class="field"><span>Пожелания к эффектам</span><textarea id="audioAiDirection" rows="2" placeholder="Например: тихий дождь за окном всю первую сцену, скрип двери на словах «дверь открылась», без ударов под речь."></textarea></label>
       <div class="row-btns sfx-actions">
         <button class="btn btn-primary" id="audioVariants" type="button">ИИ: подобрать эффекты</button>
         <button class="btn btn-ghost btn-sm" id="sfxExport" type="button" title="Скачать Markdown-задание для ChatGPT, Claude, Gemini и других нейросетей">Экспорт</button>
         <button class="btn btn-ghost btn-sm" id="sfxImport" type="button" title="Вставить ответ внешней нейросети — звуки создаст встроенный движок">Импорт</button>
-        <button class="btn btn-ghost btn-sm" id="sfxAdd" type="button" title="Добавить эффект в текущий момент ролика">+ Эффект</button>
         <button class="btn btn-ghost btn-sm" id="sfxRefresh" type="button" title="Создать недостающие звуки и повторить заменённые">Обновить звуки</button>
       </div>
       <p id="sfxEngineHint" class="muted tiny"></p>
@@ -38,23 +37,13 @@
       <h3>2. Фоновая музыка из Suno</h3>
       <label class="field"><span>ИИ для Suno</span><select id="sunoModel"></select></label>
       <label class="field"><span>Пожелания к музыке</span><textarea id="sunoDirection" rows="2" placeholder="Например: немного юмора и загадки, спокойный темп, без хоррора"></textarea></label>
-      <button id="sunoGenerate" class="btn btn-primary" type="button">Подобрать стиль музыки по сюжету</button>
-      <label class="field"><span>Style of Music — стиль (английские теги)</span><textarea id="sunoPrompt" rows="4" maxlength="1000" placeholder="Здесь появятся теги стиля для Suno. Их можно отредактировать."></textarea></label>
-      <label class="field"><span>Exclude styles — что исключить</span><input id="sunoExclude" maxlength="300" placeholder="vocals, choir, spoken word"></label>
-      <label class="field"><span>Song Title — название трека</span><input id="sunoTitle" maxlength="80"></label>
+      <button id="sunoGenerate" class="btn btn-primary" type="button">Создать промпт музыки по сюжету</button>
+      <label class="field"><span>Промпт музыки</span><textarea id="sunoPrompt" rows="5" maxlength="1000" placeholder="Здесь появится промпт для Suno. Его можно отредактировать."></textarea></label>
       <div class="row-btns">
-        <button class="btn btn-ghost btn-sm" type="button" data-copy="#sunoPrompt">Копировать стиль</button>
-        <button class="btn btn-ghost btn-sm" type="button" data-copy="#sunoExclude">Копировать exclude</button>
-        <button class="btn btn-ghost btn-sm" type="button" data-copy="#sunoTitle">Копировать название</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-copy="#sunoPrompt">Скопировать промпт</button>
         <a class="btn btn-ghost btn-sm" href="https://suno.com/create" target="_blank" rel="noopener noreferrer">Открыть Suno</a>
         <label class="btn btn-primary btn-sm">Загрузить MP3<input id="sunoUpload" type="file" accept=".mp3,audio/mpeg" hidden></label>
       </div>
-      <ol class="muted tiny suno-steps">
-        <li>В Suno: Create → <b>Custom</b>, модель v4.5 или новее, включите <b>Instrumental</b>, поле Lyrics оставьте пустым.</li>
-        <li>«Style of Music» вставьте в поле Styles, «Exclude styles» — в More Options → Exclude styles, название — в Title.</li>
-        <li>Если есть ползунки: Weirdness ≈ 30–45 %, Style Influence ≈ 65–80 %. Из вариантов выберите самый ровный, скачайте MP3 и загрузите сюда.</li>
-      </ol>
-      <p class="muted tiny">Музыка начнётся с начала ролика; длинный трек обрежется по длительности видео, короткий закончится без зацикливания.</p>
       <p id="sunoStatus" role="status"></p>
       <div id="audioVariantList"></div>
       <button class="btn btn-ghost btn-sm" id="audioSilence" type="button">Без музыки</button>
@@ -102,8 +91,7 @@
     for (const e of config.effects) if (!isLegacy(e) && !/^[A-Za-z0-9_-]{1,40}$/.test(String(e.id ?? ''))) e.id = newId();
     $('#sfxEngine').value = ENGINES[config.sfxEngine] ? config.sfxEngine : 'auto';
     if (config.effectsLevel) $('#effectsLevel').value = config.effectsLevel;
-    const suno = config.suno || {style: config.musicPrompt || '', exclude: '', title: ''};
-    $('#sunoPrompt').value = suno.style || ''; $('#sunoExclude').value = suno.exclude || ''; $('#sunoTitle').value = suno.title || '';
+    $('#sunoPrompt').value = config.suno?.style || config.musicPrompt || '';
     sfxStatus(''); $('#sunoStatus').textContent = '';
     dirty = false; open.clear();
     render();
@@ -159,7 +147,7 @@
     const s = e.source;
     if (!s) return '<p class="muted tiny sfx-source"></p>';
     const bits = [s.engine === 'freesound' ? `Запись «${esc(s.title || '')}»${s.author ? `, автор ${esc(s.author)}` : ''} · ${esc(s.license || '')}${s.link ? ` · <a href="${esc(s.link)}" target="_blank" rel="noopener noreferrer">страница звука</a>` : ''}`
-      : s.engine === 'elevenlabs' ? 'Сгенерировано ElevenLabs Sound Effects по описанию' : `Встроенный синтез: ${esc(s.title || 'звук события')}`];
+      : `Встроенный синтез: ${esc(s.title || 'звук события')}`];
     if (s.error) bits.push(`⚠ ${esc(s.error)}`);
     return `<p class="muted tiny sfx-source">${bits.join('<br>')}</p>`;
   }
@@ -183,7 +171,7 @@
   function renderEffects() {
     config.effects.sort((a, b) => (+a.time || 0) - (+b.time || 0));
     const legacy = config.effects.some(isLegacy);
-    list.innerHTML = !config.effects.length ? '<p class="muted tiny">Эффектов пока нет: нажмите «ИИ: подобрать эффекты», импортируйте ответ внешней нейросети или добавьте звук вручную.</p>'
+    list.innerHTML = !config.effects.length ? '<p class="muted tiny">Эффектов пока нет: нажмите «ИИ: подобрать эффекты» или импортируйте ответ внешней нейросети.</p>'
       : (legacy ? '<p class="sfx-note">Это эффекты старого синтеза. Нажмите «ИИ: подобрать эффекты», чтобы заменить их реалистичными звуками.</p>' : '') + config.effects.map(card).join('');
     renderCredits();
   }
@@ -194,15 +182,12 @@
     node.querySelector('.sfx-source')?.replaceWith(document.createRange().createContextualFragment(sourceInfo(e)));
   }
   function engineHint() {
-    const s = S.settings || {}, el = s.elevenLabsKeySet, fs = s.freesoundKeySet, pref = $('#sfxEngine').value;
-    $('#sfxEngineHint').textContent = (pref === 'elevenlabs' && !el) || (pref === 'freesound' && !fs) ? `⚠ Ключ ${ENGINES[pref]} не задан — звуки создаст встроенный синтез. Добавьте ключ во вкладке «Настройки».`
+    const fs = (S.settings || {}).freesoundKeySet, pref = $('#sfxEngine').value;
+    $('#sfxEngineHint').textContent = pref === 'freesound' && !fs ? '⚠ Ключ Freesound не задан — звуки создаст встроенный синтез. Добавьте ключ во вкладке «Настройки».'
       : pref === 'procedural' ? 'Встроенный синтез: без сети и ключей, но звучит проще настоящих записей.'
-      : pref === 'elevenlabs' ? 'ElevenLabs генерирует каждый звук по английскому описанию и тратит кредиты вашего ключа.'
       : pref === 'freesound' ? 'Freesound находит реальные записи с лицензией CC0 или CC BY (для CC BY укажите автора в описании видео).'
-      : el && fs ? 'Авто: ElevenLabs по описанию, при сбое — Freesound, затем встроенный синтез.'
-      : el ? 'Авто: ElevenLabs по описанию, при сбое — встроенный синтез.'
       : fs ? 'Авто: реальные записи Freesound (CC0 / CC BY); если запись не нашлась — встроенный синтез.'
-      : 'Ключи ElevenLabs и Freesound не заданы — звуки создаёт встроенный синтез. Для реалистичных записей добавьте бесплатный ключ Freesound или ключ ElevenLabs во вкладке «Настройки».';
+      : 'Ключ Freesound не задан — звуки создаёт встроенный синтез. Для реалистичных записей добавьте бесплатный ключ Freesound во вкладке «Настройки».';
   }
   function credits() {
     const seen = new Set(), out = [];
@@ -263,7 +248,7 @@
       else if (field === 'fadeIn' || field === 'fadeOut') e[field] = round(clamp(v, 0, 10));
     }
     if (genKey(e) !== before) { e.stale = true; delete e.failed; }
-    if (field === 'duration' && src && (src.engine === 'procedural' || (src.engine === 'elevenlabs' && e.kind !== 'ambience' && e.duration > (src.length || 0) + .3))) e.stale = true;
+    if (field === 'duration' && src && src.engine === 'procedural') e.stale = true;
     if (field === 'time' || field === 'kind') changed(true); else { changed(); refreshCard(e); }
     if (e.stale) scheduleRender();
   }
@@ -388,14 +373,6 @@
     if (!text?.trim() || !(await replace('импортированными'))) return;
     await runJob('import', {text}, 'Импортируем эффекты и создаём звуки');
   };
-  $('#sfxAdd').onclick = async () => {
-    if (!S.story) return;
-    if (config.effects.some(isLegacy)) { if (!(await uiConfirm('Старые синтетические эффекты будут удалены: новый лист использует реальные звуки.', {title: 'Добавить эффект', ok: 'Продолжить'}))) return; config.effects = []; }
-    const e = {id: newId(), name: 'Новый звук', time: round(clamp(+$('#seek').value || 0, 0, Math.max(0, total() - .5)), 2), duration: 1, kind: 'oneshot',
-      prompt: '', search: '', category: 'other', volume: .5, fadeIn: 0, fadeOut: .05, pan: 0, variant: 0};
-    config.effects.push(e); open.add(e.id); changed(true);
-    requestAnimationFrame(() => list.querySelector(`[data-id="${e.id}"] [data-f="prompt"]`)?.focus());
-  };
   $('#sfxRefresh').onclick = () => { if (!config.effects.some(e => !isLegacy(e) && (e.prompt || e.search))) return toast('Нет эффектов с описанием звука', 'warn'); renderNow(true); };
   $('#sfxEngine').onchange = () => {
     config.sfxEngine = $('#sfxEngine').value; engineHint();
@@ -432,14 +409,14 @@
   $('#audioSilence').onclick = () => { config.selected = null; frame().contentWindow?.STA_AUDIO?.pause?.(); changed(true); };
   const audioSaved = saveIndicator($('#audioSave'), 'audioSaved');
   function sunoChanged() {
-    config.suno = {style: $('#sunoPrompt').value.trim(), exclude: $('#sunoExclude').value.trim(), title: $('#sunoTitle').value.trim()};
+    config.suno = {style: $('#sunoPrompt').value.trim()};
     config.musicPrompt = config.suno.style;
     changed();
   }
-  for (const id of ['#sunoPrompt', '#sunoExclude', '#sunoTitle']) $(id).oninput = sunoChanged;
+  $('#sunoPrompt').oninput = sunoChanged;
   $$('[data-copy]', panel).forEach(b => b.onclick = () => {
-    const input = $(b.dataset.copy), value = input.value.trim() || (input.id === 'sunoExclude' ? input.placeholder : '');
-    if (!value) return toast('Поле пустое — сначала подберите стиль', 'warn');
+    const input = $(b.dataset.copy), value = input.value.trim();
+    if (!value) return toast('Поле пустое — сначала создайте промпт музыки', 'warn');
     copyText(value, 'Скопировано — вставьте в Suno', input);
   });
   $('#sunoGenerate').onclick = async () => {
@@ -450,11 +427,11 @@
       let job = await api(`/api/stories/${sid}/audio-generate/${p}`, {method: 'POST', body: {mode: 'music-prompt', animationId: S.viewedAnimId, duration: total(), model: $('#sunoModel').value, direction: $('#sunoDirection').value}});
       job = await poll(sid, job, m => { if (key === context) $('#sunoStatus').textContent = m; });
       if (!job || key !== context) return;
-      const suno = job.result.suno || {style: job.result.musicPrompt || '', exclude: '', title: ''};
-      if (!suno.style) throw Error('Модель не вернула стиль музыки — повторите');
-      $('#sunoPrompt').value = suno.style; $('#sunoExclude').value = suno.exclude || ''; $('#sunoTitle').value = suno.title || '';
+      const text = job.result.musicPrompt || job.result.suno?.style || '';
+      if (!text) throw Error('Модель не вернула промпт музыки — повторите');
+      $('#sunoPrompt').value = text;
       sunoChanged(); await save();
-      $('#sunoStatus').textContent = 'Готово и сохранено. Скопируйте поля в Suno (Custom, Instrumental).';
+      $('#sunoStatus').textContent = 'Промпт готов и сохранён.';
     } catch (e) { $('#sunoStatus').textContent = e.message; }
     finally { $('#sunoGenerate').disabled = false; }
   };

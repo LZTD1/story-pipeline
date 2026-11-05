@@ -239,7 +239,6 @@ async function loadSettings() {
   // ключи не приходят из сервера — только признак наличия
   $('#setClodexKey').placeholder = s.clodexKeySet ? 'ключ сохранён на сервере' : 'не задан';
   $('#setFishKey').placeholder = s.fishKeySet ? 'ключ сохранён на сервере' : 'не задан';
-  $('#setElevenKey').placeholder = s.elevenLabsKeySet ? 'ключ сохранён на сервере' : 'не задан';
   $('#setFreesoundKey').placeholder = s.freesoundKeySet ? 'ключ сохранён на сервере' : 'не задан';
   $('#keysHint').textContent = s.clodexKeySet && s.fishKeySet
     ? 'Оба ключа заданы на сервере и не отправляются в браузер.'
@@ -559,6 +558,29 @@ async function partAction(btn) {
   }
 }
 
+$('#btnAddScriptManual').onclick = async () => {
+  if (!S.story) return toast('Сначала создайте историю', 'err');
+  const part = Math.max(0, ...Object.keys(S.story.revisions || {}).map(Number)) + 1;
+  const text = await uiDialog({
+    title: `Часть ${part} вручную`,
+    text: 'Вставьте или напишите текст части. ИИ не используется: текст сохранится как новая версия, затем его можно утвердить.',
+    input: {multiline: true, rows: 14, maxLength: 20000, placeholder: 'Текст части сценария…'},
+    ok: 'Добавить часть',
+    wide: true,
+  });
+  if (text === null) return;
+  if (!text.trim()) return toast('Текст части пустой', 'warn');
+  const btn = $('#btnAddScriptManual');
+  busy(btn, true, 'Сохраняю…');
+  try {
+    await api(`/api/stories/${S.story.id}/script/save`, { method: 'POST', body: { part, body: text.trim() } });
+    S.wantPart = String(part);
+    await openStory(S.story.id);
+    toast(`Часть ${part} добавлена. Проверьте текст и утвердите её.`, 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+  finally { busy(btn, false); }
+};
+
 $('#btnGenScript').onclick = async () => {
   if (!S.story) return toast('Сначала создайте историю', 'err');
   const topic = $('#topic').value.trim();
@@ -671,7 +693,7 @@ function renderMixer() {
   updateSceneAudio();
 }
 function moveFinalPlayer(n) {
-  if (n === 6 || n === 7 || n === 8 || n === 9) { const slot=$(n === 6 ? '#voicePlayerSlot' : n === 9 ? '#audioPlayerSlot' : n === 8 ? '#subtitlePlayerSlot' : '#finalPlayerSlot'); if(slot.moveBefore)slot.moveBefore($('.phone'),null);else if($('.phone').parentElement!==slot)slot.append($('.phone')); renderMixer(); }
+  if (n === 7 || n === 8 || n === 9) { const slot=$(n === 9 ? '#audioPlayerSlot' : n === 8 ? '#subtitlePlayerSlot' : '#finalPlayerSlot'); if(slot.moveBefore)slot.moveBefore($('.phone'),null);else if($('.phone').parentElement!==slot)slot.append($('.phone')); renderMixer(); }
   else { playerHome.after($('.phone')); stopPreviewAudio(); frame().contentWindow?.STA_AUDIO?.pause?.(); }
 }
 $('#musicVolume').oninput = $('#effectsVolume').oninput = () => { saveMix(); updateSceneAudio(); renderMixer(); };
@@ -1093,6 +1115,7 @@ $('#btnExportTask').onclick = async () => {
 $('#btnImportTask').onclick = () => {
   if (!S.story) return toast('Сначала создайте историю', 'err');
   if (activeJob && ['queued', 'running'].includes(activeJob.status)) return toast('Дождитесь окончания текущей генерации или отмените её', 'warn');
+  $('#importWarning').hidden = true;
   $('#importTaskDialog').showModal();
 };
 $('#btnImportTaskFile').onclick = () => $('#importTaskFile').click();
@@ -1110,6 +1133,8 @@ $('#btnImportTaskRun').onclick = async () => {
   try {
     const job = await api(`/api/stories/${sid}/anim/import`, { method: 'POST', body: { ...animationRequestBody(part, $('#animationDetails').value), text } });
     $('#importTaskDialog').close(); $('#importTaskText').value = '';
+    $('#importWarning').textContent = job.importWarning || '';
+    $('#importWarning').hidden = !job.importWarning;
     toast(job.status === 'error' ? 'Пакет загружен частично: проверьте шаги с ошибкой' : 'Пакет импортирован, собираем ролик', job.status === 'error' ? 'warn' : 'ok', 7000);
     await refreshJob();
   } catch (e) { toast(e.message, 'err', 10000); }
@@ -1311,7 +1336,6 @@ function renderVoiceTable() {
     return `<div class="vt-row">
       <span class="vt-idx" title="${c.start.toFixed(1)}–${c.end.toFixed(1)} с">${clockTime(c.start)}–${clockTime(c.end)}</span>
       <span class="vt-text">
-        <span class="vt-replica" title="Текст реплики: его видит зритель в субтитрах. Меняется на шаге «Реплики»">${esc(plainCue(c.text))}</span>
         <label class="vt-speech"><span>Текст для озвучки · ${own ? '<b>своя транскрипция</b>' : 'как в реплике'}</span>
           <textarea rows="2" data-speech-cue="${esc(c.key)}" aria-label="Текст для озвучки реплики ${i+1}">${esc(speechText(c))}</textarea></label>
         ${own ? `<button type="button" class="btn btn-ghost btn-sm vt-speech-reset" data-speech-reset="${esc(c.key)}" title="Голос снова прочитает текст реплики">↺ Как в реплике</button>` : ''}
@@ -1456,11 +1480,9 @@ function fillSettings() {
   const s = S.settings;
   $('#setClodexKey').value = '';
   $('#setFishKey').value = '';
-  $('#setElevenKey').value = '';
   $('#setFreesoundKey').value = '';
   $('#setClodexKey').placeholder = s.clodexKeySet ? 'ключ сохранён на сервере' : 'не задан';
   $('#setFishKey').placeholder = s.fishKeySet ? 'ключ сохранён на сервере' : 'не задан';
-  $('#setElevenKey').placeholder = s.elevenLabsKeySet ? 'ключ сохранён на сервере' : 'не задан';
   $('#setFreesoundKey').placeholder = s.freesoundKeySet ? 'ключ сохранён на сервере' : 'не задан';
   $('#setChatModel').value = s.chatModel;
   $('#setAnimModel').value = s.animModel;
@@ -1514,7 +1536,6 @@ $('#btnSaveSettings').onclick = async () => {
     };
     if ($('#setClodexKey').value.trim()) body.clodexApiKey = $('#setClodexKey').value.trim();
     if ($('#setFishKey').value.trim()) body.fishApiKey = $('#setFishKey').value.trim();
-    if ($('#setElevenKey').value.trim()) body.elevenLabsApiKey = $('#setElevenKey').value.trim();
     if ($('#setFreesoundKey').value.trim()) body.freesoundApiKey = $('#setFreesoundKey').value.trim();
 
     await api('/api/settings', { method: 'POST', body });

@@ -4,7 +4,6 @@
 «Импорт» на шаге «Аудио»). Эффект — это описание настоящего звука (prompt и search по-английски),
 время и длительность на итоговом таймлайне ролика после озвучки. Звук клипа создаёт движок:
 
-* ElevenLabs Sound Effects — генерирует запись по описанию (ключ elevenLabsApiKey / ELEVENLABS_API_KEY);
 * Freesound — находит реальную запись CC0 или CC BY (бесплатный ключ freesoundApiKey / FREESOUND_API_KEY);
 * встроенный синтез — без сети и ключей: модели треска огня, дождя, шагов, стука, скрипа и т.д.
 
@@ -42,9 +41,9 @@ RATE = 44100
 ENGINE = 'sfx-v2'
 RECIPE_VERSION = 1
 KINDS = ('oneshot', 'ambience', 'transition')
-ENGINES = ('elevenlabs', 'freesound', 'procedural')
+ENGINES = ('freesound', 'procedural')
 CHOICES = ('auto',) + ENGINES
-ENGINE_TITLES = {'elevenlabs': 'ElevenLabs', 'freesound': 'Freesound', 'procedural': 'встроенный синтез'}
+ENGINE_TITLES = {'freesound': 'Freesound', 'procedural': 'встроенный синтез'}
 CATEGORIES = ('fire', 'water', 'weather', 'nature', 'animals', 'footsteps', 'foley', 'impact', 'door', 'glass',
               'mechanical', 'vehicle', 'electric', 'crowd', 'household', 'alarm', 'transition', 'other')
 LEVELS = {'low': 'sfxLevelLow', 'medium': 'sfxLevelMedium', 'high': 'sfxLevelHigh'}
@@ -54,7 +53,6 @@ DEFAULT_LENGTH = {'oneshot': 1.0, 'transition': 1.2, 'ambience': 8.0}
 DEFAULT_VOLUME = {'oneshot': .5, 'transition': .4, 'ambience': .25}
 REF_AMBIENCE_DB = -20.0      # средний уровень подложки при громкости 1
 MAX_ONESHOT_MEAN_DB = -16.0  # плотные разовые звуки не громче этого среднего уровня
-ELEVEN_URL = 'https://api.elevenlabs.io/v1/sound-generation'
 FREESOUND_URL = 'https://freesound.org/apiv2/search/'
 USER_AGENT = 'story-pipeline/2 (sound effects)'
 CACHE_LIMIT = 400 * 1024 * 1024
@@ -65,7 +63,7 @@ _loader = None
 
 
 def configure(loader):
-    """app.py передаёт функцию чтения настроек: ключи ElevenLabs и Freesound."""
+    """app.py передаёт функцию чтения настроек: ключ Freesound."""
     global _loader
     _loader = loader
 
@@ -77,13 +75,12 @@ def keys() -> dict:
             data = _loader() or {}
         except Exception:
             data = {}
-    return {'elevenlabs': str(data.get('elevenLabsApiKey') or os.environ.get('ELEVENLABS_API_KEY') or '').strip(),
-            'freesound': str(data.get('freesoundApiKey') or os.environ.get('FREESOUND_API_KEY') or '').strip()}
+    return {'freesound': str(data.get('freesoundApiKey') or os.environ.get('FREESOUND_API_KEY') or '').strip()}
 
 
 def available() -> dict:
     k = keys()
-    return {'elevenlabs': bool(k['elevenlabs']), 'freesound': bool(k['freesound']), 'procedural': True}
+    return {'freesound': bool(k['freesound']), 'procedural': True}
 
 
 # --------------------------------------------------------------------------- #
@@ -1756,7 +1753,7 @@ def synthesize(effect, target):
 
 
 # --------------------------------------------------------------------------- #
-# Движки ElevenLabs и Freesound
+# Движок Freesound
 # --------------------------------------------------------------------------- #
 class EngineError(RuntimeError):
     """fatal=True — ключ не работает (нет кредитов, прав или ключ неверный): движок отключается до конца задачи."""
@@ -1777,7 +1774,7 @@ def _http(url, *, headers=None, body=None, timeout=60, limit=80 * 1024 * 1024):
 
 
 def _detail(error):
-    """Причина из тела ошибки API: ElevenLabs {"detail": {"status", "message"}}, Freesound {"detail": "..."}."""
+    """Причина из тела ошибки API: {"detail": {"status", "message"}} или Freesound {"detail": "..."}."""
     try:
         body = error.read(8000).decode('utf-8', 'replace')
     except Exception:
@@ -1798,43 +1795,6 @@ def _detail(error):
 
 def _reason(error):
     return _line(getattr(error, 'reason', None) or error, 200)
-
-
-def eleven_length(effect):
-    """Длина генерации ElevenLabs (0.5–30 с). Подложка — бесшовная петля до 20 с, дальше её зацикливает сведение."""
-    length = float(effect['duration'])
-    if effect['kind'] == 'ambience':
-        return float(min(20, max(5, math.ceil(length))))
-    return min(30.0, max(.5, math.ceil(length * 2) / 2))
-
-
-def _elevenlabs(effect, key, raw):
-    body = json.dumps({'text': effect['prompt'][:450], 'duration_seconds': eleven_length(effect),
-                       'prompt_influence': .35 if effect['kind'] == 'ambience' else .45,
-                       'loop': effect['kind'] == 'ambience', 'model_id': 'eleven_text_to_sound_v2'}).encode()
-    headers = {'xi-api-key': key, 'Content-Type': 'application/json', 'Accept': 'audio/mpeg'}
-    data = b''
-    for attempt in range(3):
-        try:
-            data = _http(ELEVEN_URL + '?output_format=mp3_44100_128', headers=headers, body=body, timeout=180)
-            break
-        except urllib.error.HTTPError as error:
-            detail = _detail(error) or 'запрос отклонён'
-            if error.code in (401, 402, 403):
-                raise EngineError(f'ElevenLabs: {detail} (HTTP {error.code})', fatal=True)
-            if error.code in (429, 500, 502, 503, 504) and attempt < 2:
-                time.sleep(4 * (attempt + 1))
-                continue
-            raise EngineError(f'ElevenLabs: {detail} (HTTP {error.code})', fatal=error.code == 429)
-        except (urllib.error.URLError, TimeoutError, OSError) as error:
-            if attempt < 1:
-                time.sleep(2)
-                continue
-            raise EngineError(f'ElevenLabs недоступен: {_reason(error)}')
-    if len(data) < 512:
-        raise EngineError('ElevenLabs вернул пустой звук')
-    Path(raw).write_bytes(data)
-    return {'title': effect['prompt'][:160], 'author': 'ElevenLabs Sound Effects', 'license': 'сгенерировано по вашему ключу ElevenLabs'}
 
 
 FREESOUND_FIELDS = 'id,name,username,license,duration,previews,url,avg_rating,num_downloads,tags'
@@ -1973,9 +1933,7 @@ def clip_urls(sid, part, key):
 
 def cache_key(engine, effect):
     variant = int(effect.get('variant') or 0)
-    if engine == 'elevenlabs':
-        parts = (effect['prompt'], eleven_length(effect), effect['kind'], variant)
-    elif engine == 'freesound':
+    if engine == 'freesound':
         parts = (effect['search'], effect['prompt'], effect['kind'], _fs_range(effect), variant)
     else:
         parts = (RECIPE_VERSION, effect['prompt'], effect['search'], effect['name'], effect['kind'],
@@ -2041,7 +1999,7 @@ def finalize(raw, folder, key, kind, meta, limit):
         length = _probe_length(work)
         if length < .05:
             raise EngineError('звук слишком короткий')
-        loop = kind == 'ambience' and meta.get('engine') != 'elevenlabs' and length > 3
+        loop = kind == 'ambience' and length > 3
         gain = (-3.0 if loop else -1.0) - float(peak[1])
         chain = f'volume={gain:.2f}dB'
         if loop:
@@ -2096,13 +2054,13 @@ def mix_gain(meta, kind):
 
 def engine_order(pref, k):
     """(движки по порядку, задуманный движок, проблема выбора)."""
-    if pref in ('elevenlabs', 'freesound'):
+    if pref == 'freesound':
         if k.get(pref):
             return [pref, 'procedural'], pref, ''
         return ['procedural'], pref, f'{ENGINE_TITLES[pref]}: не задан API-ключ (Настройки → Звуковые эффекты)'
     if pref == 'procedural':
         return ['procedural'], 'procedural', ''
-    order = [e for e in ('elevenlabs', 'freesound') if k.get(e)] + ['procedural']
+    order = (['freesound'] if k.get('freesound') else []) + ['procedural']
     return order, order[0], ''
 
 
@@ -2133,9 +2091,7 @@ def _build(sid, part, engine, key, effect, k):
                 return meta
         raw = folder / f'.{key}.{secrets.token_hex(4)}.{"wav" if engine == "procedural" else "mp3"}'
         try:
-            if engine == 'elevenlabs':
-                info = _elevenlabs(effect, k['elevenlabs'], raw)
-            elif engine == 'freesound':
+            if engine == 'freesound':
                 info = _freesound(effect, k['freesound'], raw)
             else:
                 info = synthesize(effect, raw)
@@ -2151,10 +2107,8 @@ def ensure(sid, part, effect, pref='auto', k=None, disabled=None, reuse_any=Fals
     folder = cache_dir(sid, part)
     folder.mkdir(parents=True, exist_ok=True)
     sig, old = signature(effect, pref), effect.get('source') or {}
-    if old.get('key') and _cached(folder, old['key']):
-        short = old.get('engine') == 'elevenlabs' and effect['kind'] != 'ambience' and \
-            float(effect['duration']) > float(old.get('length') or 0) + .3
-        if reuse_any or (old.get('engine') != 'procedural' and old.get('sig') == sig and not old.get('fallback') and not short):
+    if old.get('key') and old.get('engine') in ENGINES and _cached(folder, old['key']):
+        if reuse_any or (old.get('engine') != 'procedural' and old.get('sig') == sig and not old.get('fallback')):
             meta = _meta(folder, old['key'])
             if meta:
                 return _make_source(sid, part, old['engine'], old['key'], sig, pref, meta, effect['kind'],

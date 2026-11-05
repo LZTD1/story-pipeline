@@ -116,6 +116,27 @@ def suno_fields(data):
     return {'style': style_text, 'exclude': _join(exclude, EXCLUDE_LIMIT), 'title': title[:TITLE_LIMIT].strip() or 'Story Theme'}
 
 
+PROMPT_LIMIT = 1000
+
+
+def music_prompt(data):
+    """Ответ модели → один промпт музыки для Suno: описание трека одним абзацем, без названия и списков полей."""
+    data = data if isinstance(data, dict) else {}
+    text = data.get('prompt') or data.get('description') or data.get('musicPrompt') or data.get('style') or ''
+    if isinstance(text, list):
+        text = ', '.join(str(v) for v in text if isinstance(v, (str, int, float)))
+    text = re.sub(r'```\w*|[`*«»]', ' ', str(text))
+    text = re.sub(r'\s+', ' ', text).strip().strip('"\'').strip()
+    if len(text) < 10:
+        raise ValueError('Модель не вернула промпт музыки — повторите')
+    if 'instrumental' not in text.lower():
+        text = 'Instrumental. ' + text
+    if len(text) > PROMPT_LIMIT:
+        cut = text[:PROMPT_LIMIT]
+        text = cut[:cut.rfind(' ')].rstrip(' ,;') if ' ' in cut else cut
+    return text
+
+
 def _decode(api, raw):
     try:
         return api.studio.decode(raw)
@@ -179,17 +200,17 @@ def start(api, sid, part, data):
 
     def run():
         try:
-            job.update(status='running', message='ИИ подбирает стиль музыки для Suno')
+            job.update(status='running', message='ИИ пишет промпт музыки для Suno')
             context = music_context(api, sid, part, animation, data, duration)
             raw = api.call_sonnet([{'role': 'user', 'content': prompts.text('musicPrompt').strip() + '\n\n'
                                     + json.dumps(context, ensure_ascii=False)}], model=job['model'], max_tokens=1500, timeout=300)
             try:
                 answer = _decode(api, raw)
             except ValueError:
-                # Изменённый вручную промпт старого вида: модель ответила просто текстом — это и есть стиль.
-                answer = {'style': re.sub(r'```\w*', ' ', str(raw or ''))}
-            suno = suno_fields(answer)
-            job.update(status='done', message='Настройки Suno готовы', result={'musicPrompt': suno['style'], 'suno': suno})
+                # Модель ответила просто текстом — это и есть промпт музыки.
+                answer = {'prompt': str(raw or '')}
+            text = music_prompt(answer)
+            job.update(status='done', message='Промпт музыки готов', result={'musicPrompt': text, 'suno': {'style': text}})
         except Exception as error:
             job.update(status='error', message=str(error)[:2000])
     threading.Thread(target=run, daemon=True).start()

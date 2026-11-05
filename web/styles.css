@@ -402,7 +402,7 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:14px;b
 .voice-speed input:disabled{opacity:.5}
 
 .delegate-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.delegate-actions .delegate-hint{flex:1 1 100%;margin:0;max-width:100%}
-.import-dialog{width:min(760px,92vw);background:var(--surface);color:var(--text);border:1px solid var(--line-strong);border-radius:14px;padding:0}
+.import-dialog{margin:auto;max-height:90vh;overflow:auto;width:min(760px,92vw);background:var(--surface);color:var(--text);border:1px solid var(--line-strong);border-radius:14px;padding:0}
 .import-dialog::backdrop{background:#0009}.import-dialog-body{display:flex;flex-direction:column;gap:12px;padding:20px}
 .import-dialog-body h3{margin:0}.import-dialog-body textarea{width:100%;min-height:260px;font:12px/1.45 ui-monospace,monospace;box-sizing:border-box}
 .import-dialog-body .row-btns{display:flex;gap:8px;align-items:center}.import-dialog-body .spacer{flex:1}
@@ -500,7 +500,7 @@ body:not(.advanced) :is(.prompt-preview,.animation-editor,.job-prompt){display:n
 .lib-next{color:var(--text);font-size:11px;line-height:1.5}
 .lib-actions{display:flex;gap:8px;margin-top:auto}
 /* озвучка с плеером */
-.voice-layout{display:grid;grid-template-columns:minmax(240px,330px) minmax(0,1fr);gap:20px;align-items:start}
+.voice-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:20px;align-items:start}
 .voice-player{position:sticky;top:0;display:flex;justify-content:center;padding:14px 10px;border:1px solid var(--line);border-radius:var(--r-lg);background:#1b1b1d85}
 .voice-player:empty{display:none}
 .voice-player .phone{width:min(100%,300px)}
@@ -548,6 +548,7 @@ body:not(.advanced) :is(.prompt-preview,.animation-editor,.job-prompt){display:n
 .export-saved{display:flex;flex-direction:column;gap:6px;width:100%;max-width:640px}
 .ui-dialog textarea{width:100%;box-sizing:border-box;font:12px/1.45 ui-monospace,monospace}
 .setup-warning{padding:10px 12px;border:1px solid #dfbd7544;border-radius:8px;background:#dfbd750f;color:var(--warn)}
+#importWarning{background:#dfbd7524;border-color:#dfbd7580}
 /* автосохранение */
 .save-state{display:inline-flex;align-items:center;min-height:20px;color:var(--muted);font-size:11px}
 .save-state:empty{display:none}
