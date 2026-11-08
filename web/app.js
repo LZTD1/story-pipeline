@@ -197,7 +197,7 @@ function showStep(n) {
   const changed = S.step !== n;
   if (typeof moveFinalPlayer === 'function') moveFinalPlayer(S.tab === 'content' ? n : 0);
   S.step = n;
-  const order = ['ideas', 'script', 'style', 'anim', 'cues', 'voice', 'render', 'subtitles', 'audio'];
+  const order = ['ideas', 'script', 'style', 'anim', 'cues', 'voice', 'render', 'subtitles', 'audio', 'publish'];
   order.forEach((k, i) => $('[data-panel="' + k + '"]').classList.toggle('is-active', i === n - 1));
   $('#projectBar').hidden = false;
   updatePartContext();

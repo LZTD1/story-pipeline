@@ -6,6 +6,7 @@
 кадры тем же кодом, что и сервер (video_export.py), склеивает MP4, проверяет его
 и сохраняет только на этом компьютере — в «Видео\\StoryStudio». На сервер видео
 не загружается: приложение узнаёт лишь, что ролик готов и куда он сохранён.
+Также публикует ролики в YouTube Shorts и TikTok через браузер на этом ПК (publish_agent.py).
 Нужны Python 3.10+, FFmpeg в PATH и `python -m playwright install chromium`."""
 import hashlib
 import io
@@ -31,6 +32,7 @@ PROTOCOL = 1
 CONFIG = HERE / 'agent.json'
 JOBS = HERE / 'jobs'
 UPDATE_EXIT = 3  # start-agent.bat перезапускает агента после самообновления
+FILES = ('render_agent.py', 'video_export.py', 'shorts.py', 'publish_agent.py')  # как AGENT_FILES на сервере
 
 
 def say(text):
@@ -39,8 +41,9 @@ def say(text):
 
 def version():
     digest = hashlib.sha256()
-    for name in ('render_agent.py', 'video_export.py'):
-        digest.update((HERE / name).read_bytes())
+    for name in FILES:  # недостающий файл = другая версия → агент докачает его сам
+        path = HERE / name
+        digest.update(path.read_bytes() if path.exists() else b'')
     return digest.hexdigest()[:12]
 
 
@@ -221,11 +224,27 @@ def process(api, job, workers, output_dir):
 def self_update(api):
     data = api.call('GET', '/api/agent/package', timeout=120)
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        for name in ('render_agent.py', 'video_export.py', 'requirements-agent.txt', 'start-agent.bat', 'README.txt'):
-            if name in archive.namelist():
-                (HERE / name).write_bytes(archive.read(name))
+        for name in archive.namelist():
+            if name == 'agent.json' or '/' in name or '\\' in name or name.startswith('.'):
+                continue  # настройки и профили браузера не трогаем
+            (HERE / name).write_bytes(archive.read(name))
     say('Агент обновлён до версии сервера, перезапуск…')
     raise SystemExit(UPDATE_EXIT)
+
+
+def run_publish(api, task, config):
+    """Вход / проверка / публикация через браузер. Любая ошибка не должна останавливать рендер."""
+    try:
+        import publish_agent
+    except Exception as error:  # noqa: BLE001
+        say(f'Модуль публикации недоступен: {error}')
+        time.sleep(10)
+        return
+    try:
+        publish_agent.handle(api, task, config)
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+        time.sleep(3)
 
 
 def cleanup_old_jobs(days=7):
@@ -257,7 +276,8 @@ def main():
     output_dir = Path(config.get('output') or Path.home() / 'Videos' / 'StoryStudio')
     api = Api(config['server'], config['token'])
     info = {'name': platform.node() or 'ПК', 'os': f'{platform.system()} {platform.release()}'.strip(), 'cpu': os.cpu_count() or 1,
-            'workers': workers, 'gpu': gpu_name(), 'version': version(), 'protocol': PROTOCOL}
+            'workers': workers, 'gpu': gpu_name(), 'version': version(), 'protocol': PROTOCOL,
+            'features': ['publish']}
     cleanup_old_jobs()
     say(f'Агент рендера Story Studio {info["version"]} · сервер {api.server}')
     say(f'Потоков рендера: {workers} · готовые видео сохраняются сюда: {output_dir}')
@@ -277,6 +297,8 @@ def main():
                 self_update(api)
             if reply.get('job'):
                 process(api, reply['job'], workers, output_dir)
+            elif reply.get('publish'):
+                run_publish(api, reply['publish'], config)
             else:
                 time.sleep(3)
         except urllib.error.HTTPError as error:

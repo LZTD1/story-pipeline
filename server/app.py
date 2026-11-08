@@ -14,6 +14,7 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import secrets
 import sqlite3
 import threading
@@ -39,6 +40,7 @@ import audio_ai
 import sound_fx
 import video_export
 import agent_hub
+import publish
 import content_profiles
 import sys
 from validation import validate_script, validate_animation, validate_style
@@ -914,6 +916,10 @@ def auto_assign_voices(script: str, voices: list[sqlite3.Row]) -> list[dict]:
 # --------------------------------------------------------------------------- #
 # HTTP-роуты
 # --------------------------------------------------------------------------- #
+# Шаг 10 «Публикация»: обработчики publish_* вызываются только для этих путей
+PUBLISH_PATH = re.compile(r"^/api/(?:publish/|stories/\d+/publish(?:/|$))")
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "StoryPipeline/1.0"
 
@@ -1012,6 +1018,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self.agent_allowed():
             return self.fail(401, "Нужен ключ компьютера")
+        clip = re.fullmatch(r"/api/agent/publish/([a-f0-9]{24})/(youtube|tiktok)/video", path)
+        if clip:
+            agent_hub.touch()
+            try:
+                source = publish.agent_video(clip[1], clip[2])
+            except (FileNotFoundError, OSError, ValueError):
+                return self.fail(404, "Ролик для публикации не найден")
+            return self.send_publish_file(source, "video/mp4")
         bundle = re.fullmatch(r"/api/agent/jobs/([a-f0-9]{24})/bundle", path)
         if bundle:
             try:
@@ -1022,11 +1036,52 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(409, str(error))
         return self.fail(404, "Неизвестный маршрут")
 
+    def agent_publish_post(self, path: str):
+        """Отчёты агента о входе/проверке сессии и о публикации через браузер на ПК."""
+        agent_hub.touch()
+        data = self.body_json()
+        command = re.fullmatch(r"/api/agent/publish/command/([a-f0-9]{16})", path)
+        try:
+            if command:
+                return self.ok(publish.command_report(command[1], data))
+            action = re.fullmatch(r"/api/agent/publish/([a-f0-9]{24})/(youtube|tiktok)/(progress|done|fail)", path)
+            if not action:
+                return self.fail(404, "Неизвестный маршрут")
+            jid, platform, name = action.groups()
+            if name == "progress":
+                return self.ok(publish.agent_progress(jid, platform, data))
+            if name == "done":
+                return self.ok(publish.agent_done(jid, platform, data))
+            return self.ok(publish.agent_fail(jid, platform, data))
+        except (FileNotFoundError, ValueError):
+            return self.fail(404, "Публикация или команда уже не актуальна")
+
+    def send_publish_file(self, source, ctype: str):
+        size = source.stat().st_size
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(size))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        with source.open("rb") as handle:
+            shutil.copyfileobj(handle, self.wfile, 1024 * 1024)
+
     def agent_post(self, path: str):
         if not self.agent_allowed():
             return self.fail(401, "Нужен ключ компьютера")
         if path == "/api/agent/heartbeat":
-            return self.ok(agent_hub.heartbeat(self.body_json()))
+            data = self.body_json()
+            reply = agent_hub.heartbeat(data)
+            features = data.get("features") if isinstance(data.get("features"), list) else []
+            # Свободный агент актуальной версии берёт команду входа/проверки или публикацию.
+            if (reply.get("ok") and not reply.get("job") and not data.get("busy") and "publish" in features
+                    and data.get("version") == reply.get("agentVersion")):
+                reply["publish"] = publish.claim(str(data.get("name") or "ПК")[:80])
+            return self.ok(reply)
+        if path.startswith("/api/agent/publish/"):
+            return self.agent_publish_post(path)
         action = re.fullmatch(r"/api/agent/jobs/([a-f0-9]{24})/(progress|done|result|fail)", path)
         if not action:
             return self.fail(404, "Неизвестный маршрут")
@@ -1157,7 +1212,111 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return not partial and not remaining
 
+    # --- публикация (шаг 10, необязательный) -------------------------------- #
+    def publish_agent_state(self) -> dict:
+        state = agent_hub.status()
+        return {"online": state["online"], "name": (state.get("info") or {}).get("name") or "",
+                "supportsPublish": state.get("supportsPublish")}
+
+    def publish_get(self, path: str) -> bool:
+        query = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+        if path == "/api/publish/status":
+            self.ok(publish.status(self.publish_agent_state()))
+            return True
+        shot = re.fullmatch(r"/api/stories/(\d+)/publish/([a-f0-9]{24})/(youtube|tiktok)/screenshot", path)
+        if shot:
+            try:
+                self.send_publish_file(publish.screenshot_path(int(shot[1]), shot[2], shot[3]), "image/jpeg")
+            except (FileNotFoundError, OSError, ValueError):
+                self.fail(404, "Снимок не найден")
+            return True
+        jobs = re.fullmatch(r"/api/stories/(\d+)/publish", path)
+        if jobs:
+            sid = int(jobs[1])
+            if not story_row(sid):
+                self.fail(404, "История не найдена")
+                return True
+            part = int(query["part"]) if (query.get("part") or "").isdigit() else None
+            self.ok({"jobs": publish.list_jobs(sid, part), "shortsMaxSeconds": publish.SHORTS_MAX})
+            return True
+        job = re.fullmatch(r"/api/stories/(\d+)/publish/([a-f0-9]{24})", path)
+        if job:
+            try:
+                found = publish.read_job(job[2])
+            except (OSError, ValueError):
+                found = None
+            if not found or found["storyId"] != int(job[1]):
+                self.fail(404, "Публикация не найдена")
+            else:
+                self.ok(found)
+            return True
+        return False
+
+    def publish_upload(self, path: str) -> bool:
+        """MP4 с компьютера (сборка «Мой ПК» или уже скачанный ролик): пишется на диск потоком."""
+        upload = re.fullmatch(r"/api/stories/(\d+)/publish/upload", path)
+        if not upload:
+            return False
+        sid = int(upload[1])
+        query = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+        if not story_row(sid):
+            self.fail(404, "История не найдена")
+            return True
+        part = int(query["part"]) if (query.get("part") or "").isdigit() else 1
+        try:
+            meta = publish.receive_upload(sid, part, query.get("name") or "video.mp4",
+                                          int(self.headers.get("Content-Length") or 0), self.rfile)
+            self.ok(meta)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            self.fail(400, "Не удалось загрузить видео: " + str(error)[:500])
+        return True
+
+    def publish_post(self, path: str, data: dict) -> bool:
+        command = re.fullmatch(r"/api/publish/(youtube|tiktok)/(login|check|logout)", path)
+        if command:
+            agent = self.publish_agent_state()
+            if not agent["online"]:
+                self.fail(409, "Компьютер не в сети: запустите агента («Видео» → «Настроить компьютер»)")
+                return True
+            try:
+                publish.request_command(command[1], command[2])
+            except ValueError as error:
+                self.fail(409, str(error))
+                return True
+            self.ok(publish.status(agent))
+            return True
+        start = re.fullmatch(r"/api/stories/(\d+)/publish", path)
+        if start:
+            sid = int(start[1])
+            if not story_row(sid):
+                self.fail(404, "История не найдена")
+                return True
+            try:
+                self.json_out(202, publish.start(sid, data))
+            except (ValueError, TypeError, publish.PublishError) as error:
+                self.fail(400, str(error))
+            return True
+        stop = re.fullmatch(r"/api/stories/(\d+)/publish/([a-f0-9]{24})/cancel", path)
+        if stop:
+            try:
+                self.ok(publish.cancel(int(stop[1]), stop[2]))
+            except (FileNotFoundError, ValueError):
+                self.fail(404, "Публикация не найдена")
+            return True
+        retry = re.fullmatch(r"/api/stories/(\d+)/publish/([a-f0-9]{24})/retry", path)
+        if retry:
+            try:
+                self.ok(publish.retry(int(retry[1]), retry[2]))
+            except FileNotFoundError:
+                self.fail(404, "Публикация не найдена")
+            except ValueError as error:
+                self.fail(409, str(error))
+            return True
+        return False
+
     def api_get(self, path: str):
+        if PUBLISH_PATH.match(path) and self.publish_get(path):
+            return
         export_job = re.fullmatch(r'/api/stories/(\d+)/exports/([a-f0-9]{24})', path)
         if export_job:
             try:
@@ -1356,7 +1515,12 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 if not keep_preview:
                     source.unlink(missing_ok=True)
+        publishing = bool(PUBLISH_PATH.match(path))
+        if publishing and self.publish_upload(path):
+            return
         data = self.body_json()
+        if publishing and self.publish_post(path, data):
+            return
         export_start = re.fullmatch(r'/api/stories/(\d+)/exports', path)
         if export_start:
             try:
@@ -2135,6 +2299,8 @@ def main():
     restore_jobs()
     video_export.restore()   # заодно удаляет с сервера скачанные/просроченные MP4
     video_export.start_pruner()
+    publish.restore()   # незавершённые публикации → «Повторить», старые файлы удаляются
+    publish.start_pruner()
     load_settings()   # прогрев кеша и создание settings.json
 
     pwd = auth.get_password()

@@ -1,0 +1,14 @@
+{
+  "name": "story-pipeline-local-tools",
+  "private": true,
+  "description": "Runtime dependency for the Canvas scene name validator",
+  "engines": {
+    "node": "^20.19.0 || ^22.13.0 || >=24"
+  },
+  "dependencies": {
+    "eslint": "10.14.0"
+  },
+  "overrides": {
+    "minimatch": "11.0.5"
+  }
+}

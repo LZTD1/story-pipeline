@@ -3,12 +3,12 @@
    место в каждом проекте, сквозная нумерация шагов по их текущему порядку, кнопки «Перейти к …»,
    галочки готовности, плашки части и заголовок вкладки. Подключается последним. */
 (() => {
-  const SLUG = {1: 'ideas', 2: 'script', 3: 'style', 4: 'animation', 5: 'lines', 6: 'voice', 9: 'music', 8: 'subtitles', 7: 'video'};
+  const SLUG = {1: 'ideas', 2: 'script', 3: 'style', 4: 'animation', 5: 'lines', 6: 'voice', 9: 'music', 8: 'subtitles', 7: 'video', 10: 'publish'};
   const STEP = Object.fromEntries(Object.entries(SLUG).map(([n, slug]) => [slug, +n]));
-  const NAME = {1: 'Идеи', 2: 'Сценарий', 3: 'Стиль', 4: 'Анимация', 5: 'Реплики', 6: 'Озвучка', 9: 'Музыка и эффекты', 8: 'Субтитры', 7: 'Видео'};
-  const DATIVE = {1: 'идеям', 2: 'сценарию', 3: 'стилю', 4: 'анимации', 5: 'репликам', 6: 'озвучке', 9: 'музыке и эффектам', 8: 'субтитрам', 7: 'видео'};
-  const PANEL = {ideas: 1, script: 2, style: 3, anim: 4, cues: 5, voice: 6, render: 7, subtitles: 8, audio: 9};
-  const PART_STEPS = new Set([4, 5, 6, 7, 8, 9]);
+  const NAME = {1: 'Идеи', 2: 'Сценарий', 3: 'Стиль', 4: 'Анимация', 5: 'Реплики', 6: 'Озвучка', 9: 'Музыка и эффекты', 8: 'Субтитры', 7: 'Видео', 10: 'Публикация'};
+  const DATIVE = {1: 'идеям', 2: 'сценарию', 3: 'стилю', 4: 'анимации', 5: 'репликам', 6: 'озвучке', 9: 'музыке и эффектам', 8: 'субтитрам', 7: 'видео', 10: 'публикации'};
+  const PANEL = {ideas: 1, script: 2, style: 3, anim: 4, cues: 5, voice: 6, render: 7, subtitles: 8, audio: 9, publish: 10};
+  const PART_STEPS = new Set([4, 5, 6, 7, 8, 9, 10]);
   const steps = $('#steps');
   let booting = true, applying = 0, pending = false, pendingReplace = true;
 
@@ -178,6 +178,7 @@
       case 9: { const audio = story.audioProjects?.[p]; return !!(audio && (audio.selected || audio.effects?.length)); }
       case 8: return !!(window.subtitleStatus?.().loaded && window.subtitleStatus().enabled);
       case 7: return videoDone();
+      case 10: return !!window.publishDone?.(); // необязательный шаг
       default: return false;
     }
   }
@@ -272,7 +273,7 @@
   }
   window.onNavigate = (replace = false) => { update(); syncUrl(replace); };
   $('#animPart').addEventListener('change', () => window.onNavigate());
-  for (const name of ['studio-context', 'studio-player-ready', 'subtitles-status', 'audio-timeline-ready', 'scene-audio-status', 'export-status', 'voice-status'])
+  for (const name of ['studio-context', 'studio-player-ready', 'subtitles-status', 'audio-timeline-ready', 'scene-audio-status', 'export-status', 'voice-status', 'publish-status'])
     window.addEventListener(name, () => { marks(); chips(); });
   steps.addEventListener('stage-order-change', () => setTimeout(() => { renumber(); nextButtons(); }, 0));
   setInterval(() => { if (S.story) { marks(); chips(); } }, 3000);

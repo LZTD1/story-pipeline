@@ -22,7 +22,8 @@ import video_export as video
 PROTOCOL = 1
 SERVER_DIR = Path(__file__).resolve().parent
 TOKEN_PATH = SERVER_DIR / 'render_agent.json'
-AGENT_FILES = ('render_agent.py', 'video_export.py')
+AGENT_FILES = ('render_agent.py', 'video_export.py', 'shorts.py', 'publish_agent.py')
+FEATURES = ('publish',)
 ONLINE_SECONDS = 20
 MAX_RESULT = 4 * 1024 ** 3
 INSTALL_DIR = '%USERPROFILE%\\StoryStudioRender'
@@ -64,6 +65,24 @@ README = f'''Агент рендера Story Studio
   token   — ключ этого компьютера (новый ключ создаётся в «Настроить компьютер»);
   workers — сколько браузеров рисуют кадры параллельно (0 — автоматически);
   output  — папка для готовых видео (пусто — «Видео\\StoryStudio»).
+  browser — (необязательно) путь к Chrome для входа и публикаций; пусто — Chrome из системы,
+            а если его нет — Chromium от Playwright.
+
+Публикация в YouTube Shorts и TikTok
+------------------------------------
+В приложении: шаг «Публикация» → «Войти в YouTube» / «Войти в TikTok». На этом компьютере
+откроется обычное окно браузера со страницей входа самого сайта: войдите (пароль,
+код, капча — как обычно) и закройте окно. Сессия хранится только здесь, в папке
+profiles рядом с агентом (у каждой площадки свой профиль), и на сервер не передаётся.
+Перед каждой публикацией агент открывает этот профиль и проверяет, что вход ещё
+действует; если нет — приложение попросит войти заново. Пока идёт публикация,
+на экране будет окно YouTube Studio / TikTok Studio — не закрывайте его (в режиме
+«Проверю и опубликую сам» агент заполнит форму и дождётся вашего нажатия).
+«Выйти» в приложении удаляет профиль с этого компьютера.
+Если площадка поменяла вёрстку и публикация останавливается на каком-то шаге,
+селекторы можно поправить в файле selectors.json рядом с агентом: площадка → шаг
+→ список CSS-селекторов (имена шагов — в SELECTORS внутри publish_agent.py).
+Автоматизация веб-интерфейса не одобрена площадками: публикуйте умеренно.
 '''
 
 
@@ -154,11 +173,23 @@ def status():
     return {'online': bool(seen) and time.time() - seen < ONLINE_SECONDS, 'lastSeen': seen or (before or {}).get('seenAt'),
             'info': info or ({'name': before['name']} if before else {}), 'connectedBefore': bool(seen or before),
             'tokenSet': bool(token()), 'agentVersion': agent_version(), 'protocol': PROTOCOL, 'busy': busy, 'waiting': waiting,
-            'installDir': INSTALL_DIR, 'quickStart': QUICK_START}
+            'installDir': INSTALL_DIR, 'quickStart': QUICK_START,
+            'supportsPublish': 'publish' in (info.get('features') or [])}
 
 
 def _text(value, limit):
     return re.sub(r'[\x00-\x1f]', ' ', str(value or ''))[:limit]
+
+
+def _features(value):
+    return sorted({str(item) for item in value if str(item) in FEATURES}) if isinstance(value, list) else []
+
+
+def touch():
+    """Агент занят публикацией и шлёт отчёты вместо heartbeat — он всё равно в сети."""
+    with LOCK:
+        if STATE['info']:
+            STATE['lastSeen'] = time.time()
 
 
 def _int(value, lo, hi, default=0):
@@ -174,7 +205,8 @@ def descriptor(job):
 def heartbeat(data):
     info = {'name': _text(data.get('name'), 80) or 'ПК', 'os': _text(data.get('os'), 80), 'gpu': _text(data.get('gpu'), 120),
             'version': _text(data.get('version'), 40), 'cpu': _int(data.get('cpu'), 1, 1024),
-            'workers': _int(data.get('workers'), 1, 64), 'protocol': _int(data.get('protocol'), 0, 1000)}
+            'workers': _int(data.get('workers'), 1, 64), 'protocol': _int(data.get('protocol'), 0, 1000),
+            'features': _features(data.get('features'))}
     now = time.time()
     with LOCK:
         STATE.update(lastSeen=now, info=info)
