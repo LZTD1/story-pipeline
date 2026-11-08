@@ -1512,9 +1512,22 @@ function updateRatioHint() {
 }
 $('#setCW').oninput = $('#setCH').oninput = updateRatioHint;
 
+// Поля свёрнутого блока «Анимация · ограничения и повторы»: при ошибке раскрываем блок и ставим курсор в поле.
+function checkSceneLimits() {
+  for (const [id, lo, hi, label] of [['setSceneMaxDuration', 3, 120, 'Максимум секунд на сцену'], ['setSceneMinCount', 1, 100, 'Минимум сцен'],
+    ['setSceneMaxCount', 1, 200, 'Обычный максимум сцен'], ['setScenePlanAttempts', 1, 5, 'Попыток исправления плана']]) {
+    const input = $('#' + id), raw = input.value.trim(), value = Number(raw);
+    if (raw && Number.isInteger(value) && value >= lo && value <= hi) continue;
+    const box = input.closest('details'); if (box) box.open = true;
+    input.focus(); input.scrollIntoView({block: 'center'});
+    throw Error(`«${label}» (блок «Анимация · ограничения и повторы»): нужно целое число от ${lo} до ${hi}${raw ? `, сейчас ${raw}` : ', поле пустое'}`);
+  }
+}
+
 $('#btnSaveSettings').onclick = async () => {
   busy($('#btnSaveSettings'), true, 'Сохраняю…');
   try {
+    checkSceneLimits();
     const body = {
       chatModel: $('#setChatModel').value.trim(),
       animModel: $('#setAnimModel').value.trim(),

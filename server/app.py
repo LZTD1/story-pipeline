@@ -116,6 +116,37 @@ DEFAULT_SETTINGS.update(prompts.defaults())
 SECRET_SETTINGS = ("clodexApiKey", "fishApiKey", "freesoundApiKey")
 
 
+# Поля блока «Анимация · ограничения и повторы»: диапазон и подпись для сообщений об ошибке.
+SCENE_LIMITS = {
+    'sceneMaxDurationSec': (3, 120, 'Максимум секунд на сцену'),
+    'sceneMinCount': (1, 100, 'Минимум сцен'),
+    'sceneMaxCount': (1, 200, 'Обычный максимум сцен'),
+    'scenePlanAttempts': (1, 5, 'Попыток исправления плана'),
+}
+
+
+def _limit_int(value):
+    """Целое число из значения настройки: 15, 15.0 и "15" → 15; дроби, пустота и текст → None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    if isinstance(value, str) and re.fullmatch(r'\s*\d+(?:\.0+)?\s*', value):
+        return int(float(value))
+    return None
+
+
+def _sanitize_scene_limits(data: dict) -> None:
+    """Старое или испорченное значение в settings.json не должно блокировать сохранение любых настроек."""
+    for key, (lo, hi, _label) in SCENE_LIMITS.items():
+        value = _limit_int(data.get(key))
+        data[key] = value if value is not None and lo <= value <= hi else DEFAULT_SETTINGS[key]
+    if data['sceneMinCount'] > data['sceneMaxCount']:
+        data['sceneMinCount'], data['sceneMaxCount'] = DEFAULT_SETTINGS['sceneMinCount'], DEFAULT_SETTINGS['sceneMaxCount']
+
+
 def load_settings() -> dict:
     data = dict(DEFAULT_SETTINGS)
     if SETTINGS_PATH.exists():
@@ -124,6 +155,7 @@ def load_settings() -> dict:
         except json.JSONDecodeError:
             pass
     data.pop("elevenLabsApiKey", None)  # ElevenLabs удалён: старый ключ из settings.json не используется
+    _sanitize_scene_limits(data)
     for env_key, field in (("CLODEX_API_KEY", "clodexApiKey"), ("API_FISH", "fishApiKey"),
                            ("FREESOUND_API_KEY", "freesoundApiKey")):
         if not data.get(field) and os.environ.get(env_key):
@@ -1797,9 +1829,14 @@ class Handler(BaseHTTPRequestHandler):
         # ---- ключи приходят только сюда и остаются в settings.json
         if path == "/api/settings":
             patch = {k: v for k, v in data.items() if k in DEFAULT_SETTINGS}
-            for key, lo, hi in [('sceneMaxDurationSec', 3, 120), ('sceneMinCount', 1, 100), ('sceneMaxCount', 1, 200), ('scenePlanAttempts', 1, 5)]:
-                if key in patch and (isinstance(patch[key], bool) or not isinstance(patch[key], int) or not lo <= patch[key] <= hi):
-                    return self.fail(400, f'Некорректное значение {key}: допустимо {lo}–{hi}')
+            for key, (lo, hi, label) in SCENE_LIMITS.items():
+                if key in patch:
+                    value = _limit_int(patch[key])
+                    if value is None or not lo <= value <= hi:
+                        shown = 'поле пустое' if patch[key] in ('', None) else f'сейчас {patch[key]}'
+                        return self.fail(400, f'«{label}» (Настройки → «Анимация · ограничения и повторы»): '
+                                              f'нужно целое число от {lo} до {hi}, {shown}')
+                    patch[key] = value
             if patch.get('sceneMinCount', s['sceneMinCount']) > patch.get('sceneMaxCount', s['sceneMaxCount']):
                 return self.fail(400, 'Минимум сцен не может превышать максимум')
             for key_field in SECRET_SETTINGS:
