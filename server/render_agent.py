@@ -46,7 +46,7 @@ def version():
 
 def gpu_name():
     try:
-        out = subprocess.run(['nvidia-smi', '--query-gpu=name', '--format=csv,noheader'], capture_output=True, text=True, timeout=5)
+        out = subprocess.run(['nvidia-smi', '--query-gpu=name', '--format=csv,noheader'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=5)
         return out.stdout.strip().splitlines()[0] if out.returncode == 0 and out.stdout.strip() else ''
     except (OSError, subprocess.SubprocessError):
         return ''
@@ -183,10 +183,10 @@ def process(api, job, workers, output_dir):
         extract(api.call('GET', f'/api/agent/jobs/{jid}/bundle', timeout=600), work)
         payload = json.loads((work / 'input.json').read_text('utf-8'))
         engine_file = work / 'engine.json'
-        previous = json.loads(engine_file.read_text()).get('engine') if engine_file.exists() else None
+        previous = json.loads(engine_file.read_text(encoding='utf-8')).get('engine') if engine_file.exists() else None
 
         def on_engine(engine):
-            engine_file.write_text(json.dumps({'engine': engine}))
+            engine_file.write_text(json.dumps({'engine': engine}), encoding='utf-8')
             reporter.set(renderEngine=engine, message='ПК: рисуем кадры')
             say('  режим: ' + ('прямое кодирование H.264' if engine == 'webcodecs-h264' else 'покадровые снимки'))
 

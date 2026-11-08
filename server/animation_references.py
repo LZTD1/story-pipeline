@@ -16,5 +16,5 @@ def normalize(value):
 def prompt(value):
     if not normalize(value):
         return ''
-    code = (Path(__file__).parent / 'references' / 'voice-from-train.js').read_text()
+    code = (Path(__file__).parent / 'references' / 'voice-from-train.js').read_text(encoding='utf-8')
     return '\n' + prompts.render('animationReferencePrompt', code=code)

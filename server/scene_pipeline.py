@@ -177,7 +177,7 @@ def extract_code(text):
     if not errors:
         try:
             check = subprocess.run(['node', str(Path(__file__).with_name('check_scene_names.js'))],
-                                   input=code, text=True, capture_output=True, timeout=10)
+                                   input=code, text=True, encoding='utf-8', errors='replace', capture_output=True, timeout=10)
             if check.returncode:
                 errors.append('Не удалось проверить имена сцены: ' + check.stderr[-500:])
             else:

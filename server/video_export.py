@@ -67,7 +67,7 @@ def folder(jid):
 def read(jid):
     if not re.fullmatch(r'[a-f0-9]{24}', jid):
         raise ValueError('Некорректный ID экспорта')
-    return json.loads((folder(jid) / 'job.json').read_text())
+    return json.loads((folder(jid) / 'job.json').read_text(encoding='utf-8'))
 
 
 def update(jid, **patch):
@@ -78,7 +78,7 @@ def update(jid, **patch):
         job.update(patch)
         path = folder(jid) / 'job.json'
         tmp = path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(job, ensure_ascii=False))
+        tmp.write_text(json.dumps(job, ensure_ascii=False), encoding='utf-8')
         tmp.replace(path)
         return job
 
@@ -138,7 +138,7 @@ def start(api, sid, data):
     jid = secrets.token_hex(12)
     target = folder(jid)
     target.mkdir(parents=True)
-    (target / 'animation.html').write_text(anim['html'])
+    (target / 'animation.html').write_text(anim['html'], encoding='utf-8')
     tracks = []
     try:
         for cue in cues:
@@ -156,12 +156,12 @@ def start(api, sid, data):
             tracks.append({'file': dest.name, 'start': cue['start'], 'speech': True, 'volume': volume(data.get('voiceVolumes', {}).get(cue['key'], 1))})
         payload = {k: copy.deepcopy(data.get(k)) for k in ('subtitles', 'audioProject')}
         payload.update(cues=cues, timeMap=segments, duration=duration, tracks=tracks, part=anim['part'])
-        (target / 'input.json').write_text(json.dumps(payload, ensure_ascii=False))
+        (target / 'input.json').write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
         job = dict(id=jid, storyId=sid, animationId=aid, part=anim['part'], target=where, status='queued',
                    message='В очереди на сборку' if where == 'server' else 'Готовим звук для сборки на компьютере',
                    completedFrames=0, totalFrames=math.ceil(duration * FPS), fps=FPS, width=WIDTH, height=HEIGHT,
                    createdAt=time.time())
-        (target / 'job.json').write_text(json.dumps(job, ensure_ascii=False))
+        (target / 'job.json').write_text(json.dumps(job, ensure_ascii=False), encoding='utf-8')
         launch(jid, 0)
         return job
     except Exception:
@@ -203,7 +203,7 @@ def restore():
     if not FOLDER.exists():
         return
     for path in FOLDER.glob('job-*/job.json'):
-        job = json.loads(path.read_text())
+        job = json.loads(path.read_text(encoding='utf-8'))
         # Сборку на ПК ведёт агент: она переживает перезапуск сервера (job.json на диске).
         if job.get('target') == 'pc' and job['status'] in ('waiting', 'running'):
             continue
@@ -340,7 +340,7 @@ def prune(now=None):
     keep, removed = set(), 0
     for path in FOLDER.glob('job-*/job.json'):
         try:
-            job = json.loads(path.read_text())
+            job = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             continue
         jid = job.get('id') or ''
@@ -392,7 +392,7 @@ def run(jid, attempt=None):
             checked(jid)
             update(jid, status='running', message='Готовим звук')
             target = folder(jid)
-            payload = json.loads((target / 'input.json').read_text())
+            payload = json.loads((target / 'input.json').read_text(encoding='utf-8'))
             mix_audio(jid, payload)
             count = read(jid)['totalFrames']
             engine = render_job(jid, payload, count)
@@ -424,7 +424,7 @@ def prepare_pc(jid, attempt=None):
     try:
         checked(jid)
         update(jid, status='queued', message='Готовим звук для сборки на компьютере')
-        payload = json.loads((folder(jid) / 'input.json').read_text())
+        payload = json.loads((folder(jid) / 'input.json').read_text(encoding='utf-8'))
         mix_audio(jid, payload)
         checked(jid)
         update(jid, status='waiting', message=WAITING_PC, waitingSince=time.time())
@@ -537,7 +537,7 @@ class _Renderer:
                     self.on_frame(self, index + 1)
                 encoder.stdin.close()
                 if encoder.wait(timeout=180):
-                    raise RuntimeError('Ошибка кодирования кадров: ' + log_path.read_text(errors='replace')[-1000:])
+                    raise RuntimeError('Ошибка кодирования кадров: ' + log_path.read_text(encoding='utf-8', errors='replace')[-1000:])
                 temp.replace(output)
             finally:
                 if encoder.poll() is None:
@@ -651,7 +651,7 @@ def encode_final(target, count, engine, output, check=lambda: None):
     missing = [path.name for path in chunks if not path.exists()]
     if missing:
         raise RuntimeError('Не хватает фрагментов видео: ' + ', '.join(missing[:3]))
-    (target / 'concat.txt').write_text('\n'.join(f"file '{p.name}'\nduration {min(CHUNK, count - i * CHUNK) / FPS:.9f}" for i, p in enumerate(chunks)))
+    (target / 'concat.txt').write_text('\n'.join(f"file '{p.name}'\nduration {min(CHUNK, count - i * CHUNK) / FPS:.9f}" for i, p in enumerate(chunks)), encoding='utf-8')
     direct = engine == 'webcodecs-h264'
     video_options = ['-c:v', 'copy', '-r', str(FPS), '-video_track_timescale', '60000', '-bsf:v', 'setts=ts=N/(60*TB):duration=1/(60*TB)'] if direct else ['-c:v', 'libx264', '-preset', 'fast', '-crf', '17', '-pix_fmt', 'yuv420p', '-r', str(FPS), '-fps_mode', 'cfr']
     command = ['ffmpeg', '-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', str(target / 'concat.txt'),
@@ -664,7 +664,7 @@ def encode_final(target, count, engine, output, check=lambda: None):
                 check()
                 time.sleep(.5)
             if process.returncode:
-                raise RuntimeError('FFmpeg: ' + (target / 'encode.log').read_text(errors='replace')[-1500:])
+                raise RuntimeError('FFmpeg: ' + (target / 'encode.log').read_text(encoding='utf-8', errors='replace')[-1500:])
         finally:
             if process.poll() is None:
                 process.terminate()

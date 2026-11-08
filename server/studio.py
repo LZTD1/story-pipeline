@@ -355,7 +355,7 @@ def post_route(api, h, path, data):
 
 
 def build_html(project):
-    runtime = (Path(__file__).parent.parent / 'web' / 'studio-runtime.js').read_text()
+    runtime = (Path(__file__).parent.parent / 'web' / 'studio-runtime.js').read_text(encoding='utf-8')
     safe = json.dumps(project, ensure_ascii=False).replace('<', '\\u003c')
     return ('<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;background:#080d19}canvas{width:100%;height:100%;object-fit:contain}</style></head>'
             '<body><canvas id="stage" width="540" height="960"></canvas><script>' + runtime + '\nconst PROJECT=' + safe + ''';

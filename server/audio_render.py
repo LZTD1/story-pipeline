@@ -130,7 +130,7 @@ def render_browser_effects(effects, duration, out):
             try:
                 page = browser.new_page()
                 page.expose_function('writePCM', lambda data: output.writeframes(base64.b64decode(data)))
-                page.add_script_tag(content=script.read_text())
+                page.add_script_tag(content=script.read_text(encoding='utf-8'))
                 page.evaluate('''async ({effects,duration,rate})=>{
                   const ctx=new OfflineAudioContext(2,Math.ceil(duration*rate),rate);
                   for(const effect of effects){

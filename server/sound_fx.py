@@ -1694,7 +1694,7 @@ def _write_float_wav(path, left, right):
 
 
 def _ffmpeg(args, timeout=300):
-    run = subprocess.run(['ffmpeg', '-hide_banner', '-nostdin', '-y', *args], capture_output=True, text=True, timeout=timeout)
+    run = subprocess.run(['ffmpeg', '-hide_banner', '-nostdin', '-y', *args], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
     if run.returncode:
         raise RuntimeError('FFmpeg: ' + (run.stderr.strip().splitlines() or ['ошибка'])[-1][:300])
     return run.stderr
@@ -1975,7 +1975,7 @@ def _meta(folder, key):
 
 def _probe_length(path):
     run = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', str(path)],
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
     try:
         return float(run.stdout.strip())
     except ValueError:

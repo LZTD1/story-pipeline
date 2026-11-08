@@ -132,7 +132,7 @@ def agent_version():
 def jobs():
     for path in sorted(video.FOLDER.glob('job-*/job.json')):
         try:
-            yield json.loads(path.read_text())
+            yield json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             continue
 
