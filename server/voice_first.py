@@ -14,6 +14,7 @@
 import hashlib
 import json
 import math
+import os
 import re
 import subprocess
 import tempfile
@@ -62,11 +63,14 @@ def voiced(draft):
 
 
 def duration(audio):
-    with tempfile.NamedTemporaryFile(suffix='.mp3') as file:
-        file.write(audio)
-        file.flush()
+    # На Windows открытый NamedTemporaryFile нельзя прочитать другой программе (ffprobe получает «Permission denied»),
+    # поэтому звук пишется во временную папку, и файл закрывается до запуска ffprobe.
+    with tempfile.TemporaryDirectory(prefix='story-tts-') as folder:
+        path = os.path.join(folder, 'speech.mp3')
+        with open(path, 'wb') as file:
+            file.write(audio)
         result = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
-                                         'format=duration', '-of', 'default=nw=1:nk=1', file.name], timeout=30)
+                                         'format=duration', '-of', 'default=nw=1:nk=1', path], timeout=30)
     value = float(result)
     if not 0 < value < 3600:
         raise ValueError('Не удалось определить длительность озвучки')
