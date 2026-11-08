@@ -1829,6 +1829,10 @@ class Handler(BaseHTTPRequestHandler):
         # ---- ключи приходят только сюда и остаются в settings.json
         if path == "/api/settings":
             patch = {k: v for k, v in data.items() if k in DEFAULT_SETTINGS}
+            # Менеджер паролей браузера может подставить пароль входа в поле ключа — такой «ключ» не сохраняем.
+            for key in SECRET_SETTINGS:
+                if isinstance(patch.get(key), str) and auth.check_password(patch[key].strip()):
+                    patch.pop(key)
             for key, (lo, hi, label) in SCENE_LIMITS.items():
                 if key in patch:
                     value = _limit_int(patch[key])

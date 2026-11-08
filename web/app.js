@@ -28,6 +28,7 @@ const S = {
   busy: false,
   step: 1,
   settingsDirty: false,
+  settingsFilled: false,   // форма настроек хотя бы раз заполнена данными сервера
   viewedAnimId: null,
   models: [],
   operations: new Map(),
@@ -187,7 +188,11 @@ function showTab(name, opts = {}) {
   $$('.nav-item').forEach((b) => b.classList.toggle('is-active', b.dataset.tab === name));
   if (name === 'content') showStep(S.step);
   if (name === 'library') renderLibrary();
-  if (name === 'settings' && !S.settingsDirty) fillSettings();
+  // Форма ещё не заполнялась: «изменения» могли появиться только от автозаполнения браузера — сбрасываем их.
+  if (name === 'settings' && (!S.settingsDirty || !S.settingsFilled)) {
+    if (!S.settingsFilled) { S.settingsDirty = false; $('#settingsStatus').textContent = ''; }
+    fillSettings();
+  }
   if (name !== 'content') moveFinalPlayer(0);
   $('#projectBar').hidden = false;
   window.onNavigate?.();
@@ -1504,6 +1509,7 @@ function fillSettings() {
   const sel = $('#setFishModel');
   sel.innerHTML = (s.fishModels || []).map((m) => `<option ${m === s.fishModel ? 'selected' : ''}>${m}</option>`).join('');
   updateRatioHint();
+  S.settingsFilled = true;
 }
 
 function updateRatioHint() {
@@ -1913,6 +1919,7 @@ $('#btnSaveAnimSource').onclick = async () => {
 };
 $('.tab[data-tab="settings"]').addEventListener('input', (event) => {
   if (event.target.id === 'promptFilter' || event.target.id === 'setAdvanced') return;
+  if (!S.settingsFilled) return;   // автозаполнение до заполнения формы не считается изменением
   S.settingsDirty = true; $('#settingsStatus').textContent = 'Есть несохранённые изменения';
 });
 $('#btnDiscardSettings').onclick = async () => {
