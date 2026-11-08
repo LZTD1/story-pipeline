@@ -728,35 +728,56 @@ _add('sfxExportFormat', 'sound', 'Звуковые эффекты · форма�
 Время — секунды по итоговому таймлайну ролика (можно 12.4 или 0:12.4). Обязательны name, time, duration и prompt,
 остальные поля можно пропустить. Не добавляй пояснений до и после списка.
 ''', 'Добавляется в конец Markdown-задачи «Экспорт» звуковых эффектов.')
-_add('musicPrompt', 'sound', 'Промпт музыки для Suno', '''Write ONE prompt for Suno that generates the instrumental BACKGROUND BED of a vertical story video.
-The music plays quietly UNDER a narrator for the whole video (durationSeconds in the context, usually about 3 minutes).
-Its only job is to set the mood; the listener should barely notice it. If the music draws attention, it has failed.
-Use the story, setting, tone, visual style and the author's wishes below to choose the mood.
+_add('musicPrompt', 'sound', 'Промпт музыки для Suno', '''Write ONE Suno "Style of Music" prompt for the instrumental background track of a vertical story video.
+The track runs under a narrator for the whole video (durationSeconds in the context, usually about 3 minutes).
+The app plays it at a low level in the mix, so do NOT make the music itself quiet, empty or sleepy:
+it must be lively, well produced and pleasant to listen to, yet stay out of the narrator's way.
+Here "background" means steady energy and an open mid-range, not low energy.
+Use the story, setting, tone, format, visual style and especially the author's wishes below; the wishes win.
 
 Return ONLY JSON {"prompt":"..."}.
-"prompt" is a single English paragraph of 3–5 sentences, at most 900 characters, that describes the music itself.
-Always state all of these:
-- instrumental background / underscore music, no vocals, no choir, no spoken word;
-- a long continuous piece of about N minutes (N = durationSeconds rounded to whole minutes, at least 1) that
-  starts softly without an intro build-up and ends softly without a final climax;
-- low, even volume and narrow dynamics: no sudden loud hits, drops, stingers, risers, big crescendos,
-  booming drums or bass drops, no jump scares;
-- a simple, repetitive, unobtrusive texture: sustained pads, soft keys or light plucks; no catchy hook,
-  no prominent lead melody, no solos; sparse and warm, leaving the voice frequencies free;
-- slow or moderate tempo in BPM and the mood in one or two words.
+"prompt" is one English paragraph of 4–6 short sentences, at most 900 characters. It starts with "Instrumental"
+and covers, in this order:
+1. A concrete modern genre or sub-genre and the mood in 2–3 words (for example "playful mystery", "bittersweet and hopeful").
+2. Tempo in BPM (usually 90–125) and the groove: a steady rhythm from the first bar — light drums, brushed snare,
+   shakers, claps, finger snaps, ticking percussion, a pizzicato or plucked ostinato, or a pulsing bass.
+3. Three to five specific instruments, each with its role:
+   - a short memorable motif of 4–8 notes on a bright high instrument (glockenspiel, celesta, marimba, music box,
+     kalimba, pizzicato strings, plucked synth, muted guitar) or in the bass, repeated with small variations;
+   - a rhythm part and a warm bass line;
+   - at most one sustained texture.
+4. How the track develops over its full length: groove and motif start right away, without a slow intro;
+   every 20–40 seconds the arrangement changes a little (a layer enters or drops out, a short breakdown,
+   a variation of the motif, a key lift); one gentle lift in the second half; a clean, resolved ending.
+5. Energy and mix: medium, steady energy at an even level; uncluttered arrangement with a warm low end,
+   an airy sparkling top and an open mid-range; crisp but light drums.
+6. Length: about N minutes (N = durationSeconds rounded to whole minutes, at least 1), one continuous piece.
 
-Mood follows the genre, but stays subtle:
-- horror, thriller, mystery: tension is welcome — low drones, slow quiet pulse, dark ambient textures —
-  but it stays quiet and steady, without loud hits or screeching;
-- drama, sad, nostalgic: soft and warm, gentle piano or strings, no swelling climax;
-- comedy, light, everyday: light and neutral, soft plucks or mellow keys, never bouncy or flashy;
-- facts, explainers, neutral stories: calm, neutral ambient bed with almost no emotion.
-Do not add tension, epic or dramatic energy unless the story clearly needs it.
+Pick the genre from the story; these are starting points, not templates:
+- horror, thriller, dark mystery: dark pulsing electronica or a suspense score, 95–115 BPM, ticking percussion,
+  a low synth bass ostinato, staccato strings, an eerie music box or celesta motif; tension grows gradually;
+- light mystery, detective, curiosity: playful mystery, 100–115 BPM, pizzicato strings, walking upright bass,
+  brushed snare, a vibraphone or marimba motif;
+- drama, sad, nostalgic: emotional indie or neo-classical with a soft beat, 85–100 BPM, felt piano arpeggios,
+  a low cello line, soft kick and brushes; moving and hopeful rather than mournful;
+- comedy, light, everyday: quirky and playful, 110–128 BPM, bouncy pizzicato, ukulele or plucked guitar,
+  glockenspiel, claps and finger snaps;
+- facts, explainers, neutral stories: upbeat modern documentary or chillhop, 90–120 BPM, pulsing synth plucks,
+  a crisp light beat, warm bass; curious and driven;
+- adventure, fantasy, fairytale: whimsical orchestral folk with a groove, 100–120 BPM, harp or celesta arpeggios,
+  pizzicato, frame drum and shakers;
+- action, success, motivation: driving indie electronic, 115–128 BPM, steady drums, muted guitar eighths,
+  synth arpeggios.
+Do not fall back to slow piano with strings or to pads; choose a fresh, specific palette for this story.
 
+Describe only what is heard and write no negations ("no", "without", "avoid"): vocals are switched off in Suno separately.
+Never use these words, they make Suno either flat or overblown: ambient, drone, atmospheric, minimal, sparse,
+quiet, subtle, barely, underscore, background, meditation, epic, trailer, anthem, huge, massive, climax, drop,
+vocals, voice, choir, lyrics, song.
 Do not add a title, lists, field names, labels, quotes or explanations.
 Never name artists, bands, songs, films, games or brands.
-''', 'К тексту добавляется JSON с сюжетом, стилем и пожеланиями. Ответ — JSON {"prompt"}: один промпт тихой фоновой '
-       'музыки на всю длину ролика, который копируется в Suno целиком.')
+''', 'К тексту добавляется JSON с сюжетом, стилем и пожеланиями. Ответ — JSON {"prompt"}: один промпт живой, '
+       'но не мешающей рассказчику фоновой музыки на всю длину ролика; копируется в Suno целиком.')
 
 # --------------------------------------------------------------------------- #
 # Служебные
