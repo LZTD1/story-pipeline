@@ -2053,7 +2053,7 @@ class Handler(BaseHTTPRequestHandler):
             if not fin:
                 return self.fail(400, f"Сначала выберите финальную версию Части {part}")
             direction = str(data.get('direction') or '').strip()[:8000]
-            prompt = prompts.text('stylePrompt', s) + '\n' + prompts.text('styleRequirementsPrompt', s)
+            prompt = prompts.text('stylePrompt', s) + '\n' + prompts.text('styleRequirementsPrompt', s) + '\n' + prompts.text('styleDrawingRulesPrompt', s)
             if direction:
                 prompt += '\n' + prompts.render('styleDirectionPrompt', s, direction=direction)
             prompt += '\n' + motion.style_brief(motion.normalize_options(data))

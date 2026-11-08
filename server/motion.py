@@ -42,7 +42,8 @@ def style_brief(options):
 
 def system_prompt():
     return (prompts.text('motionSkillPrompt') + '\n\n' + prompts.text('motionReferencePrompt')
-            + '\n\n' + prompts.text('motionAdaptationPrompt'))
+            + '\n\n' + prompts.text('motionAdaptationPrompt')
+            + '\n\n' + prompts.text('motionToonRulesPrompt'))
 
 
 def review_prompt():
