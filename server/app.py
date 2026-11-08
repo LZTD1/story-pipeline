@@ -54,6 +54,9 @@ SCHEMA_PATH = SERVER_DIR / "schema.sql"
 SETTINGS_PATH = SERVER_DIR / "settings.json"
 
 CLODEX_BASE = "https://clodex.xyz/v1"
+# Без своего User-Agent urllib представляется «Python-urllib/3.x», а такие запросы часто блокирует защита сайта
+# (Cloudflare): curl и браузер проходят, а приложение получает отказ. Поэтому запросы к провайдерам идут с обычным заголовком.
+HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) StoryPipeline/1.0", "Accept": "application/json"}
 FISH_TTS_URL = "https://api.fish.audio/v1/tts"
 
 # Fish Audio: платные модели идут первыми, s2.1-pro-free — рабочая по умолчанию.
@@ -249,8 +252,26 @@ class UpstreamError(Exception):
         self.message = message
 
 
+def provider_error_text(detail: str) -> str:
+    """Короткое описание ответа провайдера с ошибкой: JSON, HTML-страница защиты сайта или просто текст."""
+    text = (detail or '').strip()
+    try:
+        payload = json.loads(text)
+        err = payload.get('error')
+        message = err.get('message') if isinstance(err, dict) else (err or payload.get('message') or payload.get('detail'))
+        if message:
+            text = str(message)
+    except (ValueError, AttributeError):
+        title = re.search(r'<title[^>]*>(.*?)</title>', text, re.I | re.S)
+        if title:
+            text = 'страница защиты сайта: ' + title.group(1)
+        text = re.sub(r'<[^>]+>', ' ', text)
+    return re.sub(r'\s+', ' ', text).strip()[:300]
+
+
 def _post(url: str, headers: dict, body: dict, timeout: int = 300) -> dict:
     started = time.monotonic()
+    headers = {**HTTP_HEADERS, **headers}
     req = urllib.request.Request(
         url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST"
     )
@@ -399,7 +420,7 @@ def call_fish_tts(text: str, voice_id: str, model: str) -> bytes:
         "Content-Type": "application/json",
         "model": model or s["fishModel"],
     }
-    req = urllib.request.Request(FISH_TTS_URL, data=json.dumps(body).encode(), headers=headers, method="POST")
+    req = urllib.request.Request(FISH_TTS_URL, data=json.dumps(body).encode(), headers={**HTTP_HEADERS, **headers}, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=180) as resp:
             return resp.read()
@@ -1402,15 +1423,20 @@ class Handler(BaseHTTPRequestHandler):
             s = get_settings()
             if not s['clodexApiKey']:
                 return self.fail(400, 'Сначала задайте CLODEX API ключ в настройках')
-            req = urllib.request.Request(f'{CLODEX_BASE}/models', headers={'Authorization': 'Bearer ' + s['clodexApiKey']})
+            req = urllib.request.Request(f'{CLODEX_BASE}/models', headers={**HTTP_HEADERS, 'Authorization': 'Bearer ' + s['clodexApiKey']})
             try:
                 with urllib.request.urlopen(req, timeout=30) as response:
                     payload = json.load(response)
                 rows = payload.get('data', []) if isinstance(payload, dict) else payload
                 ids = sorted({'claude-sonnet-5-5', 'claude-opus-5-5'} | {r['id'] for r in rows if isinstance(r, dict) and isinstance(r.get('id'), str)})
                 return self.ok({'models': ids, 'current': [s['chatModel'], s['animModel']]})
-            except Exception:
-                return self.fail(502, 'Не удалось получить список моделей CLODEX. Попробуйте обновить список позже.')
+            except urllib.error.HTTPError as e:
+                detail = provider_error_text(e.read().decode('utf-8', 'replace'))
+                print(f'[{now()}] CLODEX /models: HTTP {e.code} {detail}', flush=True)
+                return self.fail(502, f'CLODEX не отдал список моделей: HTTP {e.code}. {detail}'.strip())
+            except Exception as e:
+                print(f'[{now()}] CLODEX /models: {type(e).__name__}: {e}', flush=True)
+                return self.fail(502, f'Не удалось связаться с CLODEX: {type(e).__name__}: {e}')
         m = re.fullmatch(r"/api/stories/(\d+)/anim/jobs", path)
         if m:
             with ANIMATION_JOB_LOCK:
