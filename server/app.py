@@ -43,6 +43,7 @@ import video_export
 import agent_hub
 import publish
 import content_profiles
+import runtime_dependencies
 import sys
 from validation import validate_script, validate_animation, validate_style
 
@@ -2476,6 +2477,12 @@ def main():
     ap.add_argument("--host", default="0.0.0.0", help="по умолчанию доступен из сети")
     ap.add_argument("--reset", action="store_true", help="пересоздать базу и настройки")
     args = ap.parse_args()
+
+    try:
+        runtime_dependencies.ensure_media_tools()
+    except runtime_dependencies.DependencyError as error:
+        print(f'Ошибка подготовки сервера: {error}', file=sys.stderr)
+        raise SystemExit(1)
 
     if args.reset:
         for p in (DB_PATH, Path(str(DB_PATH) + "-wal"), Path(str(DB_PATH) + "-shm"), SETTINGS_PATH):
