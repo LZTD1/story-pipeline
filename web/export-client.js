@@ -210,7 +210,7 @@
   }
   $('#btnRender').onclick = async () => {
     if (!S.story || !S.viewedAnimId || !S.animHtml) return toast('Откройте сохранённую анимацию', 'warn');
-    const w = frame().contentWindow;
+    const w = previewWindow();
     if (!w || typeof w.STA_RENDER !== 'function' || w.STA_TIMELINE_PENDING || w.STA_TIMELINE_ERROR) {
       return toast('Дождитесь, пока анимация подстроится под голос', 'warn');
     }

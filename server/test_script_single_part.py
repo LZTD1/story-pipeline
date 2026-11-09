@@ -8,6 +8,7 @@ class SinglePartJobTests(unittest.TestCase):
     def test_only_requested_part_is_generated(self):
         job_id = 'test-single-part-4'
         app.SCRIPT_JOBS[job_id] = {
+            'id': job_id,
             'targetPart': 4, 'previous': 'Предыдущая часть',
             'details': 'Герой открывает дверь', 'minWords': 80, 'maxWords': 100,
         }

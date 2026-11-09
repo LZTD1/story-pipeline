@@ -261,9 +261,11 @@ async function loadStories() {
   S.stories = await api('/api/stories');
 }
 
-async function openStory(id) {
+async function openStory(id, options = {}) {
   if (S.story?.id !== id && $$('#partsWrap textarea').some((t) => t.value !== t.dataset.savedValue) && !(await uiConfirm('В сценарии есть несохранённый текст. Открыть другой проект без сохранения?', {ok: 'Открыть без сохранения'}))) return;
-  S.story = await api(`/api/stories/${id}`);
+  const story = await api(`/api/stories/${id}`);
+  const drafts = S.story?.id === id ? capturePartDrafts() : null;
+  S.story = story;
   $('#styleText').value = S.story.visualStyle || '';
   $('#styleNotes').value = localStorage.getItem(`styleNotes:${id}`) || '';
   $('#scriptDetails').value = S.story.scriptDetails || '';
@@ -275,10 +277,9 @@ async function openStory(id) {
   S.assign = {};
   $('#projTitle').textContent = S.story.title || 'Без названия';
   $('#topic').value = S.story.title || '';
-  $('#previewFrame').removeAttribute('srcdoc');
-  $('#previewOverlay').hidden = false;
+  await loadPreview('');
   renderIdeas();
-  renderParts();
+  renderParts(drafts, options.savedPart);
   renderAnimSide();
   renderVoiceTable();
   await loadStories();
@@ -398,7 +399,44 @@ $('#btnGenIdeas').onclick = async () => {
 /* ============================================================
    ШАГ 2 · Сценарий
    ============================================================ */
-function renderParts() {
+function capturePartDrafts(textareas = $$('#partsWrap [data-role="text"]'), instructions = $$('#partsWrap [data-role="instr"]')) {
+  const instructionByPart = new Map(instructions.map((input) => [String(input.dataset.part), input.value]));
+  return new Map(textareas.map((ta) => [String(ta.dataset.part), {
+    value: ta.value,
+    revisionId: String(ta.dataset.revision ?? ''),
+    savedValue: String(ta.dataset.savedValue ?? ta.value),
+    explicitRevisionSelection: ta.dataset.explicitRevisionSelection === 'true',
+    instruction: instructionByPart.get(String(ta.dataset.part)) ?? '',
+  }]));
+}
+
+function restorePartDrafts(drafts, savedPart = null, textareas = $$('#partsWrap [data-role="text"]'), instructions = $$('#partsWrap [data-role="instr"]')) {
+  const instructionByPart = new Map(instructions.map((input) => [String(input.dataset.part), input]));
+  for (const ta of textareas) {
+    const part = String(ta.dataset.part);
+    const draft = drafts?.get(part);
+    const saved = savedPart && String(savedPart.part) === part ? savedPart : null;
+    let preserved = false;
+    if (draft && saved && draft.revisionId === String(saved.requestRevisionId ?? '')) {
+      ta.value = draft.value;
+      ta.dataset.revision = String(saved.revisionId);
+      ta.dataset.savedValue = saved.body;
+      ta.dataset.explicitRevisionSelection = 'false';
+      preserved = true;
+    } else if (draft && (draft.value !== draft.savedValue || draft.explicitRevisionSelection)) {
+      ta.value = draft.value;
+      ta.dataset.revision = draft.revisionId || ta.dataset.revision;
+      ta.dataset.savedValue = draft.savedValue;
+      ta.dataset.explicitRevisionSelection = String(draft.explicitRevisionSelection);
+      preserved = true;
+    }
+    const input = instructionByPart.get(part);
+    if (draft && input) input.value = draft.instruction;
+    if (!preserved) ta.dataset.savedValue = ta.value;
+  }
+}
+
+function renderParts(drafts = null, savedPart = null) {
   const wrap = $('#partsWrap');
   const revs = S.story?.revisions || {};
   const numbers=Object.keys(revs).map(Number).sort((a,b)=>a-b), selectedPart=String(S.wantPart || $('#animPart').value);
@@ -458,7 +496,7 @@ function renderParts() {
     ta.style.height = 'auto';
     ta.style.height = ta.scrollHeight + 'px';
   }));
-  $$('#partsWrap textarea').forEach((ta) => ta.dataset.savedValue = ta.value);
+  restorePartDrafts(drafts, savedPart);
 
   $$('#partsWrap [data-act]').forEach((b) => b.onclick = () => partAction(b));
  $$('#partsWrap [data-role="instr"]').forEach((input) => input.onkeydown = (e) => {
@@ -484,6 +522,8 @@ function renderParts() {
       const ta = $('[data-role="text"][data-part="' + r.closest('.part').dataset.part + '"]');
       ta.value = v.body;
       ta.dataset.revision = v.id;
+      ta.dataset.savedValue = v.body;
+      ta.dataset.explicitRevisionSelection = 'true';
     }
   });
 }
@@ -491,6 +531,7 @@ function renderParts() {
 async function partAction(btn) {
   const part = +btn.dataset.part;
   const act = btn.dataset.act;
+  const storyId = S.story.id;
   const ta = $(`[data-role="text"][data-part="${part}"]`);
   const instr = $(`[data-role="instr"][data-part="${part}"]`)?.value.trim() || '';
 
@@ -502,20 +543,25 @@ async function partAction(btn) {
     if (previous && (previous.id !== selected?.id || ta.value !== selected?.body) && !(await uiConfirm(`Заменить финальный сценарий Части ${part} текущим текстом? Предыдущая версия сохранится.`, {title: 'Заменить финальный сценарий?', ok: 'Заменить'}))) return;
     busy(btn, true, 'Утверждаю…');
     try {
-      let revisionId = selected?.id;
-      if (!selected || ta.value !== selected.body) {
-        const saved = await api(`/api/stories/${S.story.id}/script/save`, {
-          method: 'POST', body: {part, body: ta.value, parentId: selected?.id},
+      const requestBody = ta.value;
+      const requestRevisionId = String(ta.dataset.revision ?? '');
+      const requestSelected = versions.find((v) => v.id === +requestRevisionId);
+      let revisionId = requestSelected?.id;
+      if (!requestSelected || requestBody !== requestSelected.body) {
+        const saved = await api(`/api/stories/${storyId}/script/save`, {
+          method: 'POST', body: {part, body: requestBody, parentId: requestSelected?.id},
         });
         revisionId = saved.id;
       }
-      await api(`/api/stories/${S.story.id}/script/final`, {
+      await api(`/api/stories/${storyId}/script/final`, {
         method: 'POST', body: {part, revisionId},
       });
-      $('#animPart').value = String(part);
-      localStorage.setItem('storyPart', String(part));
-      await openStory(S.story.id);
-      goToStep(3);
+      if (String(S.story?.id) === String(storyId)) {
+        $('#animPart').value = String(part);
+        localStorage.setItem('storyPart', String(part));
+        await openStory(storyId, {savedPart: {part, body: requestBody, revisionId, requestRevisionId}});
+        goToStep(3);
+      }
       toast(`Часть ${part} утверждена. Теперь выберите стиль.`, 'ok');
     } catch (e) { toast(e.message, 'err', 8000); }
     finally { busy(btn, false); }
@@ -523,15 +569,16 @@ async function partAction(btn) {
   }
 
   if (act === 'regen') {
+    const requestBody = ta.value;
+    const requestRevisionId = String(ta.dataset.revision ?? '');
     busy(btn, true, 'Пишу…');
     try {
-      const topic = $('#topic').value.trim();
-      const r = await api(`/api/stories/${S.story.id}/script/refine`, {
-        method: 'POST', body: { part, body: ta.value, instruction: 'Полностью перепиши эту часть с нуля, сохранив тему и структуру. Новый вариант.' },
+      const r = await api(`/api/stories/${storyId}/script/refine`, {
+        method: 'POST', body: { part, body: requestBody, instruction: 'Полностью перепиши эту часть с нуля, сохранив тему и структуру. Новый вариант.' },
       });
-      ta.value = r.body;
-      await api(`/api/stories/${S.story.id}/script/save`, { method: 'POST', body: { part, body: r.body } });
-      await openStory(S.story.id);
+      if (ta.value === requestBody && String(ta.dataset.revision ?? '') === requestRevisionId) ta.value = r.body;
+      const saved = await api(`/api/stories/${storyId}/script/save`, { method: 'POST', body: { part, body: r.body } });
+      if (String(S.story?.id) === String(storyId)) await openStory(storyId, {savedPart: {part, body: r.body, revisionId: saved.id, requestRevisionId}});
       toast('Часть переписана', 'ok');
     } catch (e) { toast(e.message, 'err'); }
     busy(btn, false);
@@ -540,12 +587,14 @@ async function partAction(btn) {
 
   if (act === 'refine') {
     if (!instr) return toast('Напишите уточнение', 'warn');
+    const requestBody = ta.value;
+    const requestRevisionId = String(ta.dataset.revision ?? '');
     busy(btn, true, 'Уточняю…');
     try {
-      const r = await api(`/api/stories/${S.story.id}/script/refine`, {
-        method: 'POST', body: { part, body: ta.value, instruction: instr },
+      const r = await api(`/api/stories/${storyId}/script/refine`, {
+        method: 'POST', body: { part, body: requestBody, instruction: instr },
       });
-      ta.value = r.body;
+      if (ta.value === requestBody && String(ta.dataset.revision ?? '') === requestRevisionId) ta.value = r.body;
       toast('Готово, проверьте текст и сохраните', 'ok');
     } catch (e) { toast(e.message, 'err'); }
     busy(btn, false);
@@ -553,10 +602,12 @@ async function partAction(btn) {
   }
 
   if (act === 'save') {
+    const requestBody = ta.value;
+    const requestRevisionId = String(ta.dataset.revision ?? '');
     busy(btn, true);
     try {
-      await api(`/api/stories/${S.story.id}/script/save`, { method: 'POST', body: { part, body: ta.value } });
-      await openStory(S.story.id);
+      const saved = await api(`/api/stories/${storyId}/script/save`, { method: 'POST', body: { part, body: requestBody } });
+      if (String(S.story?.id) === String(storyId)) await openStory(storyId, {savedPart: {part, body: requestBody, revisionId: saved.id, requestRevisionId}});
        toast(`Новая версия Части ${part} сохранена. Проверьте и утвердите её в списке версий.`, 'ok');
     } catch (e) { toast(e.message, 'err'); }
     busy(btn, false);
@@ -635,6 +686,7 @@ $('#btnGenScript').onclick = async () => {
    ШАГ 3 · Анимация
    ============================================================ */
 const frame = () => $('#previewFrame');
+const previewWindow = () => PreviewRuntime.current();
 const playerHome = document.createElement('div');
 $('.phone').before(playerHome);
 const previewAudio = new Map();
@@ -676,7 +728,7 @@ function syncPreviewAudio(t, force = false) {
   }
 }
 function updateSceneAudio() {
-  const api = frame().contentWindow?.STA_AUDIO;
+  const api = previewWindow()?.STA_AUDIO;
   const supported = typeof api?.setVolumes === 'function';
   $('#musicVolume').disabled = $('#effectsVolume').disabled = !supported;
   $('#sceneAudioHint').textContent = supported ? 'Отдельные каналы сцены доступны.' : 'У этой анимации нет отдельных каналов музыки и эффектов. Они не будут добавлены в экспорт. Озвучку можно настроить ниже.';
@@ -699,7 +751,7 @@ function renderMixer() {
 }
 function moveFinalPlayer(n) {
   if (n === 7 || n === 8 || n === 9) { const slot=$(n === 9 ? '#audioPlayerSlot' : n === 8 ? '#subtitlePlayerSlot' : '#finalPlayerSlot'); if(slot.moveBefore)slot.moveBefore($('.phone'),null);else if($('.phone').parentElement!==slot)slot.append($('.phone')); renderMixer(); }
-  else { playerHome.after($('.phone')); stopPreviewAudio(); frame().contentWindow?.STA_AUDIO?.pause?.(); }
+  else { playerHome.after($('.phone')); stopPreviewAudio(); previewWindow()?.STA_AUDIO?.pause?.(); }
 }
 $('#musicVolume').oninput = $('#effectsVolume').oninput = () => { saveMix(); updateSceneAudio(); renderMixer(); };
 const phonePlayer = $('.phone');
@@ -742,6 +794,7 @@ function fitPreview() {
   const width = screen.clientWidth;
   if (!width) return;
   frame().style.transform = `scale(${width / 540})`;
+  $('#previewSubtitles').style.transform = frame().style.transform;
 }
 // ResizeObserver недоступен в некоторых встроенных браузерах. Ошибка здесь
 // прерывала выполнение app.js до регистрации обработчиков кнопок панели.
@@ -756,28 +809,26 @@ try {
 }
 fitPreview();
 
-function loadPreview(html) {
+let previewRevision = 0;
+async function loadPreview(html) {
+  const revision = ++previewRevision;
   stopPreviewAudio(); previewAudio.clear();
   playing = false; cancelAnimationFrame(rafId); $('#btnPlay').textContent = '▶';
   S.animHtml = html;
   if (!html) {
+    PreviewRuntime.clear();
     frame().removeAttribute('srcdoc');
     $('#previewOverlay').hidden = false;
     return;
   }
   $('#previewOverlay').hidden = true;
   fitPreview();
-  const clockGuard = `<script>window.requestAnimationFrame=()=>0;window.cancelAnimationFrame=()=>{};window.setInterval=()=>0;window.setTimeout=()=>0;<\/script>`;
-  frame().srcdoc = /<head\b[^>]*>/i.test(html) ? html.replace(/<head\b[^>]*>/i, (m) => m + clockGuard) : clockGuard + html;
-  frame().onload = () => {
-    try {
-      const w = frame().contentWindow;
-      const doc = w.document;
-      doc.querySelectorAll('audio,video').forEach((media) => { media.pause(); media.muted = true; media.autoplay = false; });
-      doc.getAnimations?.().forEach((animation) => animation.pause());
-      const sizing = doc.createElement('style');
-      sizing.textContent = 'html,body{width:540px!important;height:960px!important;margin:0!important;padding:0!important;overflow:hidden!important;min-width:0!important;min-height:0!important}';
-      doc.head.append(sizing);
+  let w;
+  try {
+      w = await PreviewRuntime.load(frame(), $('#previewSubtitles'), html, error => {
+        $('#renderStatus').textContent = `Ошибка рендера: ${error}`;
+      });
+      if (previewWindow() !== w) return;
       if(window.speechWorkflow?.editing())return;
       if (w.STA_CUES) S.cues = w.STA_CUES();
       const aid=String(S.viewedAnimId),editedTexts=S.story?.cueTexts?.[aid] || {},spoken=S.story?.cueSpeech?.[aid] || {};
@@ -798,15 +849,13 @@ function loadPreview(html) {
       $('#timeLabel').textContent = `0:00 / ${clockTime(+$('#seek').max)}`;
       $('#renderStatus').textContent = 'Проверяем анимацию…';
       $('#seek').value = 0;
-      w.STA_RENDER?.(0);
+      for (const t of [0, Math.min(1, total), Math.max(0, total - 0.01)]) await w.check(t);
+      if (previewWindow() !== w) return;
+      w.STA_RENDER(0);
       window.dispatchEvent(new CustomEvent('studio-player-ready'));
-      // Run the same public render contract at representative timestamps.
-      // A model can pass static checks but still throw before drawing subtitles.
-      for (const t of [0, Math.min(1, total), Math.max(0, total - 0.01)]) w.STA_RENDER?.(t);
-      // Runtime diagnostics must not change the frame shown to the user.
-      w.STA_RENDER?.(0);
       $('#renderStatus').textContent = 'Всё готово к сборке видео';
     } catch (e) {
+      if (revision !== previewRevision) return;
       parseCuesFromHtml(html);
       $('#renderStatus').textContent = `Ошибка рендера: ${e?.name || 'RuntimeError'}: ${e?.message || e}`;
       console.error('Animation STA_RENDER failed:', e);
@@ -815,7 +864,6 @@ function loadPreview(html) {
     renderCueList();
     renderVoiceTable();
     if (S.step === 7) renderMixer();
-  };
 }
 
 /* резервный разбор CUES, если iframe недоступен */
@@ -1179,7 +1227,7 @@ $('#animPart').onchange = async () => {
 $('#btnRelink').onclick = async () => {
   if (!S.story) return;
   try {
-    const cues = frame().contentWindow?.STA_CUES?.();
+    const cues = previewWindow()?.STA_CUES?.();
     if (Array.isArray(cues) && cues.length && cues.every(c => typeof c.text === 'string' && typeof c.key === 'string' && Number.isFinite(c.start) && Number.isFinite(c.end))) {
       S.cues = cues.map(c => ({...c}));
     } else if (!parseCuesFromHtml(S.animHtml || '')) {
@@ -1198,19 +1246,19 @@ function tick(now = performance.now()) {
   if (!lastTick) lastTick = now;
   let t = Math.min(+seek.max, playPosition + (now - lastTick) / 1000);
   if (window.voicePlayback?.time?.() != null) t = Math.min(+seek.max, window.voicePlayback.time());
-  if (t >= +seek.max) { playing = false; $('#btnPlay').textContent = '▶'; frame().contentWindow?.STA_AUDIO?.pause?.(); }
+  if (t >= +seek.max) { playing = false; $('#btnPlay').textContent = '▶'; previewWindow()?.STA_AUDIO?.pause?.(); }
   seek.value = t;
   $('#timeLabel').textContent = `${clockTime(t)} / ${clockTime(+seek.max)}`;
-  try { frame().contentWindow?.STA_RENDER?.(t); } catch {}
+  try { previewWindow()?.STA_RENDER?.(t); } catch {}
   try { syncPreviewAudio(t); } catch (e) { console.warn('Preview audio:', e); }
   rafId = requestAnimationFrame(tick);
 }
 let audioWait = null;
 $('#btnPlay').onclick = async () => {
   if (audioWait) { audioWait.cancelled = true; audioWait = null; $('#btnPlay').textContent = '▶'; return; }
-  if (frame().contentWindow?.STA_TIMELINE_PENDING) return toast('Озвучка загружается и синхронизируется — дождитесь завершения', 'warn');
-  if (frame().contentWindow?.STA_TIMELINE_ERROR) return toast('Синхронизация озвучки не выполнена. Перезагрузите ролик перед воспроизведением.', 'err');
-  const waitingAudio = frame().contentWindow?.STA_AUDIO;
+  if (previewWindow()?.STA_TIMELINE_PENDING) return toast('Озвучка загружается и синхронизируется — дождитесь завершения', 'warn');
+  if (previewWindow()?.STA_TIMELINE_ERROR) return toast('Синхронизация озвучки не выполнена. Перезагрузите ролик перед воспроизведением.', 'err');
+  const waitingAudio = previewWindow()?.STA_AUDIO;
   if (!playing && waitingAudio?.pending?.()) {
     // Start video only together with the music: otherwise the first seconds
     // play silently and it looks as if the track is missing.
@@ -1222,13 +1270,13 @@ $('#btnPlay').onclick = async () => {
     catch (e) { toast('Музыка не загрузилась: ' + e.message + '. Ролик играет без неё.', 'err'); }
     if (audioWait === wait) audioWait = null;
     $('#btnPlay').textContent = playing ? '❚❚' : '▶';
-    if (wait.cancelled || playing || frame().contentWindow?.STA_AUDIO !== waitingAudio) return;
+    if (wait.cancelled || playing || previewWindow()?.STA_AUDIO !== waitingAudio) return;
   }
   playing = !playing;
   if (playing) $$('audio[data-stem-volume]').forEach((a) => a.pause());
   if (playing && +$('#seek').value >= +$('#seek').max) $('#seek').value = 0;
   lastTick = 0;
-  const sceneAudio = frame().contentWindow?.STA_AUDIO;
+  const sceneAudio = previewWindow()?.STA_AUDIO;
   try {
     const result = playing ? sceneAudio?.play?.(+$('#seek').value) : sceneAudio?.pause?.();
     result?.catch?.((e) => console.warn('Scene audio:', e));
@@ -1241,9 +1289,9 @@ $('#btnPlay').onclick = async () => {
 $('#seek').addEventListener('input', (e) => {
   const t = parseFloat(e.target.value);
   playPosition = t; lastTick = performance.now();
-  frame().contentWindow?.STA_AUDIO?.seek?.(t);
+  previewWindow()?.STA_AUDIO?.seek?.(t);
   $('#timeLabel').textContent = `${clockTime(t)} / ${clockTime(+$('#seek').max)}`;
-  try { frame().contentWindow?.STA_RENDER?.(t); } catch {}
+  try { previewWindow()?.STA_RENDER?.(t); } catch {}
   syncPreviewAudio(t, true);
 });
 

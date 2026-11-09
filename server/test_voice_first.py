@@ -176,6 +176,21 @@ class SpeechWorkflowTests(unittest.TestCase):
         self.assertAlmostEqual(first['end'], (len(keys) - 1) * 1.0 + (len(keys) - 2) * 0.15)
         self.assertEqual(sorted(self.anim_audio(aid)), sorted(keys))
 
+    def test_split_keeps_custom_speech_unsplit_without_safe_alignment(self):
+        draft = self.post('prepare')['draft']
+        text = ' '.join(f'слово{i}' for i in range(45))
+        speech = 'сло-во с необычным произношением'
+        self.assertGreater(len(app.split_speech_chunk(text)), 1)
+        draft['cues'][0].update(text=text, speech=speech)
+        self.post('save', cues=draft['cues'], assign={'c1': 'voice', 'c2': 'voice'})
+
+        result = self.post('split')['draft']
+
+        self.assertEqual([cue['key'] for cue in result['cues']], ['c1', 'c2'])
+        self.assertEqual(result['cues'][0]['text'], text)
+        self.assertEqual(result['cues'][0]['speech'], speech)
+        self.assertEqual(result['assign'], {'c1': 'voice', 'c2': 'voice'})
+
     def test_incompatible_structure_is_reported(self):
         self.prepare_audio()
         aid = self.animation(voice_first.snapshot(self.api, 1, 1))

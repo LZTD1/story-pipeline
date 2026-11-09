@@ -8,7 +8,7 @@ class Context{
 }
 const w={STA_RENDER(){},STA_DURATION:20};
 const runtime={window:{setTimeout(){},addEventListener:(k,f)=>events[k]=f,audioProject:()=>({selected:'v',variants:[{id:'v',notes:[{time:0,duration:2,frequency:220,volume:.03,wave:'sine'}]}],effects:[{id:1,type:'bell',time:3,duration:1,volume:.5}]})},
-  frame:()=>({contentWindow:w}),S:{cues:[],story:{voiceTracks:[]}},AudioContext:Context,updateSceneAudio(){},playing:false,$:()=>({value:0,textContent:'',max:20})};
+  previewWindow:()=>w,S:{cues:[],story:{voiceTracks:[]}},AudioContext:Context,updateSceneAudio(){},playing:false,$:()=>({value:0,textContent:'',max:20})};
 vm.runInNewContext(fs.readFileSync(__dirname+'/audio-timeline.js','utf8'),runtime);
 (async()=>{
   await events['studio-player-ready']();

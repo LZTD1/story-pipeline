@@ -229,8 +229,8 @@
   $('#subtitleSplit').onclick=splitSubtitleCues;
   function subtitleSettings(){return {enabled:$('#subsEnabled').checked,font:$('#subsFont').value,size:+$('#subsSize').value,bottom:+$('#subsBottom').value,color:$('#subsColor').value,background:$('#subsBackground').value,boxOpacity:+$('#subsBoxOpacity').value,outlineColor:$('#subsOutlineColor').value,box:$('#subsBox').checked,outline:$('#subsOutline').checked,bold:$('#subsBold').checked,cues:subsCues};}
   function installSubtitleLayer(){
-    const w=frame().contentWindow;if(!w?.STA_RENDER||w.__subtitleLayer)return;
-    const c=w.document.querySelector('canvas');if(!c)return;
+    const w=previewWindow();if(!w?.STA_RENDER||w.__subtitleLayer)return;
+    const c=w.canvas;if(!c)return;
     const original=w.STA_RENDER.bind(w),nativeSetter=w.STA_SET_SUBTITLES?.bind(w);
     const overlay=document.createElement('canvas');overlay.width=540;overlay.height=960;
     nativeSetter?.({enabled:false});
@@ -242,7 +242,7 @@
       StudioRuntime.subtitles(overlay.getContext('2d'),w.__subtitleLayer.settings,S.cues,t);
       ctx.drawImage(overlay,0,0);ctx.restore();};
   }
-  function applySubs(){installSubtitleLayer();const w=frame().contentWindow;if(w?.STA_SET_SUBTITLES){w.STA_SET_SUBTITLES(subtitleSettings());w.STA_RENDER(+$('#seek').value);}renderSubtitleSample();showBoxOpacity();window.dispatchEvent(new CustomEvent('subtitles-status'));}
+  function applySubs(){installSubtitleLayer();const w=previewWindow();if(w?.STA_SET_SUBTITLES){w.STA_SET_SUBTITLES(subtitleSettings());w.STA_RENDER(+$('#seek').value);}renderSubtitleSample();showBoxOpacity();window.dispatchEvent(new CustomEvent('subtitles-status'));}
   function showBoxOpacity(){$('#subsBoxOpacityValue').textContent=Math.round(+$('#subsBoxOpacity').value*100)+'%';$('#subsBoxOpacity').disabled=!$('#subsBox').checked;}
   window.subtitleStatus=()=>({loaded:!!S.story&&!!project&&context===endpoint(),enabled:$('#subsEnabled').checked,lines:subsCues.length});
   function cueEditor(){
@@ -280,7 +280,7 @@
   window.addEventListener('pagehide',()=>{const job=subsPending;if(!job)return;subsPending=null;
     fetch(job.key+'/subtitles',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify(job.body)}).catch(()=>{});});
   // Встроенный шрифт субтитров грузится асинхронно: после загрузки перерисовываем кадр и образец.
-  window.addEventListener('story-fonts-ready',()=>{renderSubtitleSample();const w=frame().contentWindow;if(w?.STA_RENDER)w.STA_RENDER(+$('#seek').value);});
+  window.addEventListener('story-fonts-ready',()=>{renderSubtitleSample();const w=previewWindow();if(w?.STA_RENDER)w.STA_RENDER(+$('#seek').value);});
   StudioRuntime.loadFonts(document);
   window.addEventListener('studio-player-ready',()=>{if(project&&context===endpoint()){if(!subsCues.length)subsCues=fromCues(S.cues);cueEditor();applySubs();}});
   // Тайминги озвучки могут прийти раньше проекта субтитров — тогда применяем их после загрузки.

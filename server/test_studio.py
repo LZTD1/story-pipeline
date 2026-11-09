@@ -19,6 +19,31 @@ def plan():
 
 
 class StudioTests(unittest.TestCase):
+    def test_publish_uses_atomic_animation_version_save(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = app.Store(Path(directory) / 'test.db')
+            store.x("INSERT INTO stories(created_at,updated_at,title) VALUES ('now','now','Test')")
+            project = {
+                'assets': [{'id': 'hero', 'approved': 'v1'}],
+                'motion': {'assets': {'hero': 'v1'}},
+                'script': 'Текст',
+                'duration': 60,
+            }
+            api = MagicMock(store=store)
+            api.story_row.return_value = {'id': 1}
+            api.split_cues.return_value = ['Текст']
+            api.now.return_value = 'now'
+            handler = MagicMock()
+            with patch.object(studio, 'load', return_value=project), \
+                    patch.object(studio.scene_pipeline, 'make_cues', return_value=[]), \
+                    patch.object(studio, 'build_html', return_value='<html></html>'):
+                studio.post_route(api, handler, '/api/stories/1/studio/1/publish', {})
+            self.assertEqual(store.one(
+                'SELECT version FROM animations WHERE story_id=1 AND part=1'
+            )['version'], 1)
+            handler.ok.assert_called_once_with({'id': 1, 'version': 1})
+            store.conn.close()
+
     def test_resume_cancelled_worker_clones_saved_steps(self):
         old = {'id': 'abc', 'storyId': 19, 'part': 1, 'pipeline': 'scenes-v1',
                'status': 'cancelled', 'sceneCodes': ['saved'], 'pendingScenes': {'1': {'repairs': 4}}}

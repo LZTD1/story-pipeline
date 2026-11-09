@@ -62,7 +62,7 @@
   window.addEventListener('studio-player-ready',async()=>{
     window.voicePlayback?.dispose?.();window.voicePlayback=null;
     if(window.speechWorkflow?.editing())return;
-    const token=++revision,w=frame().contentWindow;
+    const token=++revision,w=previewWindow();
     if(!w?.STA_RENDER)return;
     installSound(w);
     // STA_TIMELINE_FINAL: тайминг реплик окончательный (озвучки нет или ролик уже подогнан под неё) —
@@ -80,7 +80,7 @@
         const r=await fetch(`/api/stories/${S.story.id}/voices/audio/${tr.id}`);if(!r.ok)throw Error('Не удалось загрузить озвучку');
         const b=await ctx.decodeAudioData(await r.arrayBuffer());lengths.set(tr.cueKey,b.duration);buffers.set(tr.cueKey,b);
       }));
-      if(token!==revision||frame().contentWindow!==w)return;
+      if(token!==revision||previewWindow()!==w)return;
       const aid=String(S.viewedAnimId),plan=S.story?.speechTimelines?.[aid];
       let shift=0,segments=[],cues;
       if(plan?.cues?.length&&Array.isArray(plan.map)&&Number(plan.duration)>0){
@@ -107,14 +107,14 @@
       w.STA_RENDER=t=>{
         const enabled=layer?.settings.enabled;if(layer)layer.settings.enabled=false;
         try{render(oldTime(t));}finally{if(layer)layer.settings.enabled=enabled;}
-        if(layer){const c=w.document.querySelector('canvas');if(c)StudioRuntime.subtitles(c.getContext('2d'),layer.settings,cues,t);}
+        if(layer){const c=w.canvas;if(c)StudioRuntime.subtitles(c.getContext('2d'),layer.settings,cues,t);}
       };
       S.cues=cues;w.STA_CUES=()=>cues;w.STA_DURATION=duration+shift;$('#seek').max=duration+shift;
       w.STA_TIME_MAP=segments;
       let nodes=[],base=null,position=0;
       const pause=()=>{for(const {node} of nodes){try{node.stop();}catch{}}nodes=[];base=null;};
       const setVolumes=()=>{for(const item of nodes)item.gain.gain.value=effectiveCueVolume(item.key);};
-      window.voicePlayback={ready:()=>frame().contentWindow===w,
+      window.voicePlayback={ready:()=>previewWindow()===w,
         time:()=>base===null?null:position+ctx.currentTime-base,
         pause,setVolumes,dispose:()=>{pause();ctx.close();},
         sync:(t,force)=>{
@@ -191,6 +191,6 @@
     }
     w.STA_AUDIO={play,pause,preload,ready:preload,pending:()=>sceneAudioStatus().pending,unlock:()=>{init();ctx.resume().catch(()=>{});},prepareExport,finishExport,seek:t=>{if(playing)return play(t);pause();},setVolumes,get stream(){return dest?.stream;},diagnostics:()=>({state:ctx?.state,musicVolume:volumes.music,effectsVolume:volumes.effects,musicLoaded:stemBuffers.has('music'),nodes:nodes.length})};
     updateSceneAudio();$('#sceneAudioHint').textContent='Музыка и эффекты добавляются только во вкладке «Аудио». Без выбранной дорожки музыка не звучит.';
-    window.setTimeout(()=>{if(frame().contentWindow===w){init();preload().catch(e=>console.warn('Audio preload:',e));}},0);
+    window.setTimeout(()=>{if(previewWindow()===w){init();preload().catch(e=>console.warn('Audio preload:',e));}},0);
   }
 })();

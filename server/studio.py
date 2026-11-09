@@ -341,9 +341,10 @@ def post_route(api, h, path, data):
             payload = copy.deepcopy(project)
             payload['cues'] = cues
             html = build_html(payload)
-            nxt = api.store.one('SELECT COALESCE(MAX(version),0)+1 AS v FROM animations WHERE story_id=? AND part=?', (sid, part))['v']
-            cur = api.store.x('INSERT INTO animations(story_id,part,version,html,brief,is_final,created_at) VALUES (?,?,?,?,?,0,?)', (sid, part, nxt, html, 'Студия: утверждённые элементы и таймлайн', api.now()))
-            return h.ok({'id': cur.lastrowid, 'version': nxt})
+            animation_id, version = api.store.add_animation(
+                sid, part, html, 'Студия: утверждённые элементы и таймлайн', api.now()
+            )
+            return h.ok({'id': animation_id, 'version': version})
         if action == 'plan' and project['assets'] and not data.get('confirmReplace'):
             return h.fail(409, 'Новый план заменит рабочую библиотеку этой части. Подтвердите действие.')
         tid = secrets.token_hex(12)

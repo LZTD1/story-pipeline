@@ -46,7 +46,7 @@
     if(!S.viewedAnimId)return ['off','по желанию'];
     if(!s?.loaded)return ['loading','⏳ загружаются…'];
     if(!s.enabled)return ['off','выключены · по желанию'];
-    if(frame().contentWindow?.STA_TIMELINE_PENDING)return ['loading','⏳ подстраиваются под озвучку…'];
+    if(previewWindow()?.STA_TIMELINE_PENDING)return ['loading','⏳ подстраиваются под озвучку…'];
     return ['ready',`✓ включены · ${plural(s.lines,'строка','строки','строк')}`];
   }
   function audioState(){
