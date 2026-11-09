@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+from contextlib import contextmanager
 import json
 import mimetypes
 import os
@@ -211,10 +212,47 @@ class Store:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         is_new = self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='voices'").fetchone() is None
+        self._repair_versioned_rows()
         self.conn.executescript(SCHEMA_PATH.read_text("utf-8"))
         self.conn.commit()
         if is_new:
             self._seed()
+
+    def _repair_versioned_rows(self) -> None:
+        """Normalize rows written before version/final uniqueness was enforced."""
+        for table in ('revisions', 'animations'):
+            exists = self.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            ).fetchone()
+            if not exists:
+                continue
+            groups = self.conn.execute(
+                f"SELECT story_id,part FROM {table} GROUP BY story_id,part "
+                "HAVING COUNT(*) > COUNT(DISTINCT version)"
+            ).fetchall()
+            for group in groups:
+                rows = self.conn.execute(
+                    f"SELECT id FROM {table} WHERE story_id=? AND part=? ORDER BY version,id",
+                    (group['story_id'], group['part']),
+                ).fetchall()
+                for version, row in enumerate(rows, 1):
+                    self.conn.execute(f"UPDATE {table} SET version=? WHERE id=?", (version, row['id']))
+
+            duplicate_finals = self.conn.execute(
+                f"SELECT story_id,part FROM {table} WHERE is_final=1 "
+                "GROUP BY story_id,part HAVING COUNT(*) > 1"
+            ).fetchall()
+            for group in duplicate_finals:
+                rows = self.conn.execute(
+                    f"SELECT id FROM {table} WHERE story_id=? AND part=? AND is_final=1 "
+                    "ORDER BY version DESC,id DESC",
+                    (group['story_id'], group['part']),
+                ).fetchall()
+                self.conn.executemany(
+                    f"UPDATE {table} SET is_final=0 WHERE id=?",
+                    ((row['id'],) for row in rows[1:]),
+                )
+        self.conn.commit()
 
     def _seed(self) -> None:
         for pos, (vid, name, gender, role) in enumerate(DEFAULT_VOICES):
@@ -237,6 +275,79 @@ class Store:
             cur = self.conn.execute(sql, args)
             self.conn.commit()
             return cur
+
+    @contextmanager
+    def transaction(self):
+        with self.lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self.conn
+            except BaseException:
+                self.conn.rollback()
+                raise
+            else:
+                self.conn.commit()
+
+    def add_revision(self, story_id: int, part: int, body: str, source: str,
+                     parent_id: int | None, created_at: str, update_story_at: str | None = None) -> int:
+        with self.transaction() as conn:
+            version = conn.execute(
+                "SELECT COALESCE(MAX(version),0)+1 AS v FROM revisions WHERE story_id=? AND part=?",
+                (story_id, part),
+            ).fetchone()['v']
+            cur = conn.execute(
+                "INSERT INTO revisions(story_id,part,version,body,source,parent_id,is_final,created_at) "
+                "VALUES (?,?,?,?,?,?,0,?)",
+                (story_id, part, version, body, source, parent_id, created_at),
+            )
+            if update_story_at is not None:
+                conn.execute(
+                    "UPDATE stories SET updated_at=?,status='scripted' WHERE id=?",
+                    (update_story_at, story_id),
+                )
+            return cur.lastrowid
+
+    def add_animation(self, story_id: int, part: int, html: str, brief: str, created_at: str):
+        with self.transaction() as conn:
+            version = conn.execute(
+                "SELECT COALESCE(MAX(version),0)+1 AS v FROM animations WHERE story_id=? AND part=?",
+                (story_id, part),
+            ).fetchone()['v']
+            cur = conn.execute(
+                "INSERT INTO animations(story_id,part,version,html,brief,is_final,created_at) "
+                "VALUES (?,?,?,?,?,0,?)",
+                (story_id, part, version, html, brief, created_at),
+            )
+            return cur.lastrowid, version
+
+    def set_revision_final(self, story_id: int, part: int, revision_id: int, updated_at: str) -> bool:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT id FROM revisions WHERE id=? AND story_id=? AND part=?",
+                (revision_id, story_id, part),
+            ).fetchone()
+            if not row:
+                return False
+            conn.execute("UPDATE revisions SET is_final=0 WHERE story_id=? AND part=?", (story_id, part))
+            conn.execute("UPDATE revisions SET is_final=1 WHERE id=?", (revision_id,))
+            conn.execute(
+                "UPDATE stories SET updated_at=?,status='scripted' WHERE id=?", (updated_at, story_id)
+            )
+            return True
+
+    def set_animation_final(self, story_id: int, animation_id: int) -> bool:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT part FROM animations WHERE id=? AND story_id=?", (animation_id, story_id)
+            ).fetchone()
+            if not row:
+                return False
+            conn.execute(
+                "UPDATE animations SET is_final=0 WHERE story_id=? AND part=?",
+                (story_id, row['part']),
+            )
+            conn.execute("UPDATE animations SET is_final=1 WHERE id=?", (animation_id,))
+            return True
 
 
 store: Store | None = None
@@ -776,21 +887,18 @@ def latest_final(story_id: int, part: int) -> sqlite3.Row | None:
     )
 
 
-def add_revision(story_id: int, part: int, body: str, source: str, parent_id: int | None = None) -> int:
-    nxt = store.one(
-        "SELECT COALESCE(MAX(version),0)+1 AS v FROM revisions WHERE story_id=? AND part=?",
-        (story_id, part),
-    )["v"]
-    cur = store.x(
-        "INSERT INTO revisions(story_id,part,version,body,source,parent_id,is_final,created_at)"
-        " VALUES (?,?,?,?,?,?,0,?)",
-        (story_id, part, nxt, body, source, parent_id, now()),
-    )
-    return cur.lastrowid
+def add_revision(story_id: int, part: int, body: str, source: str,
+                 parent_id: int | None = None, update_story_at: str | None = None) -> int:
+    return store.add_revision(story_id, part, body, source, parent_id, now(), update_story_at)
 
 
 SCRIPT_JOBS = {}
 SCRIPT_JOB_LOCK = threading.RLock()
+
+
+def persist_script_job(job):
+    store.x('INSERT OR REPLACE INTO animation_jobs(id,payload) VALUES (?,?)',
+            ('script:' + job['id'], json.dumps(job, ensure_ascii=False)))
 
 
 def generate_script_job(sid, topic, job_id):
@@ -798,8 +906,7 @@ def generate_script_job(sid, topic, job_id):
         with SCRIPT_JOB_LOCK:
             job = SCRIPT_JOBS[job_id]
             job.update(values, updatedAt=now())
-            store.x('INSERT OR REPLACE INTO animation_jobs(id,payload) VALUES (?,?)',
-                    ('script:' + job_id, json.dumps(job, ensure_ascii=False)))
+            persist_script_job(job)
     try:
         s = get_settings()
         s = dict(s, chatModel=SCRIPT_JOBS[job_id].get('model') or s['chatModel'])
@@ -865,12 +972,29 @@ def persist_job(job):
 
 
 def restore_jobs():
-    for row in store.q('SELECT payload FROM animation_jobs'):
+    restored_scripts, restored_animations = {}, {}
+    for row in store.q('SELECT id,payload FROM animation_jobs'):
         job = json.loads(row['payload'])
+        if row['id'].startswith('script:'):
+            job_id = row['id'][len('script:'):]
+            if not job_id:
+                continue
+            job['id'] = job_id
+            if job['status'] in ('queued', 'running'):
+                job.update(status='error', stage='interrupted', message='Сервер был перезапущен. Повторите генерацию.')
+                persist_script_job(job)
+            restored_scripts[job_id] = job
+            continue
+        job_id = row['id']
+        job['id'] = job_id
         if job['status'] in ('queued', 'running'):
             job.update(status='error', stage='interrupted', message='Сервер был перезапущен. Повторите генерацию.')
             persist_job(job)
-        ANIMATION_JOBS[job['id']] = job
+        restored_animations[job_id] = job
+    with SCRIPT_JOB_LOCK:
+        SCRIPT_JOBS.update(restored_scripts)
+    with ANIMATION_JOB_LOCK:
+        ANIMATION_JOBS.update(restored_animations)
 
 
 def generate_animation(sid, part, style, extra, job_id):
@@ -984,6 +1108,8 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if not isinstance(payload, bytes) else payload
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        if ctype.startswith("text/html") and urlparse(self.path).path.startswith("/api/"):
+            self.send_header("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         for c in cookies:
@@ -2036,6 +2162,7 @@ class Handler(BaseHTTPRequestHandler):
                        'stage': 'queued', 'message': 'Задача сценария создана',
                        'progress': {'completed': 0, 'total': 3}, 'startedAt': now()}
                 SCRIPT_JOBS[jid] = job
+                persist_script_job(job)
             threading.Thread(target=generate_script_job, args=(sid, topic, jid), daemon=True).start()
             return self.json_out(202, dict(job))
 
@@ -2065,8 +2192,7 @@ class Handler(BaseHTTPRequestHandler):
             body = (data.get("body") or "").strip()
             if not body:
                 return self.fail(400, "Пустой текст")
-            rid = add_revision(sid, part, body, "edit", data.get("parentId"))
-            store.x("UPDATE stories SET updated_at=?, status=? WHERE id=?", (now(), "scripted", sid))
+            rid = add_revision(sid, part, body, "edit", data.get("parentId"), update_story_at=now())
             return self.ok({"id": rid})
 
         m = re.fullmatch(r"/api/stories/(\d+)/script/final", path)
@@ -2074,11 +2200,8 @@ class Handler(BaseHTTPRequestHandler):
             sid = int(m.group(1))
             part = int(data.get("part") or 1)
             rid = data.get("revisionId")
-            if not store.one('SELECT id FROM revisions WHERE id=? AND story_id=? AND part=?', (rid, sid, part)):
+            if not store.set_revision_final(sid, part, rid, now()):
                 return self.fail(404, 'Версия этой части не найдена')
-            store.x("UPDATE revisions SET is_final=0 WHERE story_id=? AND part=?", (sid, part))
-            store.x("UPDATE revisions SET is_final=1 WHERE id=? AND story_id=?", (rid, sid))
-            store.x("UPDATE stories SET updated_at=?, status=? WHERE id=?", (now(), "scripted", sid))
             return self.ok({"ok": True})
 
         # ---- анимация
@@ -2143,11 +2266,8 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/stories/(\d+)/anim/(\d+)/final", path)
         if m:
             sid, aid = int(m.group(1)), int(m.group(2))
-            anim = store.one("SELECT part FROM animations WHERE id=? AND story_id=?", (aid, sid))
-            if not anim:
+            if not store.set_animation_final(sid, aid):
                 return self.fail(404, "Версия анимации не найдена")
-            store.x("UPDATE animations SET is_final=0 WHERE story_id=? AND part=?", (sid, anim["part"]))
-            store.x("UPDATE animations SET is_final=1 WHERE id=? AND story_id=?", (aid, sid))
             return self.ok({"ok": True})
 
         m = re.fullmatch(r"/api/stories/(\d+)/anim/(\d+)/edit", path)
@@ -2161,9 +2281,10 @@ class Handler(BaseHTTPRequestHandler):
             errors = validate_animation(html, cues, float(s['partDurationSec']), check_js=True)
             if errors:
                 return self.fail(422, 'Проверка изменённой анимации: ' + '; '.join(errors))
-            nxt = store.one('SELECT COALESCE(MAX(version),0)+1 AS v FROM animations WHERE story_id=? AND part=?', (sid, anim['part']))['v']
-            cur = store.x('INSERT INTO animations(story_id,part,version,html,brief,is_final,created_at) VALUES (?,?,?,?,?,0,?)', (sid, anim['part'], nxt, html, anim['brief'] or 'Изменённая версия', now()))
-            return self.ok({'id': cur.lastrowid, 'part': anim['part'], 'version': nxt, 'cues': cues, 'htmlBytes': len(html.encode())})
+            animation_id, version = store.add_animation(
+                sid, anim['part'], html, anim['brief'] or 'Изменённая версия', now()
+            )
+            return self.ok({'id': animation_id, 'part': anim['part'], 'version': version, 'cues': cues, 'htmlBytes': len(html.encode())})
 
         # ---- озвучка
         m = re.fullmatch(r"/api/stories/(\d+)/voices/assign", path)

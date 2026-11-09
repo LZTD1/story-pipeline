@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS revisions (
     created_at TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_rev_story_part ON revisions(story_id, part, version);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rev_story_part_version ON revisions(story_id, part, version);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rev_one_final ON revisions(story_id, part) WHERE is_final=1;
 
 CREATE TABLE IF NOT EXISTS animations (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -64,6 +66,8 @@ CREATE TABLE IF NOT EXISTS animations (
     created_at TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_anim_story_part ON animations(story_id, part, version);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_anim_story_part_version ON animations(story_id, part, version);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_anim_one_final ON animations(story_id, part) WHERE is_final=1;
 
 CREATE TABLE IF NOT EXISTS voices (
     id       TEXT PRIMARY KEY,

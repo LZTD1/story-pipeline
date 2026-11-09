@@ -46,13 +46,16 @@ def make_token() -> str:
 
 
 def check_token(token: str) -> bool:
-    if not token or token.count(".") != 3:
+    if not isinstance(token, str) or not token or len(token) > 128 or token.count(".") != 3:
         return False
     version, nonce, expiry, sig = token.split(".")
-    if version != TOKEN_PREFIX:
+    if (version != TOKEN_PREFIX or len(nonce) != 32 or
+            any(char not in "0123456789abcdef" for char in nonce) or
+            not expiry.isascii() or not expiry.isdigit() or
+            len(sig) != 32 or any(char not in "0123456789abcdef" for char in sig)):
         return False
     payload = f"{version}.{nonce}.{expiry}"
-    if not hmac.compare_digest(sig, _sign(payload)):
+    if not hmac.compare_digest(sig.encode("ascii"), _sign(payload).encode("ascii")):
         return False
     try:
         return int(expiry) > time.time()
@@ -62,9 +65,9 @@ def check_token(token: str) -> bool:
 
 def check_password(candidate: str) -> bool:
     real = get_password()
-    if not real or not candidate:
+    if not real or not isinstance(candidate, str) or not candidate:
         return False
-    return hmac.compare_digest(candidate, real)
+    return hmac.compare_digest(candidate.encode("utf-8"), real.encode("utf-8"))
 
 
 def read_cookie(header: str | None) -> str:

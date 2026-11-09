@@ -388,6 +388,11 @@ def post(api, handler, sid, action, data):
             used = {c['key'] for c in draft['cues']}
             for cue in draft['cues']:
                 parts = api.split_speech_chunk(cue['text'])
+                speech = cue.get('speech')
+                if (len(parts) > 1 and isinstance(speech, str) and speech.strip() and
+                        speech.strip() != cue['text'].strip()):
+                    # Keep custom pronunciation intact unless its chunks can be mapped safely.
+                    parts = [cue['text']]
                 for i, text in enumerate(parts):
                     key = cue['key'] if i == 0 else f'{cue["key"]}_split{i}'
                     if i:

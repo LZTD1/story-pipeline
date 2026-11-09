@@ -150,18 +150,25 @@ function renderLibrary() {
   $('#btnNewStoryLibrary').addEventListener('click', () => $('#btnNewStory').click());
 
   // Миниатюра проекта — кадр из готовой анимации (1 с от начала), хранится в браузере.
-  function captureThumb() {
-    const sid = S.story?.id, w = frame().contentWindow;
-    const canvas = w?.document?.querySelector('canvas');
+  async function captureThumb() {
+    const sid = S.story?.id, w = previewWindow();
+    const canvas = w?.canvas;
     if (!sid || !canvas || !w.STA_RENDER || playing) return;
+    const back = +$('#seek').value || 0;
     try {
-      const t = Math.min(1, +$('#seek').max || 1), back = +$('#seek').value || 0;
+      const t = Math.min(1, +$('#seek').max || 1);
       w.STA_RENDER(t);
       const thumb = document.createElement('canvas'); thumb.width = 180; thumb.height = 320;
-      thumb.getContext('2d').drawImage(canvas, 0, 0, 180, 320);
-      w.STA_RENDER(back);
+      const overlay = document.createElement('canvas'); overlay.width = 540; overlay.height = 960;
+      overlay.getContext('2d').drawImage(canvas, 0, 0);
+      const bitmap = await w.snapshot();
+      thumb.getContext('2d').drawImage(bitmap, 0, 0, 180, 320);
+      bitmap.close();
+      thumb.getContext('2d').drawImage(overlay, 0, 0, 180, 320);
+      if (previewWindow() !== w || playing) return;
       localStorage.setItem(`thumb:${sid}`, thumb.toDataURL('image/jpeg', 0.72));
     } catch (e) { console.warn('Миниатюра проекта:', e); }
+    finally { if (previewWindow() === w && !playing) w.STA_RENDER(back); }
   }
   window.addEventListener('studio-player-ready', () => setTimeout(captureThumb, 400));
 })();

@@ -72,8 +72,8 @@
   const part = () => $('#animPart').value;
   const clock = t => { const v = Math.max(0, +t || 0); return `${Math.floor(v / 60)}:${(v % 60).toFixed(1).padStart(4, '0')}`; };
   // Реплики можно отдавать серверу для привязки эффектов, только когда таймлайн уже подогнан под озвучку.
-  const settled = () => !!frame().contentWindow?.STA_TIMELINE_FINAL && !frame().contentWindow?.STA_TIMELINE_PENDING;
-  const base = () => ({animationId: S.viewedAnimId, duration: total(), cues: settled() ? S.cues : [], timeMap: frame().contentWindow?.STA_TIME_MAP || []});
+  const settled = () => !!previewWindow()?.STA_TIMELINE_FINAL && !previewWindow()?.STA_TIMELINE_PENDING;
+  const base = () => ({animationId: S.viewedAnimId, duration: total(), cues: settled() ? S.cues : [], timeMap: previewWindow()?.STA_TIME_MAP || []});
   const needsRender = e => !isLegacy(e) && !!(e.prompt || e.search) && (e.stale || !e.source) && e.failed !== genKey(e);
   const sfxStatus = text => { $('#sfxStatus').textContent = text; };
   const warn = w => w?.length ? ` Предупреждения: ${w.slice(0, 3).join('; ')}${w.length > 3 ? ` и ещё ${w.length - 3}` : ''}.` : '';
@@ -83,7 +83,7 @@
     if (current === key) return;
     if (pending) flush();
     audioSaved?.('');
-    frame().contentWindow?.STA_AUDIO?.pause?.();
+    previewWindow()?.STA_AUDIO?.pause?.();
     stopAudition(); clearTimeout(renderTimer); renderSeq++;
     key = current;
     config = Object.assign(blank(), structuredClone(S.story?.audioProjects?.[part()] || {}));
@@ -97,7 +97,7 @@
     render();
     scheduleRender(2500);
   }
-  function preloadSelected() { frame().contentWindow?.STA_AUDIO?.preload?.().catch(e => console.warn('Audio preload:', e)); }
+  function preloadSelected() { previewWindow()?.STA_AUDIO?.preload?.().catch(e => console.warn('Audio preload:', e)); }
 
   // Автосохранение: каждое изменение сохраняется само через мгновение.
   function changed(structural = false) {
@@ -131,7 +131,7 @@
   function render() {
     $('#audioVariantList').innerHTML = config.variants.map((v, i) => `<div class="row-btns"><b>${config.selected === v.id ? '✓ ' : ''}Вариант ${i + 1} · ${esc(v.name || v.mood)}</b>${v.audioUrl ? `<audio controls preload="none" data-stem-volume="music" src="${esc(v.previewUrl || v.audioUrl)}"></audio>` : `<button class="btn btn-ghost btn-sm" data-listen="${esc(v.id)}">Слушать</button>`}<button class="btn btn-primary btn-sm" data-select="${esc(v.id)}">Выбрать</button></div>`).join('') + (config.variants.some(v => v.audioUrl) ? '<p class="muted tiny">Мини-плеер — прослушать трек отдельно. В ролике звучит трек с ✓; громкость — в микшере шага «Видео».</p>' : '') || '<p class="muted tiny">Музыка не добавлена.</p>';
     $$('[data-select]', panel).forEach(b => b.onclick = () => { config.selected = b.dataset.select; changed(true); });
-    $$('[data-listen]', panel).forEach(b => b.onclick = async () => { const saved = config.selected; config.selected = b.dataset.listen; await frame().contentWindow?.STA_AUDIO?.play?.(+$('#seek').value); config.selected = saved; $('#audioEditorStatus').textContent = 'Прослушивание варианта. Для добавления в ролик нажмите «Выбрать».'; });
+    $$('[data-listen]', panel).forEach(b => b.onclick = async () => { const saved = config.selected; config.selected = b.dataset.listen; await previewWindow()?.STA_AUDIO?.play?.(+$('#seek').value); config.selected = saved; $('#audioEditorStatus').textContent = 'Прослушивание варианта. Для добавления в ролик нажмите «Выбрать».'; });
     $$('[data-stem-volume]', panel).forEach(a => { a.volume = +(a.dataset.stemVolume === 'music' ? $('#musicVolume').value : $('#effectsVolume').value); a.onplay = () => { $$('audio[data-stem-volume]').forEach(o => { if (o !== a) o.pause(); }); if (playing) $('#btnPlay').click(); }; });
     renderEffects(); engineHint(); preloadSelected();
   }
@@ -342,7 +342,7 @@
   }
   function ready() {
     if (!S.story || !S.viewedAnimId) { toast('Откройте сохранённый ролик этой части', 'warn'); return false; }
-    if (frame().contentWindow?.STA_TIMELINE_PENDING) { toast('Дождитесь синхронизации озвучки', 'warn'); return false; }
+    if (previewWindow()?.STA_TIMELINE_PENDING) { toast('Дождитесь синхронизации озвучки', 'warn'); return false; }
     return true;
   }
   const replace = async what => !config.effects.length || await uiConfirm(`Текущие эффекты (${config.effects.length}) будут заменены ${what}.`, {title: 'Заменить лист эффектов?', ok: 'Заменить'});
@@ -406,7 +406,7 @@
   });
 
   // ---------- музыка ----------
-  $('#audioSilence').onclick = () => { config.selected = null; frame().contentWindow?.STA_AUDIO?.pause?.(); changed(true); };
+  $('#audioSilence').onclick = () => { config.selected = null; previewWindow()?.STA_AUDIO?.pause?.(); changed(true); };
   const audioSaved = saveIndicator($('#audioSave'), 'audioSaved');
   function sunoChanged() {
     config.suno = {style: $('#sunoPrompt').value.trim()};
