@@ -37,7 +37,7 @@ def prepare(api, sid, part, data):
     if not row:
         raise ValueError('Проект не найден')
     state = json.loads(row['settings_json'])
-    options = motion.normalize_options(data)
+    options = motion.resolve_options(data, state)
     options['generationModel'] = str(data.get('model') or api.get_settings()['animModel'])
     options['styleNotes'] = str(data.get('styleNotes') or '').strip()[:8000]
     options['animationReference'] = animation_references.normalize(data.get('animationReference'))
@@ -50,8 +50,9 @@ def prepare(api, sid, part, data):
 
 
 def meta_line(sid, part, mode, source, options):
-    meta = {'v': 1, 'story': sid, 'part': part, 'workflow': mode, 'duration': source['duration'],
-            'speech': (options.get('speechSnapshot') or {}).get('fingerprint')}
+    meta = {'v': 2, 'story': sid, 'part': part, 'workflow': mode, 'duration': source['duration'],
+            'speech': (options.get('speechSnapshot') or {}).get('fingerprint'),
+            'style': options.get('motionStyle'), 'detail': options.get('detailLevel')}
     return '<!-- story-pipeline-task ' + json.dumps(meta, ensure_ascii=False) + ' -->'
 
 
@@ -63,11 +64,12 @@ def export_task(api, sid, part, data):
     cues = scene_pipeline.job_cues(options, source, api)
     meta = meta_line(sid, part, mode, source, options)
     workflow = prompts.text('delegateWorkflowVoicePrompt' if mode == 'voice-first' else 'delegateWorkflowAnimationPrompt')
-    system = motion.system_prompt() + '\n' + prompts.text('motionStepModePrompt')
+    system = motion.system_prompt(options)
     sections = [
         meta,
         prompts.render('delegateIntroPrompt', title=row['title'] or f'Проект {sid}', part=part, workflow=workflow,
-                       duration=f'{duration:g}', max_duration=f'{limits[0]:g}', min_scenes=low, max_scenes=high),
+                       duration=f'{duration:g}', max_duration=f'{limits[0]:g}', min_scenes=low, max_scenes=high,
+                       technique=motion.style_name(options['motionStyle']), detail=motion.detail_name(options['detailLevel']).lower()),
         '## Системные правила\nДействуют на всех шагах, как системное сообщение.',
         fence(system),
         '## Реплики\nКлючи, текст и время реплик (секунды). Сцене передаются реплики, пересекающиеся с её интервалом.',
@@ -78,7 +80,7 @@ def export_task(api, sid, part, data):
         fence(prompts.render('scenePlanFixPrompt', max_duration=f'{limits[0]:g}')),
         '## Шаг 2. Генерация одной сцены\nВыполняй для каждой сцены отдельно. Подставь: {number} — номер сцены, '
         '{scene} — JSON этой сцены из плана, {cues} — JSON её реплик. Перед первой сценой держи в контексте весь план.',
-        fence(prompts.text('sceneCodePrompt') + '\n' + prompts.text('sceneAnatomyPrompt')),
+        fence(prompts.text('sceneCodePrompt')),
         '## Ревью сцены (перепроверка)\nВыполни после каждой сцены; ответ — JSON с issues.',
         fence(scene_pipeline.scene_review_prompt()),
         '## Доработка сцены\nВместо {review} подставь JSON ревью. Верни полную исправленную функцию.',
@@ -149,6 +151,14 @@ def import_package(api, sid, part, data):
     row, options, mode, source = prepare(api, sid, part, data)
     warning, planned = '', None
     if meta:
+        # Сцены написаны под технику из задания: пиксельная сцена в векторном кадре выглядела бы мелкой.
+        try:
+            if meta.get('style'):
+                options['motionStyle'] = motion.style_id(meta['style'])
+            if meta.get('detail'):
+                options['detailLevel'] = motion.detail_id(meta['detail'])
+        except ValueError:
+            pass
         if meta.get('story') not in (None, sid):
             raise ValueError('Пакет создан для другого проекта. Откройте его или экспортируйте задачу заново')
         if meta.get('part') not in (None, part):
@@ -175,6 +185,7 @@ def import_package(api, sid, part, data):
         warning = ' '.join(filter(None, [warning, (
             f'План рассчитан на {scene_pipeline.sec(planned)} с, а текущая озвучка длится '
             f'{scene_pipeline.sec(source["duration"])} с — границы сцен растянуты под неё.')]))
+    plan = scene_pipeline.apply_story_design(api, sid, part, plan)
     cues = scene_pipeline.job_cues(options, source, api)
     steps = [{'title': 'Режиссёрский план · импорт', 'status': 'done', 'message': 'План получен из внешней нейросети.'}]
     results, problems = {}, []
@@ -189,7 +200,7 @@ def import_package(api, sid, part, data):
             steps.append({'title': title, 'status': 'error', 'message': 'Нет кода в пакете.'})
             continue
         dialogue += [{'role': 'user', 'content': f'Импорт: сцена {i+1}'}, {'role': 'assistant', 'content': code_text}]
-        code, errors = scene_pipeline.extract_code(code_text)
+        code, errors = scene_pipeline.extract_code(code_text, scene_pipeline.scene_runtime(plan, i, options))
         if errors:
             problems.append(f'сцена {i+1}: ' + '; '.join(errors[:2]))
             steps.append({'title': title, 'status': 'error', 'message': '; '.join(errors[:3])})

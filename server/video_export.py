@@ -459,7 +459,9 @@ def page_html(target, runtime_dir):
 
 
 def launch_browser(playwright):
-    options = {'headless': True, 'args': ['--disable-dev-shm-usage']}
+    # 3D-стиль рисует через WebGL. Без видеокарты (сервер, виртуальная машина) Chromium должен
+    # получить явное разрешение на программный рендер, иначе контекст WebGL не создаётся.
+    options = {'headless': True, 'args': ['--disable-dev-shm-usage', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']}
     if os.environ.get('STORY_CHROMIUM'):
         options['executable_path'] = os.environ['STORY_CHROMIUM']
     return playwright.chromium.launch(**options)

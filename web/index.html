@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Story Studio</title>
-<link rel="stylesheet" href="/styles.css?v=9">
+<link rel="stylesheet" href="/styles.css?v=10">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>🎬</text></svg>">
 </head>
 <body>
@@ -141,7 +141,7 @@
       </div>
 
       <div class="panel" data-panel="style">
-          <div class="panel-head"><h2>Стиль</h2><p>Выберите единый визуальный язык ролика и подготовьте его для анимации.</p></div>
+          <div class="panel-head"><h2>Стиль</h2><p>ИИ предложит три разных визуальных решения по вашему сценарию: палитра, свет, герои и мир. Выберите одно — оно станет общим стилем всех частей.</p></div>
         <button class="btn btn-ghost" id="btnBackToScript">← К сценарию: выбрать финальную версию</button>
         <div id="styleEditor"></div>
         <p id="styleStatus" class="muted tiny" role="status" aria-live="polite"></p>
@@ -171,15 +171,26 @@
           <label class="field part-switch"><span class="sr-only">Часть</span>
             <select id="animPart"><option value="1">Часть 1</option><option value="2">Часть 2</option><option value="3">Часть 3</option></select>
           </label>
-          <label class="field"><span>Визуальный стиль</span><select id="motionStyle"><option value="vector-cinematic">Кинематографичный векторный Web 2D</option></select></label>
-          <button id="btnGenStyle" class="btn btn-ghost">Придумать стиль</button>
+          <div class="field style-pick"><span>Визуальный стиль</span>
+            <button type="button" id="btnMotionStyle" class="style-pick-btn" aria-haspopup="dialog" title="Выбрать визуальный стиль анимации">
+              <img id="motionStyleThumb" alt="" width="45" height="80" loading="lazy">
+              <span class="style-pick-text"><b id="motionStyleName">Векторный 2D</b><small id="motionStyleTagline">Выберите, как будет нарисован ролик</small></span>
+              <span class="style-pick-change">Изменить</span>
+            </button>
+            <select id="motionStyle" hidden aria-hidden="true" tabindex="-1"><option value="vector">Векторный 2D</option></select>
+          </div>
+          <div class="field detail-pick"><span>Уровень анимации</span>
+            <div id="detailLevel" class="segmented" role="radiogroup" aria-label="Уровень анимации"></div>
+            <small id="detailHint" class="muted tiny" role="status"></small>
+          </div>
+          <button id="btnGenStyle" class="btn btn-primary">Сгенерировать стили</button>
           <label class="field field-grow">
             <span>Ваши пожелания к стилю (необязательно)</span>
             <textarea id="styleNotes" rows="3" maxlength="8000" placeholder="Например: тёплая палитра, герой в красной куртке, мягкий вечерний свет. Остальной стиль ИИ придумает сам."></textarea>
           </label>
           <label class="field">
-            <span>Готовый общий стиль — создаёт ИИ</span>
-            <textarea id="styleText" rows="5" placeholder="Нажмите «Придумать стиль». Вручную писать полный стиль не нужно."></textarea>
+            <span>Текст выбранного стиля — его получают план и сцены; можно править</span>
+            <textarea id="styleText" rows="5" placeholder="Нажмите «Сгенерировать стили» и выберите один из трёх вариантов. Вручную писать полный стиль не нужно."></textarea>
           </label>
           <button id="btnGenAnim" class="btn btn-primary">Нарисовать анимацию</button>
           <div class="delegate-actions">
@@ -207,7 +218,7 @@
          <small class="muted">Сохраняется отдельно для каждой части. Учитывается при новой генерации выбранной части и не переписывает сценарий.</small>
          <small id="animationDetailsStatus" class="muted" role="status"></small>
         </label>
-        <div class="row-btns">
+        <div class="row-btns" hidden>
           <button id="btnUseReference" type="button" class="btn btn-ghost" aria-pressed="false" aria-controls="animationReferenceField">Использовать референс</button>
           <label id="animationReferenceField" class="field" hidden><span>Выбор референса</span><select id="animationReference"><option value="voice-from-train">Голос из поезда</option></select></label>
           <span id="animationReferenceHint" class="muted tiny"></span>
@@ -234,6 +245,13 @@
               <iframe id="previewFrame" title="Превью анимации" sandbox="allow-scripts"></iframe>
               <canvas id="previewSubtitles" width="540" height="960" aria-hidden="true"></canvas>
               <div id="previewOverlay" class="preview-overlay">Анимация ещё не создана</div>
+              <p id="previewNote" class="preview-note" role="status" hidden></p>
+              <button id="bigPlay" class="big-play" type="button" aria-label="Смотреть анимацию" hidden><span>▶</span></button>
+              <div id="previewError" class="preview-error" role="alert" hidden>
+                <b>Не удалось показать анимацию</b>
+                <p id="previewErrorText"></p>
+                <button id="btnPreviewRetry" type="button" class="btn btn-ghost btn-sm">Повторить</button>
+              </div>
             </div>
             <div class="phone-controls">
               <button id="btnPlay" class="icon-btn" title="Пуск / пауза">▶</button>
@@ -450,6 +468,21 @@
   </div>
 </div>
 
+<div id="styleModal" class="modal" hidden>
+  <div class="modal-box style-modal" role="dialog" aria-modal="true" aria-labelledby="styleModalTitle">
+    <header class="modal-head"><h3 id="styleModalTitle">Визуальный стиль анимации</h3><button class="icon-btn" data-close aria-label="Закрыть">✕</button></header>
+    <div class="modal-body">
+      <p class="muted tiny">Стиль определяет, как движок нарисует ролик: технику, персонажей и характер движения. Сюжет, палитра и свет берутся из шага «Стиль». Выбор сохраняется для проекта.</p>
+      <div id="styleModalGrid" class="style-modal-grid"></div>
+    </div>
+    <footer class="modal-foot">
+      <span id="styleModalStatus" class="muted tiny" role="status"></span>
+      <button class="btn btn-ghost" data-close>Отмена</button>
+      <button id="styleModalApply" class="btn btn-primary">Выбрать стиль</button>
+    </footer>
+  </div>
+</div>
+
 <div id="confModal" class="modal" hidden>
   <div class="modal-box">
     <header class="modal-head"><h3 id="cfTitle">Подтвердите</h3><button class="icon-btn" data-close>✕</button></header>
@@ -463,16 +496,17 @@
 
 <script src="/studio-runtime.js?v=6"></script>
 <script src="/ui-kit.js?v=2"></script>
-<script src="/preview-runtime.js?v=1"></script>
-<script src="/app.js?v=8"></script>
+<script src="/preview-runtime.js?v=2"></script>
+<script src="/app.js?v=9"></script>
 <script src="/studio-ui.js?v=7"></script>
 <script src="/sound-synth.js"></script>
-<script src="/audio-timeline.js?v=7"></script>
+<script src="/audio-timeline.js?v=8"></script>
 <script src="/content-profile.js"></script>
 <script src="/audio-editor.js?v=7"></script>
 <script src="/export-client.js?v=8"></script>
 <script src="/model-picker.js?v=6"></script>
 <script src="/workspace-layout.js?v=6"></script>
+<script src="/style-picker.js?v=1"></script>
 <script src="/speech-workflow.js?v=8"></script>
 <script src="/stage-sort.js?v=2"></script>
 <script src="/library.js?v=1"></script>

@@ -44,8 +44,10 @@ import agent_hub
 import publish
 import content_profiles
 import runtime_dependencies
+import style_design
+import engine_runtime
 import sys
-from validation import validate_script, validate_animation, validate_style
+from validation import validate_script, validate_animation, validate_style, strip_engine
 
 ROOT = Path(__file__).resolve().parent.parent
 SERVER_DIR = ROOT / "server"
@@ -839,6 +841,10 @@ def story_payload(row: sqlite3.Row) -> dict:
         "id": sid,
         "title": row["title"],
         "visualStyle": settings.get('visualStyle', ''),
+        "visualStyleData": settings.get('visualStyleData'),
+        "styleOptions": settings.get('styleOptions'),
+        "motionStyle": motion.job_options(settings)['motionStyle'],
+        "detailLevel": motion.job_options(settings)['detailLevel'],
         "contentProfile": settings.get('contentProfile'),
         "scriptDetails": settings.get('scriptDetails', ''),
         "animationDetails": settings.get('animationDetails', {}),
@@ -970,6 +976,48 @@ ANIMATION_WORKERS = set()
 
 def persist_job(job):
     store.x('INSERT OR REPLACE INTO animation_jobs(id,payload) VALUES (?,?)', (job['id'], json.dumps(job, ensure_ascii=False)))
+
+
+# Поля задачи анимации, которые нужны списку и индикатору прогресса. Диалог с моделью, промпты,
+# код сцен и собранный HTML весят мегабайты: они отдаются только по запросу одной задачи.
+JOB_SUMMARY_FIELDS = ('id', 'storyId', 'part', 'status', 'stage', 'message', 'startedAt', 'updatedAt', 'pipeline', 'progress',
+                      'steps', 'result', 'importWarning', 'imported', 'motionStyle', 'detailLevel', 'generationModel', 'model',
+                      'currentStep', 'failedStage', 'resumedFrom', 'review')
+JOB_DETAIL_SKIP = ('draftHtml', 'sceneCodes', 'sceneReviews', 'input', 'speechSnapshot', 'cues', 'pendingScenes', 'pendingScene')
+
+
+def job_summary(job: dict) -> dict:
+    out = {key: job[key] for key in JOB_SUMMARY_FIELDS if key in job}
+    out.update(motion.job_options(job))
+    out['sceneCount'] = len((job.get('plan') or {}).get('scenes') or [])
+    out['scenesDone'] = len(job.get('sceneResults') or {})
+    return out
+
+
+def job_details(job: dict) -> dict:
+    out = {key: value for key, value in job.items() if key not in JOB_DETAIL_SKIP}
+    out['sceneResults'] = {key: {'review': (value or {}).get('review')} for key, value in (job.get('sceneResults') or {}).items()}
+    return out
+
+
+def story_settings(sid: int) -> dict:
+    row = story_row(sid)
+    try:
+        return json.loads(row['settings_json']) if row else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def save_story_settings(sid: int, patch) -> dict:
+    """Изменить настройки истории под блокировкой: patch — словарь или функция от текущих настроек."""
+    with store.lock:
+        settings = story_settings(sid)
+        if callable(patch):
+            patch(settings)
+        else:
+            settings.update(patch)
+        store.x('UPDATE stories SET settings_json=?,updated_at=? WHERE id=?', (json.dumps(settings, ensure_ascii=False), now(), sid))
+        return settings
 
 
 def restore_jobs():
@@ -1541,7 +1589,8 @@ class Handler(BaseHTTPRequestHandler):
         if '/studio' in path:
             return studio.get_route(sys.modules[__name__], self, path)
         if path == '/api/motion/styles':
-            return self.ok({'styles': motion.catalog(), 'depths': motion.depths(), 'version': '1.6.1'})
+            return self.ok({'styles': motion.catalog(), 'details': motion.details(), 'depths': motion.depths(),
+                            'defaultStyle': motion.DEFAULT_STYLE, 'defaultDetail': motion.DEFAULT_DETAIL, 'version': motion.ENGINE_VERSION})
         if path == '/api/prompts':
             return self.ok(prompts.meta())
         if path == '/api/prompts/defaults':
@@ -1567,8 +1616,15 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/stories/(\d+)/anim/jobs", path)
         if m:
             with ANIMATION_JOB_LOCK:
-                jobs = [dict(j) for j in ANIMATION_JOBS.values() if j["storyId"] == int(m.group(1))]
+                jobs = [job_summary(j) for j in ANIMATION_JOBS.values() if j["storyId"] == int(m.group(1))]
             return self.ok(jobs)
+        m = re.fullmatch(r"/api/stories/(\d+)/anim/jobs/([a-f0-9]+)", path)
+        if m:
+            with ANIMATION_JOB_LOCK:
+                job = ANIMATION_JOBS.get(m.group(2))
+                if not job or job.get('storyId') != int(m.group(1)):
+                    return self.fail(404, 'Задача не найдена')
+                return self.ok(job_details(job))
         m = re.fullmatch(r"/api/stories/(\d+)/anim/jobs/([a-f0-9]+)/preview", path)
         if m:
             with ANIMATION_JOB_LOCK:
@@ -1578,7 +1634,7 @@ class Handler(BaseHTTPRequestHandler):
                 plan, results, cues = job.get('plan'), job.get('sceneResults', {}), job.get('cues', [])
                 if not plan or not results:
                     return self.fail(409, 'Готовых сцен для предпросмотра пока нет')
-                html = scene_pipeline.assemble_preview(plan, results, cues, job['input']['duration'])
+                html = scene_pipeline.assemble_preview(plan, results, cues, job['input']['duration'], job)
             return self.json_out(200, html.encode('utf-8'), 'text/html; charset=utf-8')
         m = re.fullmatch(r"/api/stories/(\d+)/script/jobs", path)
         if m:
@@ -1870,6 +1926,18 @@ class Handler(BaseHTTPRequestHandler):
                 store.x(f"UPDATE voices SET {sets} WHERE id=?", (*patch.values(), m.group(1)))
             return self.ok({"ok": True})
 
+        m = re.fullmatch(r"/api/stories/(\d+)/anim/options", path)
+        if m:
+            sid = int(m.group(1))
+            if not story_row(sid):
+                return self.fail(404, 'История не найдена')
+            try:
+                options = motion.resolve_options(data, story_settings(sid))
+            except ValueError as error:
+                return self.fail(400, str(error))
+            save_story_settings(sid, {'motionStyle': options['motionStyle'], 'detailLevel': options['detailLevel']})
+            return self.ok({'motionStyle': options['motionStyle'], 'detailLevel': options['detailLevel']})
+
         m = re.fullmatch(r"/api/stories/(\d+)/anim/(export|import)", path)
         if m:
             sid, part = int(m.group(1)), data.get('part')
@@ -1884,8 +1952,16 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/stories/(\d+)/anim/start", path)
         if m:
             sid, part = int(m.group(1)), int(data.get("part") or 1)
-            saved_style = json.loads(story_row(sid)['settings_json']).get('visualStyle', '') if story_row(sid) else ''
-            options = motion.normalize_options(data)
+            if not story_row(sid):
+                return self.fail(404, 'История не найдена')
+            saved_settings = story_settings(sid)
+            saved_style = saved_settings.get('visualStyle', '')
+            try:
+                options = motion.resolve_options(data, saved_settings)
+            except ValueError as error:
+                return self.fail(400, str(error))
+            # Выбор стиля и уровня закрепляется за историей: его видят экспорт, импорт и следующие части.
+            save_story_settings(sid, {'motionStyle': options['motionStyle'], 'detailLevel': options['detailLevel']})
             options['generationModel'] = str(data.get('model') or s['animModel'])
             options['styleNotes'] = str(data.get('styleNotes') or '').strip()[:8000]
             if voice_first.settings(sys.modules[__name__], sid).get('workflowMode') == 'voice-first':
@@ -2213,7 +2289,7 @@ class Handler(BaseHTTPRequestHandler):
             if not animation:
                 return self.fail(404, 'Версия анимации не найдена')
             prompt = motion.review_prompt() + '\n' + prompts.render('animationReviewDataPrompt', s, brief=animation['brief'] or '',
-                                                                      html=animation['html'])
+                                                                      html=strip_engine(animation['html']))
             review = motion.parse_review(call_sonnet(
                 [{'role': 'user', 'content': prompt}], model=str(data.get('model') or s['animModel']),
                 max_tokens=6000, timeout=600))
@@ -2234,9 +2310,24 @@ class Handler(BaseHTTPRequestHandler):
                     settings['visualStyle'] = text
                     store.x('UPDATE stories SET settings_json=?,updated_at=? WHERE id=?', (json.dumps(settings, ensure_ascii=False), now(), sid))
                 return self.ok({'style': text, 'saved': True})
-            saved = json.loads(row['settings_json']).get('visualStyle', '')
-            if saved and not data.get('regenerate') and not str(data.get('direction') or '').strip():
-                return self.ok({'style': saved, 'warnings': [], 'saved': True})
+            state = json.loads(row['settings_json'])
+            saved = state.get('visualStyle', '')
+            if 'selectOption' in data:
+                options = (state.get('styleOptions') or {}).get('options') or []
+                index = data.get('selectOption')
+                if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(options):
+                    return self.fail(400, 'Такого варианта стиля нет. Сгенерируйте стили заново')
+                option = options[index]
+
+                def choose(settings):
+                    settings['visualStyle'] = option['text']
+                    settings['visualStyleData'] = style_design.style_data(option)
+                    settings.setdefault('styleOptions', {})['selected'] = index
+                save_story_settings(sid, choose)
+                return self.ok({'style': option['text'], 'data': style_design.style_data(option), 'selected': index, 'saved': True})
+            if not data.get('variants') and not data.get('regenerate'):
+                return self.ok({'style': saved, 'data': state.get('visualStyleData'), 'options': state.get('styleOptions'),
+                                'warnings': [], 'saved': bool(saved)})
             part = int(data.get("part") or 1)
             if not 1 <= part <= 1000:
                 return self.fail(400, "Часть должна быть 1, 2 или 3")
@@ -2244,25 +2335,28 @@ class Handler(BaseHTTPRequestHandler):
             if not fin:
                 return self.fail(400, f"Сначала выберите финальную версию Части {part}")
             direction = str(data.get('direction') or '').strip()[:8000]
-            prompt = prompts.text('stylePrompt', s) + '\n' + prompts.text('styleRequirementsPrompt', s) + '\n' + prompts.text('styleDrawingRulesPrompt', s)
-            if direction:
-                prompt += '\n' + prompts.render('styleDirectionPrompt', s, direction=direction)
-            prompt += '\n' + motion.style_brief(motion.normalize_options(data))
-            prompt += '\n' + prompts.text('styleWishesPrompt', s)
-            if saved:
-                prompt += '\n' + prompts.render('styleExistingPrompt', s, style=saved)
-            prompt += '\n\n' + prompts.render('styleContextPrompt', s, title=story_row(sid)['title'], part=part, script=fin['body'])
-            txt = call_terra([{"role": "user", "content": prompt}], temperature=1.0, max_tokens=1200, model=str(data.get('model') or s['chatModel']))
-            errors = validate_style(txt)
+            try:
+                technique = motion.resolve_options(data, state)
+            except ValueError as error:
+                return self.fail(400, str(error))
+            prompt = style_design.build_prompt(s, row['title'], fin['body'], direction, saved, technique)
+            model = str(data.get('model') or s['chatModel'])
+            txt = call_terra([{"role": "user", "content": prompt}], temperature=1.0, max_tokens=8000, model=model)
             if not txt.strip():
-                return self.fail(502, 'Модель вернула пустой стиль. Повторите генерацию.')
-            # Описательный текст нельзя проверять как строгую схему: модель
-            # может использовать синонимы и краткие HEX-цвета. Не теряем ответ.
-            with store.lock:
-                settings = json.loads(story_row(sid)['settings_json'])
-                settings['visualStyle'] = txt.strip()
-                store.x('UPDATE stories SET settings_json=?,updated_at=? WHERE id=?', (json.dumps(settings, ensure_ascii=False), now(), sid))
-            return self.ok({"style": txt.strip(), "warnings": errors, 'saved': True})
+                return self.fail(502, 'Модель вернула пустой ответ. Повторите генерацию.')
+            try:
+                result = style_design.parse_options(txt)
+            except ValueError as error:
+                # Одна попытка починить синтаксис JSON: содержание модель уже придумала.
+                fixed = call_terra([{"role": "user", "content": prompts.render('jsonFixPrompt', s, error=str(error), raw=txt[:24000])}],
+                                   temperature=0, max_tokens=8000, model=model)
+                try:
+                    result = style_design.parse_options(fixed)
+                except ValueError as second:
+                    return self.fail(502, f'{second}. Повторите генерацию.')
+            result.update(createdAt=now(), part=part, selected=None, model=model, direction=direction)
+            save_story_settings(sid, {'styleOptions': result})
+            return self.ok({'options': result, 'style': saved, 'saved': bool(saved)})
 
         m = re.fullmatch(r"/api/stories/(\d+)/anim/(\d+)/final", path)
         if m:

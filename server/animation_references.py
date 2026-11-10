@@ -1,7 +1,9 @@
-"""Curated visual-only animation references; never accept arbitrary file paths."""
-from pathlib import Path
+"""Визуальные референсы анимации.
 
-import prompts
+Прежний референс «Голос из поезда» рисовал людей вручную и противоречит движку Story Engine,
+где персонажей рисует сам движок, а образец каждой техники встроен в её промпт. Поэтому
+сохранённое значение принимается (старые задачи и браузеры продолжают работать), но в бриф
+ничего не добавляет."""
 
 REFERENCE_ID = 'voice-from-train'
 
@@ -10,11 +12,9 @@ def normalize(value):
     value = value or ''
     if value not in ('', REFERENCE_ID):
         raise ValueError('Неизвестный референс анимации')
-    return value
+    return ''
 
 
 def prompt(value):
-    if not normalize(value):
-        return ''
-    code = (Path(__file__).parent / 'references' / 'voice-from-train.js').read_text(encoding='utf-8')
-    return '\n' + prompts.render('animationReferencePrompt', code=code)
+    normalize(value)
+    return ''

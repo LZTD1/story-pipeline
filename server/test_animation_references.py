@@ -7,12 +7,10 @@ class AnimationReferenceTests(unittest.TestCase):
         self.assertEqual(references.prompt(None), '')
         self.assertEqual(references.prompt(''), '')
 
-    def test_visual_only(self):
-        text = references.prompt('voice-from-train')
-        self.assertIn('Голос из поезда', text)
-        self.assertIn('function renderReference', text)
-        for forbidden in ('FISH_API_KEY', 'FISH_URL', 'MediaRecorder', 'audioFrame', 'subtitle.innerHTML', 'fetch('):
-            self.assertNotIn(forbidden, text)
+    def test_legacy_reference_is_accepted_but_adds_nothing(self):
+        # Старый референс рисовал людей вручную и спорил с движком персонажей; сохранённый выбор не ломает запуск.
+        self.assertEqual(references.normalize('voice-from-train'), '')
+        self.assertEqual(references.prompt('voice-from-train'), '')
 
     def test_unknown_rejected(self):
         with self.assertRaises(ValueError):

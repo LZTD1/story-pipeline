@@ -37,15 +37,27 @@ class SceneParser(HTMLParser):
                 self.external = True
 
 
+ENGINE_SCRIPT = re.compile(r'<script\b[^>]*\bdata-engine\b[^>]*>.*?</script\s*>', re.I | re.S)
+
+
+def strip_engine(html):
+    """Убрать встроенный движок Story Engine: проверки относятся к сгенерированным сценам, а не к библиотеке."""
+    return ENGINE_SCRIPT.sub('', html)
+
+
 def validate_javascript(html):
     """Compile inline scripts when Node.js is available.
 
     Static contract checks cannot detect malformed arrow-function parameters,
     which otherwise produce a black iframe before STA_RENDER is created.
     """
-    scripts = re.findall(r'<script\b[^>]*>(.*?)</script\s*>', html, re.I | re.S)
+    engine = bool(ENGINE_SCRIPT.search(html))
+    scripts = re.findall(r'<script\b[^>]*>(.*?)</script\s*>', strip_engine(html), re.I | re.S)
     if not scripts:
         return ['Нет inline JavaScript-кода']
+    if engine:
+        # Сцены ссылаются на движок; для проверки синтаксиса достаточно объявить его имя.
+        scripts.insert(0, 'var SE;')
     source = '\n\n'.join(scripts)
     path = None
     try:
@@ -78,6 +90,8 @@ def validate_javascript(html):
 
 def validate_animation(html, cues, duration, *, check_js=False):
     errors = []
+    source = html
+    html = strip_engine(html)
     parser = SceneParser()
     parser.feed(html)
     if not {'canvas', 'svg'} & parser.tags:
@@ -94,7 +108,10 @@ def validate_animation(html, cues, duration, *, check_js=False):
         r'(?:\b(?:const|let|var)\s+\w+\s*=|\breturn|\bthrow)\s*'
         r'(?:NaN|Infinity)\b|\b(?:const|let|var)\s+\w+\s*=\s*undefined\b'
     )
-    if dangerous_value.search(html):
+    # Сцены движка Story Engine пробно запускаются при генерации: нечисловые координаты ловятся там по факту.
+    # Грубый поиск по тексту остаётся только для старых роликов без движка: он отклонял и обычное
+    # `let gesture = undefined;`, из-за чего готовый ролик не собирался.
+    if source == html and dangerous_value.search(html):
         errors.append('В коде обнаружено опасное присваивание NaN, Infinity или undefined')
     if not cues:
         errors.append('Не найдены реплики CUES')
@@ -124,7 +141,7 @@ def validate_animation(html, cues, duration, *, check_js=False):
     if parser.controls:
         errors.append('В анимации обнаружен встроенный плеер или элементы управления')
     if check_js:
-        errors.extend(validate_javascript(html))
+        errors.extend(validate_javascript(source))
     return list(dict.fromkeys(errors))
 
 

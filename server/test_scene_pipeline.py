@@ -36,8 +36,8 @@ class ScenePipelineTests(unittest.TestCase):
         barrier = threading.Barrier(3)
         def respond(messages, **kwargs):
             prompt = messages[-1]['content']
-            if 'Выполни шаг' in prompt:
-                number = int(prompt.split('Выполни шаг ')[1].split(':')[0])
+            if 'Нарисуй сцену' in prompt:
+                number = int(prompt.split('Нарисуй сцену ')[1].split(' ')[0])
                 barrier.wait(timeout=5)
                 return CODE.replace('var e=', f'/* scene-{number} */var e=')
             self.assertIn('Общий стиль', kwargs['system'])
@@ -162,8 +162,17 @@ class ScenePipelineTests(unittest.TestCase):
         html = pipeline.assemble(sample_plan(), [CODE]*4, cues, 60)
         self.assertEqual(app.validate_animation(html, cues, 60, check_js=True), [])
         self.assertEqual(app.extract_cues(html), cues)
-        self.assertNotIn('drawSubs', html)
-        self.assertNotIn('fillText', html)
+        scenes_only = pipeline.validation_strip(html)
+        self.assertNotIn('drawSubs', scenes_only)
+        self.assertNotIn('fillText', scenes_only)
+        # Движок встроен в ролик и получает технику, уровень, палитру и персонажей плана.
+        self.assertIn('data-engine="story-engine-2"', html)
+        self.assertIn('SE.start(', html)
+        pixel = pipeline.assemble(dict(sample_plan(), palette={'bg': '#102030'}, cast=[{'id': 'hero', 'look': {}}]), [CODE]*4, cues, 60,
+                                  {'motionStyle': 'pixel', 'detailLevel': 'high'})
+        self.assertIn('"style": "pixel", "detail": "high", "palette": {"bg": "#102030"}', pixel)
+        self.assertNotIn('THREE.WebGLRenderer', pixel.replace(' ', ''))
+        self.assertIn('WebGLRenderer', pipeline.assemble(sample_plan(), [CODE]*4, cues, 60, {'motionStyle': '3d'}))
 
     def test_sequential_generation_and_resume(self):
         job_id = 'test-sequential'
@@ -197,5 +206,5 @@ class ScenePipelineTests(unittest.TestCase):
             self.assertEqual(job['progress'], {'completed': 7, 'total': 7})
             self.assertEqual(len(job['sceneCodes']), 4)
             self.assertEqual(len(job['dialogue']), 18)
-            self.assertIn('шаг 2', model.call_args_list[0].args[0][-1]['content'])
+            self.assertIn('сцену 2', model.call_args_list[0].args[0][-1]['content'])
             self.assertTrue(all(s['status'] == 'done' for s in job['steps']))

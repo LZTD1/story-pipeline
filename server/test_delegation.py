@@ -55,8 +55,8 @@ class DelegationTests(unittest.TestCase):
         self.assertTrue(text.startswith('<!-- story-pipeline-task {'))
         for marker in ('## Шаги', '## Системные правила', '## Реплики', '## Шаг 1. Режиссёрский план',
                        '## Шаг 2. Генерация одной сцены', '## Ревью сцены', '## Доработка сцены',
-                       '# STORY-PIPELINE-ANIMATION v1', 'Тёплый вечер', 'Первая реплика.', 'АНАТОМИЯ И СУСТАВЫ',
-                       'сначала анимация', 'ЛИСТ ПЕРСОНАЖЕЙ'):
+                       '# STORY-PIPELINE-ANIMATION v1', 'Тёплый вечер', 'Первая реплика.', 'env.actor',
+                       'сначала анимация', '"cast": [', 'Техника отрисовки: Векторный 2D', 'Нарисуй сцену {number}'):
             self.assertIn(marker, text)
         self.assertNotIn('{max_duration}', text.split('## Исправление плана')[0])
 

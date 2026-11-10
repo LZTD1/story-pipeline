@@ -8,9 +8,10 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import motion
 import animation_references
+import engine_runtime
 import prompts
 
-from validation import validate_javascript
+from validation import validate_javascript, strip_engine as validation_strip
 
 MAX_REPAIRS = 4
 
@@ -101,6 +102,11 @@ def parse_plan(text, duration, max_duration=15, min_count=4, max_count=12):
         previous = b
     if abs(previous - duration) > .001:
         raise ValueError(f'Последняя сцена заканчивается в {sec(previous)} с, а ролик длится {sec(duration)} с')
+    # Палитра и персонажи движка: приводим к проверенному виду, лишнее отбрасываем.
+    if 'palette' in plan:
+        plan['palette'] = engine_runtime.normalize_palette(plan['palette'])
+    if 'cast' in plan:
+        plan['cast'] = engine_runtime.normalize_cast(plan['cast'])
     return plan
 
 
@@ -123,9 +129,8 @@ def fit_plan(plan, old, new):
 
 
 def scene_prompt(scene, number, cue_list):
-    return (prompts.render('sceneCodePrompt', number=number, scene=json.dumps(scene, ensure_ascii=False),
-                           cues=json.dumps(cue_list, ensure_ascii=False))
-            + '\n' + prompts.text('sceneAnatomyPrompt'))
+    return prompts.render('sceneCodePrompt', number=number, scene=json.dumps(scene, ensure_ascii=False),
+                          cues=json.dumps(cue_list, ensure_ascii=False))
 
 
 def strip_comments(code):
@@ -165,7 +170,9 @@ def strip_comments(code):
     return ''.join(out)
 
 
-def extract_code(text):
+def extract_code(text, runtime=None):
+    """Код сцены и список ошибок. С runtime ({style, duration, cast, palette}) сцена ещё и
+    пробно запускается на движке: исключения, нечисловые координаты и пустой кадр — тоже ошибки."""
     code = re.sub(r'^```(?:javascript|js)?\s*|\s*```$', '', text.strip()).strip().rstrip(';')
     errors = []
     if not re.match(r'^function\s*\(', code):
@@ -173,19 +180,22 @@ def extract_code(text):
     probe = strip_comments(code)
     if re.search(r'\b(?:window|document|fetch|XMLHttpRequest|setTimeout|setInterval|requestAnimationFrame|eval|Function|AudioContext)\b|Math\.random|</?script', probe):
         errors.append('В сцене есть запрещённая зависимость или автономный код')
-    errors += validate_javascript('<script>const scene = (' + code + ');</script>')
-    if not errors:
-        try:
-            check = subprocess.run(['node', str(Path(__file__).with_name('check_scene_names.js'))],
-                                   input=code, text=True, encoding='utf-8', errors='replace', capture_output=True, timeout=10)
-            if check.returncode:
-                errors.append('Не удалось проверить имена сцены: ' + check.stderr[-500:])
-            else:
-                for issue in json.loads(check.stdout):
-                    errors.append(f"Неопределённое имя в сцене, строка {issue['line']}: {issue['message']}")
-        except (OSError, subprocess.TimeoutExpired, ValueError) as error:
-            errors.append('Не удалось проверить имена сцены: ' + str(error))
+    checked, _warnings = engine_runtime.check_scene(code, None if errors else runtime)
+    errors += checked
     return code, errors
+
+
+def scene_notes(code, runtime):
+    """Подсказки пробного прогона (неизвестная поза, персонаж не из cast): не блокируют сцену."""
+    return engine_runtime.check_scene(code, runtime)[1] if runtime else []
+
+
+def scene_runtime(plan, index, options):
+    """Условия пробного прогона сцены: тот же стиль, длительность, палитра и персонажи, что в ролике."""
+    scene = plan['scenes'][index]
+    options = motion.job_options(options)
+    return {'style': options['motionStyle'], 'detail': options['detailLevel'], 'duration': max(.1, scene['end'] - scene['start']),
+            'cast': plan.get('cast') or [], 'palette': plan.get('palette') or {}}
 
 
 def make_cues(texts, duration):
@@ -201,9 +211,12 @@ def make_cues(texts, duration):
     return cues
 
 
-def assemble(plan, codes, cues, duration):
+def assemble(plan, codes, cues, duration, options=None):
+    """Самодостаточный HTML ролика: данные, движок Story Engine выбранной техники и функции сцен."""
     if len(codes) != len(plan['scenes']):
         raise ValueError('Не все сцены готовы для сборки')
+    options = motion.job_options(options)
+    style, detail = options['motionStyle'], options['detailLevel']
     timings = [{'start': s['start'], 'end': s['end']} for s in plan['scenes']]
     safe_json = lambda value: json.dumps(value, ensure_ascii=False).replace('<', '\\u003c')
     return '''<!doctype html><html><head><meta charset="utf-8"><style>
@@ -211,35 +224,85 @@ html,body{margin:0;background:#090d14;width:100%;height:100%;overflow:hidden}
 canvas{display:block;width:100%;height:100%;object-fit:contain}</style></head>
 <body><canvas id="stage" width="540" height="960"></canvas><script>
 const DUR = ''' + str(duration) + ''';
-const RENDER_BACKEND = 'web-vector-canvas2d';
+const RENDER_BACKEND = 'story-engine-2/''' + style + '''';
 const SUBTITLES_ENABLED = false;
 const CUES = ''' + safe_json(cues) + ''';
 const TIMINGS = ''' + safe_json(timings) + ''';
+const STYLE = ''' + safe_json({'style': style, 'detail': detail, 'palette': plan.get('palette') or {}, 'cast': plan.get('cast') or []}) + ''';
+</script><script data-engine="story-engine-2">
+''' + engine_runtime.source(style) + '''
+</script><script>
 const SCENES = [''' + ',\n'.join('(' + code + ')' for code in codes) + '''];
 window.STA_DURATION=DUR; window.STA_CUES=()=>CUES;
-const canvas=document.getElementById('stage'), g=canvas.getContext('2d');
-window.STA_RENDER=function(time){
- const t=Math.max(0,Math.min(DUR-.000001,Number(time)||0));
- let i=TIMINGS.findIndex(s=>t>=s.start&&t<s.end);if(i<0)i=TIMINGS.length-1;
- const s=TIMINGS[i];g.setTransform(1,0,0,1,0,0);g.globalAlpha=1;g.filter='none';
- g.clearRect(0,0,540,960);g.save();
- try{SCENES[i](g,t-s.start,(t-s.start)/(s.end-s.start),{time:t,duration:s.end-s.start});}
- finally{g.restore();g.setTransform(1,0,0,1,0,0);}
-};window.STA_RENDER(0);
+window.STA_RENDER=SE.start({canvas:document.getElementById('stage'),duration:DUR,timings:TIMINGS,scenes:SCENES,
+ style:STYLE.style,detail:STYLE.detail,palette:STYLE.palette,cast:STYLE.cast});
+window.STA_RENDER(0);
  </script></body></html>'''
 
 
-def assemble_preview(plan, scene_results, cues, duration):
+def assemble_preview(plan, scene_results, cues, duration, options=None):
     """Build a playable draft while some scene workers are still running."""
     placeholder = """function(g,t,p,env){
-      g.fillStyle='#101827'; g.fillRect(0,0,540,960);
-      g.fillStyle='#9aa9bf'; g.font='600 24px sans-serif'; g.textAlign='center';
-      g.fillText('Сцена ещё генерируется',270,450);
-      g.font='16px sans-serif'; g.fillText('Предпросмотр будет обновлён автоматически',270,485);
+      var k=env.W/540;
+      g.fillStyle='#101827'; g.fillRect(0,0,env.W,env.H);
+      g.fillStyle='#9aa9bf'; g.font='600 '+Math.round(24*k)+'px sans-serif'; g.textAlign='center';
+      g.fillText('Сцена ещё генерируется',env.W/2,450*k);
+      g.font=Math.round(16*k)+'px sans-serif'; g.fillText('Предпросмотр обновится автоматически',env.W/2,485*k);
     }"""
     codes = [scene_results.get(str(i), {}).get('code', placeholder)
              for i in range(len(plan['scenes']))]
-    return assemble(plan, codes, cues, duration)
+    return assemble(plan, codes, cues, duration, options)
+
+
+def _story_settings(api, sid):
+    try:
+        row = api.story_row(sid)
+        settings = json.loads(row['settings_json']) if row else {}
+        return settings if isinstance(settings, dict) else {}
+    except (KeyError, IndexError, TypeError, ValueError):
+        return {}
+
+
+def story_design(api, sid, part):
+    """Палитра выбранного стиля и персонажи, уже показанные в других частях истории."""
+    settings = _story_settings(api, sid)
+    palette = engine_runtime.normalize_palette((settings.get('visualStyleData') or {}).get('palette'))
+    registry = settings.get('animationCast') if isinstance(settings.get('animationCast'), dict) else {}
+    locked = {key: item for key, item in registry.items()
+              if isinstance(item, dict) and any(p != part for p in item.get('parts', []))}
+    return palette, locked
+
+
+def apply_story_design(api, sid, part, plan):
+    """Палитра, выбранная автором, и внешность персонажей из других частей важнее придуманного планом."""
+    palette, locked = story_design(api, sid, part)
+    merged = engine_runtime.normalize_palette(plan.get('palette'))
+    merged.update(palette)
+    cast = engine_runtime.normalize_cast(plan.get('cast'))
+    for member in cast:
+        saved = locked.get(member['id'])
+        if saved and isinstance(saved.get('look'), dict):
+            member['look'] = saved['look']
+    plan['palette'], plan['cast'] = merged, cast
+    return plan
+
+
+def remember_cast(api, sid, part, plan):
+    """После сохранения ролика его персонажи становятся общими для истории: следующие части рисуют тех же людей."""
+    cast = plan.get('cast') or []
+    if not cast:
+        return
+    with api.store.lock:
+        if not api.story_row(sid):
+            return
+        settings = _story_settings(api, sid)
+        registry = settings.get('animationCast') if isinstance(settings.get('animationCast'), dict) else {}
+        for member in cast:
+            saved = registry.get(member['id']) if isinstance(registry.get(member['id']), dict) else {}
+            parts = sorted(set(saved.get('parts', [])) | {part})
+            registry[member['id']] = {'name': member.get('name', ''), 'role': member.get('role', ''), 'look': member.get('look', {}), 'parts': parts}
+        settings['animationCast'] = dict(list(registry.items())[:40])
+        api.store.x('UPDATE stories SET settings_json=? WHERE id=?', (json.dumps(settings, ensure_ascii=False), sid))
 
 
 def build_input(api, sid, part, style, extra, job):
@@ -248,19 +311,27 @@ def build_input(api, sid, part, style, extra, job):
     final = api.latest_final(sid, part)
     if not final:
         raise ValueError('Сначала утвердите сценарий')
-    options = motion.normalize_options(job)
-    brief = motion.style_brief(options)
+    options = motion.job_options(job)
+    blocks = [motion.style_brief(options)]
     if style.strip():
-        brief += '\n' + prompts.render('animationStyleBlock', style=style.strip())
+        blocks.append(prompts.render('animationStyleBlock', style=style.strip()))
+    palette, locked = story_design(api, sid, part)
+    if palette:
+        blocks.append(prompts.render('animationPalettePrompt', palette=json.dumps(palette, ensure_ascii=False)))
+    if locked:
+        cast = [{'id': key, 'name': item.get('name', ''), 'role': item.get('role', ''), 'look': item.get('look', {})} for key, item in locked.items()]
+        blocks.append(prompts.render('animationCastPrompt', cast=json.dumps(cast, ensure_ascii=False)))
     if job.get('styleNotes', '').strip():
-        brief += '\n' + prompts.render('animationStyleNotesPrompt', notes=job['styleNotes'].strip())
+        blocks.append(prompts.render('animationStyleNotesPrompt', notes=job['styleNotes'].strip()))
     if extra.strip():
-        brief += '\n' + prompts.render('animationPartNotesPrompt', notes=extra.strip())
-    brief += animation_references.prompt(job.get('animationReference'))
+        blocks.append(prompts.render('animationPartNotesPrompt', notes=extra.strip()))
+    brief = '\n'.join(blocks) + animation_references.prompt(job.get('animationReference'))
     speech = job.get('speechSnapshot')
     if speech:
         brief += '\n' + prompts.render('animationSpeechPrompt', timeline=json.dumps(speech['cues'], ensure_ascii=False))
-    return {'script': final['body'], 'brief': brief,
+    # Служебная строка «Титры: …» завершает часть сценария, но в кадр и в озвучку не попадает.
+    script = '\n'.join(line for line in final['body'].splitlines() if not line.strip().lower().startswith('титры:')).strip()
+    return {'script': script or final['body'], 'brief': brief,
             'duration': speech['duration'] if speech else float(settings['partDurationSec']),
             'model': job.get('generationModel') or settings['animModel'],
             'sceneLimits': {k: settings.get(k, v) for k, v in [('sceneMaxDurationSec', 15), ('sceneMinCount', 4),
@@ -305,22 +376,28 @@ def run(api, sid, part, style, extra, job_id):
         limits = source.get('sceneLimits', {})
         plan_args = (limits.get('sceneMaxDurationSec', 15), limits.get('sceneMinCount', 4), limits.get('sceneMaxCount', 12))
         auto_review = job.get('autoSceneReview', False)
-        system = motion.system_prompt() + '\n' + prompts.text('motionStepModePrompt')
+        options = motion.job_options(job)
+        system = motion.system_prompt(options)
+        plan_system = motion.plan_system_prompt(options)
         update(systemPrompt=system, model=source['model'])
         dialogue = list(job.get('dialogue', []))
 
         local = threading.local()
+        plan_turns = []   # запрос плана и ответ: исправление плана должно видеть, что именно исправлять
 
-        def ask(prompt, max_tokens=64000):
+        def ask(prompt, max_tokens=64000, planning=False):
             update(prompt=prompt)
-            # Передача полного диалога после каждой сцены резко увеличивает
-            # входной контекст и время ответа. Для текущего шага достаточно
-            # последних сообщений: prompt сцены, код, ревью и исправление.
-            context = getattr(local, 'dialogue', dialogue)[-6:]
+            # План получает свой системный промпт (без справочника кода). Сцена — контракт движка
+            # и общий контекст (бриф + план) в системной части; в диалоге остаются только
+            # последние сообщения самой сцены: задание, код, замечания проверки и исправление.
+            context = plan_turns[-4:] if planning else getattr(local, 'dialogue', [])[-6:]
+            head = plan_system if planning else system + '\n\n' + getattr(local, 'brief', '')
             response = api.call_sonnet(context + [{'role': 'user', 'content': prompt}],
-                system=system + '\n' + getattr(local, 'brief', ''), model=source['model'], max_tokens=max_tokens, timeout=1440)
+                system=head, model=source['model'], max_tokens=max_tokens, timeout=1440)
             turns = [{'role': 'user', 'content': prompt}, {'role': 'assistant', 'content': response}]
-            if hasattr(local, 'dialogue'):
+            if planning:
+                plan_turns.extend(turns)
+            elif hasattr(local, 'dialogue'):
                 local.dialogue.extend(turns)
             with api.ANIMATION_JOB_LOCK:
                 dialogue.extend(turns)
@@ -344,7 +421,7 @@ def run(api, sid, part, style, extra, job_id):
             if not saved_plan:
                 for attempt in range(1, limits.get('scenePlanAttempts', 2) + 1):
                     print(f'[{api.now()}] animation planning job={job_id} story={sid} part={part} attempt={attempt} duration={source["duration"]:.3f} limits={plan_args}', flush=True)
-                    response = ask(prompt, max_tokens=64000)
+                    response = ask(prompt, max_tokens=64000, planning=True)
                     update(planResponse=response)
                     try:
                         plan = parse_plan(response, source['duration'], *plan_args)
@@ -354,6 +431,7 @@ def run(api, sid, part, style, extra, job_id):
                         if attempt >= limits.get('scenePlanAttempts', 2):
                             raise
                         prompt = prompts.render('scenePlanFixPrompt', error=error, max_duration=plan_args[0])
+            plan = apply_story_design(api, sid, part, plan)
             cues = job_cues(job, source, api)
             steps = [{'title': 'Режиссёрский план', 'status': 'done'}] + [
                 {'title': f"Сцена {i+1}: {s['title']} · {s['start']:g}–{s['end']:g} с", 'status': 'pending'}
@@ -364,6 +442,8 @@ def run(api, sid, part, style, extra, job_id):
                    cues=cues, steps=steps, sceneCodes=[], sceneReviews=[],
                    progress={'completed': 1, 'total': len(steps)})
         plan, cues = job['plan'], job['cues']
+        plan.setdefault('palette', {})
+        plan.setdefault('cast', [])
         codes = list(job.get('sceneCodes', []))
         reviews = list(job.get('sceneReviews', []))
         saved_codes = list(codes)
@@ -380,9 +460,10 @@ def run(api, sid, part, style, extra, job_id):
         # Jobs saved before local validation existed may contain a scene that
         # does not compile. Drop only those scenes here so the same resume
         # regenerates them instead of failing again at assembly time.
-        invalid_saved = sorted({i for i, code in enumerate(saved_codes) if extract_code(code)[1]}
+        runtime = lambda index: scene_runtime(plan, index, options)
+        invalid_saved = sorted({i for i, code in enumerate(saved_codes) if extract_code(code, runtime(i))[1]}
                                | {int(k) for k, value in results.items()
-                                  if extract_code(value.get('code', ''))[1]})
+                                  if extract_code(value.get('code', ''), runtime(int(k)))[1]})
         if invalid_saved:
             for i in invalid_saved:
                 results.pop(str(i), None)
@@ -411,8 +492,9 @@ def run(api, sid, part, style, extra, job_id):
                 return
             # Each worker gets the same art direction and plan, but only its
             # own code/review history. Other workers cannot mix their replies.
-            local.dialogue = [{'role': 'user', 'content': source['brief'] + '\nПлан: ' + json.dumps(plan, ensure_ascii=False)}]
-            local.brief = local.dialogue[0]['content']
+            local.dialogue = []
+            local.brief = ('КОНТЕКСТ РОЛИКА\n' + source['brief'] + '\nРЕЖИССЁРСКИЙ ПЛАН (cast, palette и все сцены):\n'
+                           + json.dumps(plan, ensure_ascii=False))
             scene = plan['scenes'][i]
             update(stage='scene', sceneIndex=i)
             step(i + 1, 'running', f"Генерация сцены {i+1} из {len(plan['scenes'])}: {scene['title']}")
@@ -421,7 +503,8 @@ def run(api, sid, part, style, extra, job_id):
             if not pending and str(i) in results:
                 pending = {'index': i, 'response': results[str(i)]['code'], 'repairs': 0, 'history': []}
             if pending:
-                local.dialogue.append({'role': 'assistant', 'content': pending['response']})
+                local.dialogue += [{'role': 'user', 'content': scene_prompt(scene, i + 1, subset)},
+                                   {'role': 'assistant', 'content': pending['response']}]
             if not pending or pending.get('index') != i:
                 response = ask(scene_prompt(scene, i + 1, subset), max_tokens=64000)
                 pending = {'index': i, 'response': response, 'repairs': 0, 'history': []}
@@ -431,11 +514,13 @@ def run(api, sid, part, style, extra, job_id):
             # Local validation is mandatory even without quality review: one
             # invalid scene makes the assembled video fail to compile.
             while True:
-                code, errors = extract_code(pending['response'])
+                code, errors = extract_code(pending['response'], runtime(i))
                 if not errors and auto_review:
                     errors += motion_audit(code)
                 if errors:
-                    review = {'summary': 'Локальная проверка', 'issues': errors, 'criticalIssues': errors}
+                    # Подсказки прогона (неизвестная поза, персонаж не из cast) помогают исправить причину.
+                    hints = [] if any('не компилируется' in e or 'Неопределённое имя' in e for e in errors) else scene_notes(code, runtime(i))
+                    review = {'summary': 'Локальная проверка', 'issues': errors + hints, 'criticalIssues': errors}
                 elif auto_review:
                     step(i + 1, 'running', f'Ревью сцены {i+1} · цикл {pending["repairs"]+1}')
                     review = parse_scene_review(ask(scene_review_prompt(), max_tokens=4000))
@@ -496,7 +581,7 @@ def run(api, sid, part, style, extra, job_id):
         step(assembly_index, 'running', 'Локальная сборка сцен и таймлайна без субтитров. Без большого запроса к модели.')
         bad_scenes = []
         for i, scene_code in enumerate(codes):
-            _, scene_errors = extract_code(scene_code)
+            _, scene_errors = extract_code(scene_code, runtime(i))
             if scene_errors:
                 bad_scenes.append((i, scene_errors))
         if bad_scenes:
@@ -515,7 +600,7 @@ def run(api, sid, part, style, extra, job_id):
             i, scene_errors = bad_scenes[0]
             raise ValueError(f'Сцена {i+1} содержит ошибку: ' + '; '.join(scene_errors[:3])
                              + '. Нажмите «Продолжить», чтобы пересоздать только повреждённые сцены.')
-        html = assemble(plan, codes, cues, source['duration'])
+        html = assemble(plan, codes, cues, source['duration'], options)
         errors = api.validate_animation(html, cues, source['duration'], check_js=True)
         if errors:
             raise ValueError('; '.join(errors))
@@ -535,6 +620,7 @@ def run(api, sid, part, style, extra, job_id):
                 import voice_first
                 voice_first.attach(api, sid, cur.lastrowid, job['speechSnapshot'])
             api.store.x("UPDATE stories SET updated_at=?, status='rendered' WHERE id=?", (api.now(), sid))
+            remember_cast(api, sid, part, plan)
             update(result={'id': cur.lastrowid, 'part': part, 'version': version, 'cues': cues, 'htmlBytes': len(html.encode())})
             step(assembly_index + 1, 'done', 'Новая версия сохранена. Проверьте движение и озвучку в плеере.')
             update(status='done', stage='done')

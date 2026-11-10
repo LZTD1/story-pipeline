@@ -1,0 +1,210 @@
+{
+ "vector": {
+  "duration": 4,
+  "palette": {
+   "bg": "#2a2550",
+   "surface": "#3a3158",
+   "primary": "#c9b79c",
+   "secondary": "#7a4f86",
+   "accent": "#ffb054",
+   "ink": "#1b1830",
+   "shadow": "#1c1836",
+   "highlight": "#ffe6b0"
+  },
+  "cast": [
+   {
+    "id": "hero",
+    "name": "Путник",
+    "look": {
+     "build": "slim",
+     "skin": "#d8a07e",
+     "hair": {
+      "style": "messy",
+      "color": "#4a3550"
+     },
+     "top": {
+      "type": "tunic",
+      "color": "#c9b79c"
+     },
+     "bottom": {
+      "type": "pants",
+      "color": "#3d3a52"
+     },
+     "shoes": "#2a2630",
+     "accessories": [
+      "scarf",
+      "bag"
+     ],
+     "accent": "#e2574c"
+    }
+   }
+  ]
+ },
+ "anime": {
+  "duration": 4,
+  "palette": {
+   "bg": "#3f6fd1",
+   "surface": "#4f8f5a",
+   "primary": "#f4f1ea",
+   "secondary": "#f39a7b",
+   "accent": "#ffd166",
+   "ink": "#232046",
+   "shadow": "#2b2a5c",
+   "highlight": "#fff3cf"
+  },
+  "cast": [
+   {
+    "id": "hero",
+    "name": "Героиня",
+    "look": {
+     "build": "slim",
+     "skin": "#f6d2b8",
+     "hair": {
+      "style": "long",
+      "color": "#e0567f"
+     },
+     "eyes": "#3aa6d8",
+     "top": {
+      "type": "uniform",
+      "color": "#f4f1ea"
+     },
+     "bottom": {
+      "type": "skirt",
+      "color": "#2f3f7a"
+     },
+     "shoes": "#3a2a2a",
+     "accessories": [
+      "scarf"
+     ],
+     "accent": "#e23b5a"
+    }
+   }
+  ]
+ },
+ "stickman": {
+  "duration": 4,
+  "palette": {
+   "bg": "#f4efe4",
+   "surface": "#dfe9d2",
+   "primary": "#3a7bd5",
+   "secondary": "#9aa3ad",
+   "accent": "#ff6b4a",
+   "ink": "#1d1d24",
+   "shadow": "#c9c2b2",
+   "highlight": "#ffffff"
+  },
+  "cast": [
+   {
+    "id": "hero",
+    "name": "Герой",
+    "look": {
+     "hair": {
+      "style": "spiky",
+      "color": "#1d1d24"
+     },
+     "top": {
+      "type": "shirt",
+      "color": "#3a7bd5"
+     },
+     "accessories": [
+      "bag"
+     ],
+     "accent": "#ffb347"
+    }
+   },
+   {
+    "id": "friend",
+    "name": "Друг",
+    "look": {
+     "hair": {
+      "style": "bun",
+      "color": "#1d1d24"
+     },
+     "top": {
+      "type": "dress",
+      "color": "#ff6b4a"
+     },
+     "accent": "#ff6b4a"
+    }
+   }
+  ]
+ },
+ "pixel": {
+  "duration": 4,
+  "palette": {
+   "bg": "#141a3a",
+   "surface": "#2f5d3a",
+   "primary": "#c88a4a",
+   "secondary": "#3b3f7a",
+   "accent": "#ffcc33",
+   "ink": "#10101c",
+   "shadow": "#0e1226",
+   "highlight": "#fff2b8"
+  },
+  "cast": [
+   {
+    "id": "hero",
+    "name": "Искатель",
+    "look": {
+     "build": "average",
+     "skin": "#e8b796",
+     "hair": {
+      "style": "short",
+      "color": "#7a4a2a"
+     },
+     "top": {
+      "type": "tunic",
+      "color": "#3f7fbf"
+     },
+     "bottom": {
+      "type": "pants",
+      "color": "#3a3550"
+     },
+     "shoes": "#2a2020",
+     "headwear": "headband",
+     "accent": "#e23b3b"
+    }
+   }
+  ]
+ },
+ "3d": {
+  "duration": 4,
+  "palette": {
+   "bg": "#8ec9f0",
+   "surface": "#7fb069",
+   "primary": "#e8c9a0",
+   "secondary": "#c97b63",
+   "accent": "#ffcf5c",
+   "ink": "#23304a",
+   "shadow": "#3b5b46",
+   "highlight": "#fff6dc"
+  },
+  "cast": [
+   {
+    "id": "hero",
+    "name": "Путник",
+    "look": {
+     "build": "average",
+     "skin": "#e8b796",
+     "hair": {
+      "style": "messy",
+      "color": "#5a3a26"
+     },
+     "top": {
+      "type": "tunic",
+      "color": "#d8574c"
+     },
+     "bottom": {
+      "type": "pants",
+      "color": "#3d4a6a"
+     },
+     "shoes": "#3a2a22",
+     "accessories": [
+      "cape"
+     ],
+     "accent": "#ffcf5c"
+    }
+   }
+  ]
+ }
+}

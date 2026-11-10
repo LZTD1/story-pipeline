@@ -810,15 +810,44 @@ try {
 fitPreview();
 
 let previewRevision = 0;
+/* Ошибка показа видна прямо в плеере: раньше она писалась только в статус шага «Видео», и экран оставался чёрным без объяснений. */
+function showPreviewError(error) {
+  const text = String(error?.message || error || 'неизвестная ошибка');
+  $('#previewErrorText').textContent = /не ответила/.test(text)
+    ? `${text}. Возможно, ролик слишком тяжёлый для этого устройства или вкладка была в фоне.`
+    : text;
+  $('#previewError').hidden = false;
+  $('#bigPlay').hidden = true;
+}
+function previewIssues(errors) {
+  const numbers = Object.keys(errors || {}).map((k) => +k + 1).sort((a, b) => a - b);
+  const note = $('#previewNote');
+  note.dataset.issues = numbers.length ? `Сцен${numbers.length > 1 ? 'ы' : 'а'} ${numbers.join(', ')}: ошибка в коде — ${numbers.length > 1 ? 'они показаны' : 'она показана'} заглушкой. Пересоздайте: «Продолжить с места ошибки» или новая генерация.` : '';
+  updatePreviewNote();
+}
+function updatePreviewNote() {
+  const note = $('#previewNote'), text = note.dataset.issues || note.dataset.voice || '';
+  note.textContent = text; note.hidden = !text;
+  note.classList.toggle('is-warn', !!note.dataset.issues);
+}
+window.setPreviewVoiceNote = (text) => { $('#previewNote').dataset.voice = text || ''; updatePreviewNote(); };
+function syncBigPlay() {
+  $('#bigPlay').hidden = playing || !S.animHtml || !$('#previewError').hidden || !!audioWait;
+}
+$('#btnPreviewRetry').onclick = () => { $('#previewError').hidden = true; loadCurrentAnim(S.viewedAnimId).catch((e) => showPreviewError(e)); };
+$('#bigPlay').onclick = () => $('#btnPlay').click();
 async function loadPreview(html) {
   const revision = ++previewRevision;
   stopPreviewAudio(); previewAudio.clear();
   playing = false; cancelAnimationFrame(rafId); $('#btnPlay').textContent = '▶';
   S.animHtml = html;
+  $('#previewError').hidden = true;
+  $('#previewNote').dataset.issues = ''; $('#previewNote').dataset.voice = ''; updatePreviewNote();
   if (!html) {
     PreviewRuntime.clear();
     frame().removeAttribute('srcdoc');
     $('#previewOverlay').hidden = false;
+    syncBigPlay();
     return;
   }
   $('#previewOverlay').hidden = true;
@@ -827,7 +856,8 @@ async function loadPreview(html) {
   try {
       w = await PreviewRuntime.load(frame(), $('#previewSubtitles'), html, error => {
         $('#renderStatus').textContent = `Ошибка рендера: ${error}`;
-      });
+        if (revision === previewRevision) showPreviewError(error);
+      }, previewIssues);
       if (previewWindow() !== w) return;
       if(window.speechWorkflow?.editing())return;
       if (w.STA_CUES) S.cues = w.STA_CUES();
@@ -851,6 +881,11 @@ async function loadPreview(html) {
       $('#seek').value = 0;
       for (const t of [0, Math.min(1, total), Math.max(0, total - 0.01)]) await w.check(t);
       if (previewWindow() !== w) return;
+      // Сцена может начинаться с затемнения: на паузе в начале показываем первый содержательный кадр, а не чёрный экран.
+      try { w.posterTime = await w.poster(); } catch { w.posterTime = 0; }
+      if (previewWindow() !== w) return;
+      const render = w.STA_RENDER.bind(w);
+      w.STA_RENDER = (time) => render(!playing && !time && w.posterTime ? w.posterTime : time);
       w.STA_RENDER(0);
       window.dispatchEvent(new CustomEvent('studio-player-ready'));
       $('#renderStatus').textContent = 'Всё готово к сборке видео';
@@ -858,8 +893,10 @@ async function loadPreview(html) {
       if (revision !== previewRevision) return;
       parseCuesFromHtml(html);
       $('#renderStatus').textContent = `Ошибка рендера: ${e?.name || 'RuntimeError'}: ${e?.message || e}`;
+      showPreviewError(e);
       console.error('Animation STA_RENDER failed:', e);
     }
+    syncBigPlay();
     syncCues();
     renderCueList();
     renderVoiceTable();
@@ -1071,55 +1108,37 @@ $('#animationDetails').oninput = () => {
     }
   }), 600));
 };
-function motionStorageKey() { return `motion:${S.story?.id || 'new'}:${$('#animPart').value}`; }
+/* Визуальный стиль и уровень анимации выбираются в style-picker.js и сохраняются в проекте. */
 function motionOptions() {
-  // Не используем устаревшие значения из localStorage/старого DOM.
-  // Сервер поддерживает один актуальный стиль и одну глубину сцены.
-  const style = motionStyles.some((item) => item.id === $('#motionStyle').value)
-    ? $('#motionStyle').value
-    : 'vector-cinematic';
-  return { motionStyle: style, motionDepth: 'web-vector' };
+  return window.stylePicker?.options() || { motionStyle: 'vector', motionDepth: 'web-vector', detailLevel: 'medium' };
 }
-function updateMotionHint() {
-  const description = motionStyles.find((s) => s.id === $('#motionStyle').value)?.description || '';
-  $('#motionStyleHint').innerHTML = description ? `<details class="style-more"><summary>Подробнее о стиле</summary><p>${esc(description)}</p></details>` : '';
-}
-function restoreMotionOptions() {
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(motionStorageKey())) || {}; } catch {}
-  $('#motionStyle').value = 'vector-cinematic';
-  updateMotionHint();
-}
+function restoreMotionOptions() { window.stylePicker?.restore(); }
 async function loadMotionStyles() {
   const data = await api('/api/motion/styles');
   motionStyles = data.styles;
+  S.motionDetails = data.details || [];
+  S.motionCatalog = data;
   $('#motionStyle').innerHTML = motionStyles.map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
-  $('#motionStyle').value = motionStyles.some((item) => item.id === 'vector-cinematic')
-    ? 'vector-cinematic'
-    : motionStyles[0]?.id || '';
-  restoreMotionOptions();
+  window.stylePicker?.catalog(data);
 }
-$('#motionStyle').onchange = () => {
-  localStorage.setItem(motionStorageKey(), JSON.stringify(motionOptions()));
-  updateMotionHint();
-};
 $('#styleNotes').oninput = () => { if(S.story)localStorage.setItem(`styleNotes:${S.story.id}`, $('#styleNotes').value); };
 $('#btnGenStyle').onclick = async () => {
   if (!S.story) return toast('Сначала откройте историю', 'warn');
-  busy($('#btnGenStyle'), true, 'Думаю…');
-  $('#styleStatus').textContent = 'Модель создаёт стиль. Дождитесь ответа…';
-  status('Генерируется визуальный стиль…', 'busy');
+  const sid = S.story.id;
+  busy($('#btnGenStyle'), true, 'Придумываю три стиля…');
+  $('#styleStatus').textContent = 'Модель читает сценарий и готовит три разных визуальных решения. Обычно это занимает до минуты…';
+  status('Генерируются варианты стиля…', 'busy');
   try {
-    const r = await api(`/api/stories/${S.story.id}/anim/style`, { method: 'POST', body: { part: +$('#animPart').value, direction: $('#styleNotes').value.trim(), regenerate: true, ...motionOptions() } });
-    $('#styleText').value = r.style;
-    S.story.visualStyle = r.style;
-    $('#styleStatus').textContent = r.warnings?.length
-      ? `Стиль получен. Рекомендации: ${r.warnings.join('; ')}. Можно отредактировать текст или продолжить.`
-      : 'Стиль готов и сохранён для всех частей. Правки в тексте сохраняются автоматически.';
-    toast('Стиль готов — поправьте, если нужно', 'ok');
-    status('Стиль готов', '');
+    const r = await api(`/api/stories/${sid}/anim/style`, { method: 'POST', body: { part: +$('#animPart').value, direction: $('#styleNotes').value.trim(), variants: true, ...motionOptions() } });
+    if (S.story?.id === sid) {
+      S.story.styleOptions = r.options;
+      window.stylePicker?.renderOptions();
+      $('#styleStatus').textContent = `Готово: ${r.options.options.length} варианта. Выберите один — он станет стилем всех частей.`;
+    }
+    toast('Стили готовы — выберите один из вариантов', 'ok');
+    status('Стили готовы', '');
   } catch (e) {
-    $('#styleStatus').textContent = `Не удалось создать стиль: ${e.message}`;
+    $('#styleStatus').textContent = `Не удалось создать стили: ${e.message}`;
     status('Ошибка генерации стиля', 'err');
     toast(e.message, 'err', 7000);
   }
@@ -1246,7 +1265,7 @@ function tick(now = performance.now()) {
   if (!lastTick) lastTick = now;
   let t = Math.min(+seek.max, playPosition + (now - lastTick) / 1000);
   if (window.voicePlayback?.time?.() != null) t = Math.min(+seek.max, window.voicePlayback.time());
-  if (t >= +seek.max) { playing = false; $('#btnPlay').textContent = '▶'; previewWindow()?.STA_AUDIO?.pause?.(); }
+  if (t >= +seek.max) { playing = false; $('#btnPlay').textContent = '▶'; previewWindow()?.STA_AUDIO?.pause?.(); syncBigPlay(); }
   seek.value = t;
   $('#timeLabel').textContent = `${clockTime(t)} / ${clockTime(+seek.max)}`;
   try { previewWindow()?.STA_RENDER?.(t); } catch {}
@@ -1255,16 +1274,33 @@ function tick(now = performance.now()) {
 }
 let audioWait = null;
 $('#btnPlay').onclick = async () => {
-  if (audioWait) { audioWait.cancelled = true; audioWait = null; $('#btnPlay').textContent = '▶'; return; }
-  if (previewWindow()?.STA_TIMELINE_PENDING) return toast('Озвучка загружается и синхронизируется — дождитесь завершения', 'warn');
-  if (previewWindow()?.STA_TIMELINE_ERROR) return toast('Синхронизация озвучки не выполнена. Перезагрузите ролик перед воспроизведением.', 'err');
+  if (audioWait) { audioWait.cancelled = true; audioWait = null; $('#btnPlay').textContent = '▶'; syncBigPlay(); return; }
+  const player = previewWindow();
+  if (!player && S.animHtml) { $('#previewError').hidden ? loadCurrentAnim(S.viewedAnimId).catch((e) => showPreviewError(e)) : $('#btnPreviewRetry').click(); return; }
+  if (!playing && player?.STA_TIMELINE_PENDING) {
+    // Озвучка ещё загружается: не отказываем, а запускаем ролик сразу, как только она будет готова.
+    const wait = audioWait = {cancelled: false};
+    $('#btnPlay').textContent = '⏳'; syncBigPlay();
+    toast('Озвучка загружается — ролик запустится сам. Повторное нажатие отменит запуск.', 'warn');
+    try { await player.STA_TIMELINE_READY; } catch {}
+    if (audioWait === wait) audioWait = null;
+    $('#btnPlay').textContent = playing ? '❚❚' : '▶'; syncBigPlay();
+    if (wait.cancelled || playing || previewWindow() !== player) return;
+  }
+  if (!playing && player?.STA_TIMELINE_ERROR) {
+    // Озвучку не удалось загрузить: пробуем ещё раз; если снова нет — ролик всё равно играет, без звука.
+    let ok = false;
+    try { ok = await player.STA_TIMELINE_RETRY?.(); } catch {}
+    if (previewWindow() !== player) return;
+    if (!ok) toast('Озвучка не загрузилась (' + (player.STA_TIMELINE_ERROR_TEXT || 'ошибка сети') + '). Ролик играет без неё — проверьте соединение и нажмите ▶ ещё раз.', 'warn', 8000);
+  }
   const waitingAudio = previewWindow()?.STA_AUDIO;
   if (!playing && waitingAudio?.pending?.()) {
     // Start video only together with the music: otherwise the first seconds
     // play silently and it looks as if the track is missing.
     const wait = audioWait = {cancelled: false};
     waitingAudio.unlock?.();
-    $('#btnPlay').textContent = '⏳';
+    $('#btnPlay').textContent = '⏳'; syncBigPlay();
     toast('Музыка ещё загружается — ролик запустится, как только она будет готова. Повторное нажатие отменит запуск.', 'warn');
     try { await waitingAudio.ready(); }
     catch (e) { toast('Музыка не загрузилась: ' + e.message + '. Ролик играет без неё.', 'err'); }
@@ -1284,6 +1320,7 @@ $('#btnPlay').onclick = async () => {
   if (playing && +$('#seek').value >= +$('#seek').max) $('#seek').value = 0;
   playPosition = +$('#seek').value;
   $('#btnPlay').textContent = playing ? '❚❚' : '▶';
+  syncBigPlay();
   if (playing) { try { syncPreviewAudio(+$('#seek').value, true); } catch {} tick(); } else { cancelAnimationFrame(rafId); stopPreviewAudio(); }
 };
 $('#seek').addEventListener('input', (e) => {
@@ -1834,28 +1871,62 @@ function updatePartContext() {
 let activeJob = null, jobPollBusy = false;
 const watchedJobs = new Set();
 const seenJobs = new Set();
-let previewSceneCount = 0;
+const primedStories = new Set();
+let previewSceneCount = 0, jobDetailsKey = '';
+const jobRunning = (job) => !!job && ['queued', 'running'].includes(job.status);
 async function loadJobPreview(force = false) {
-  if (!activeJob?.id || !activeJob.sceneResults || !Object.keys(activeJob.sceneResults).length) return;
-  const count = Object.keys(activeJob.sceneResults).length;
-  if (!force && count <= previewSceneCount) return;
+  const count = activeJob?.scenesDone || 0;
+  if (!activeJob?.id || !count) return;
+  // Черновик из готовых сцен подгружается сам только во время генерации: у завершённой задачи уже есть сохранённая версия.
+  if (!force && (!jobRunning(activeJob) || count <= previewSceneCount)) return;
   try {
     const html = await apiText(`/api/stories/${S.story.id}/anim/jobs/${activeJob.id}/preview`);
     loadPreview(html);
     previewSceneCount = count;
-    $('#previewJobStatus').textContent = `Предпросмотр: готово сцен ${count} из ${activeJob.plan?.scenes?.length || '?'}`;
+    $('#previewJobStatus').textContent = `Предпросмотр: готово сцен ${count} из ${activeJob.sceneCount || '?'}`;
   } catch (e) { $('#previewJobStatus').textContent = `Предпросмотр пока недоступен: ${e.message}`; }
 }
+/* Промпты, диалог с моделью и план весят мегабайты, поэтому загружаются только когда их раскрыли. */
+async function refreshJobDetails(force = false) {
+  if (!activeJob || !S.story || !$$('#animProgress details').some((d) => d.open)) return;
+  const key = `${activeJob.id}:${activeJob.updatedAt || ''}:${activeJob.status}`;
+  if (!force && key === jobDetailsKey) return;
+  jobDetailsKey = key;
+  try {
+    const job = await api(`/api/stories/${S.story.id}/anim/jobs/${activeJob.id}`);
+    if (activeJob?.id !== job.id) return;
+    $('#animPromptText').value = [job.systemPrompt && 'SYSTEM:\n' + job.systemPrompt,
+      job.planningPrompt && 'ПЛАНИРОВАНИЕ:\n' + job.planningPrompt,
+      job.prompt && 'ПОСЛЕДНИЙ ЗАПРОС:\n' + job.prompt].filter(Boolean).join('\n\n');
+    $('#motionStoryboard').textContent = job.storyboard || 'План пока не получен.';
+    $('#motionReview').textContent = job.review ? JSON.stringify(job.review, null, 2) : 'Код-ревью пока не выполнено. Просмотр движения и прослушивание не подтверждены.';
+    const dialogue = job.dialogue || [], stamp = `${job.id}:${dialogue.length}:${dialogue.length ? dialogue[dialogue.length - 1].content.length : 0}`;
+    if ($('#animDialogue').dataset.transcript !== stamp) {
+      $('#animDialogue').dataset.transcript = stamp;
+      $('#animDialogue').innerHTML = dialogue.map((turn, i) => `<details><summary>${Math.floor(i/2)+1} · ${turn.role === 'user' ? 'Задание модели' : 'Ответ модели'}</summary><pre class="prompt-box">${esc(turn.content)}</pre></details>`).join('');
+    }
+  } catch (e) { jobDetailsKey = ''; $('#motionStoryboard').textContent = `Не удалось загрузить детали задачи: ${e.message}`; }
+}
+$$('#animProgress details').forEach((d) => d.addEventListener('toggle', () => { if (d.open) refreshJobDetails(true); }));
 async function refreshJob() {
   if (!S.story || jobPollBusy) return;
+  // Вкладка в фоне не опрашивает сервер: статус обновится, когда к ней вернутся.
+  if (document.hidden && !jobRunning(activeJob)) return;
   const sid = S.story.id, part = +$('#animPart').value;
   jobPollBusy = true;
   try {
     const jobs = await api(`/api/stories/${sid}/anim/jobs`);
     if (S.story?.id !== sid || +$('#animPart').value !== part) return;
+    if (!primedStories.has(sid)) {
+      // Задачи, завершённые до открытия проекта, уже отражены в списке версий: не перезагружаем плеер и не подаём сигнал.
+      primedStories.add(sid);
+      for (const job of jobs) if (job.status === 'done' && (S.story.animations || []).some((a) => a.id === job.result?.id)) seenJobs.add(job.id);
+    }
+    const previous = activeJob?.id;
     activeJob = jobs.filter((j) => j.part === part).slice(-1)[0] || null;
+    if (activeJob?.id !== previous) { previewSceneCount = 0; jobDetailsKey = ''; }
     $('#animProgress').hidden = !activeJob;
-    const running = activeJob && ['queued', 'running'].includes(activeJob.status);
+    const running = jobRunning(activeJob);
     if (!S.operations.size && activeJob) {
       status(running ? `Создаётся анимация части ${part}…` : activeJob.status === 'error' ? `Ошибка анимации части ${part}` : activeJob.status === 'done' ? `Анимация части ${part} готова` : `Анимация части ${part} отменена`, running ? 'busy' : activeJob.status === 'error' ? 'err' : '');
       $('#statusText').title = `${S.story.title || 'Без названия'} · часть ${part}`;
@@ -1873,19 +1944,13 @@ async function refreshJob() {
     busy($('#btnGenAnim'), !!running, 'Генерируется…');
     $('#btnCancelJob').hidden = !running;
     $('#btnRetryJob').hidden = !activeJob || !['error', 'cancelled'].includes(activeJob.status);
-    $('#btnPreviewJob').hidden = !activeJob || !activeJob.sceneResults || !Object.keys(activeJob.sceneResults).length;
+    $('#btnPreviewJob').hidden = !activeJob || !activeJob.scenesDone;
     if (!activeJob) return;
     await loadJobPreview();
     $('#btnRetryJob').textContent = activeJob.pipeline === 'scenes-v1' ? 'Продолжить с места ошибки' : 'Создать заново';
+    const technique = motionStyles.find((s) => s.id === activeJob.motionStyle)?.name;
     $('#animProgressTitle').textContent = `Часть ${part} · ${{queued:'В очереди',running:'Создаётся',done:'Готово',error:'Ошибка',cancelled:'Отменено'}[activeJob.status]}`;
-    $('#animProgressText').textContent = activeJob.message;
-    $('#animPromptText').value = [activeJob.systemPrompt && 'SYSTEM:\n' + activeJob.systemPrompt,
-      activeJob.planningPrompt && 'ПЛАНИРОВАНИЕ:\n' + activeJob.planningPrompt,
-      activeJob.prompt && 'HTML-ГЕНЕРАЦИЯ:\n' + activeJob.prompt,
-      activeJob.reviewPrompt && 'КОД-РЕВЬЮ:\n' + activeJob.reviewPrompt,
-      activeJob.repairPrompt && 'ИСПРАВЛЕНИЕ:\n' + activeJob.repairPrompt].filter(Boolean).join('\n\n');
-    $('#motionStoryboard').textContent = activeJob.storyboard || 'План пока не получен.';
-    $('#motionReview').textContent = activeJob.review ? JSON.stringify(activeJob.review, null, 2) : 'Код-ревью пока не выполнено. Просмотр движения и прослушивание не подтверждены.';
+    $('#animProgressText').textContent = activeJob.message + (technique ? ` · ${technique}${activeJob.detailLevel === 'high' ? ', высокий уровень' : ''}` : '');
     const end = running ? Date.now() : Date.parse(activeJob.updatedAt || activeJob.startedAt);
     const sec = Math.max(0, Math.floor((end - Date.parse(activeJob.startedAt)) / 1000));
     if (running && sec > 7200) {
@@ -1899,21 +1964,19 @@ async function refreshJob() {
     $('#animProgressBar').style.width = `${percent}%`;
     $('#animProgressTitle').textContent += progress?.total ? ` · ${progress.completed}/${progress.total} шагов · ${percent}%` : ' · составляем план';
     $('#animStepList').innerHTML = (activeJob.steps || []).map((step) => `<li class="step-${esc(step.status)}"><span>${({done:'✓',running:'▶',error:'✕',pending:'○'})[step.status] || '○'}</span> ${esc(step.title)}${step.message ? `<div class="muted tiny">${esc(friendlyStepMessage(step.message))}</div>` : ''}</li>`).join('');
-    const transcript = JSON.stringify(activeJob.dialogue || []);
-    if ($('#animDialogue').dataset.transcript !== transcript) {
-      $('#animDialogue').dataset.transcript = transcript;
-      $('#animDialogue').innerHTML = (activeJob.dialogue || []).map((turn, i) => `<details><summary>${Math.floor(i/2)+1} · ${turn.role === 'user' ? 'Задание модели' : 'Ответ модели'}</summary><pre class="prompt-box">${esc(turn.content)}</pre></details>`).join('');
-    }
+    refreshJobDetails();
     if (activeJob.status === 'done' && !seenJobs.has(activeJob.id)) {
       seenJobs.add(activeJob.id);
       completionSound();
       S.story = await api(`/api/stories/${sid}`);
+      window.stylePicker?.restore();
       renderAnimSide(); await loadCurrentAnim(activeJob.result.id);
     }
   } catch (e) {
     $('#animProgressText').textContent = `Не удалось проверить статус: ${e.message}. Проверка повторится автоматически.`;
   } finally { jobPollBusy = false; }
 }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshJob(); });
 $('#btnPreviewJob').onclick = () => loadJobPreview(true);
 setInterval(refreshJob, 2500);
 $('#btnCancelJob').onclick = async () => {

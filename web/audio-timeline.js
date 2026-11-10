@@ -59,88 +59,138 @@
     return {music,effects,pending:[music.state,effects.state].some(x=>x==='loading'||x==='error')};
   }
   window.sceneAudioStatus=sceneAudioStatus;
-  window.addEventListener('studio-player-ready',async()=>{
+  /* Озвучка реплик: декодированные дорожки хранятся на странице, поэтому перезагрузка плеера
+     не скачивает их заново; загрузка идёт небольшими порциями и повторяется при сбое сети. */
+  const VOICE_CACHE=window.__studioVoiceCache||(window.__studioVoiceCache=new Map());
+  function voiceBuffer(sid,track){
+    const key=`${sid}:${track.id}:${track.bytes||0}`;let entry=VOICE_CACHE.get(key);if(entry)return entry;
+    entry=(async()=>{
+      let last;
+      for(let attempt=0;attempt<3;attempt++){
+        try{
+          const r=await fetch(`/api/stories/${sid}/voices/audio/${track.id}`);if(!r.ok)throw Error(`HTTP ${r.status}`);
+          const decoder=window.__studioAudioDecoder||(window.__studioAudioDecoder=new OfflineAudioContext(2,1,48000));
+          return await decoder.decodeAudioData(await r.arrayBuffer());
+        }catch(e){last=e;await new Promise(resolve=>setTimeout(resolve,400*(attempt+1)));}
+      }
+      throw last||Error('озвучка не загрузилась');
+    })();
+    entry.catch(()=>VOICE_CACHE.delete(key));
+    for(const old of [...VOICE_CACHE.keys()]){if(VOICE_CACHE.size<=400)break;if(old!==key)VOICE_CACHE.delete(old);}
+    VOICE_CACHE.set(key,entry);return entry;
+  }
+  async function loadVoices(sid,tracks,progress){
+    const buffers=new Map();let next=0,done=0;
+    const worker=async()=>{while(next<tracks.length){const tr=tracks[next++];buffers.set(tr.cueKey,await voiceBuffer(sid,tr));progress(++done,tracks.length);}};
+    await Promise.all(Array.from({length:Math.min(6,tracks.length)},worker));
+    return buffers;
+  }
+  window.addEventListener('studio-player-ready',()=>{
     window.voicePlayback?.dispose?.();window.voicePlayback=null;
     if(window.speechWorkflow?.editing())return;
-    const token=++revision,w=previewWindow();
+    const w=previewWindow();
     if(!w?.STA_RENDER)return;
     installSound(w);
     // STA_TIMELINE_FINAL: тайминг реплик окончательный (озвучки нет или ролик уже подогнан под неё) —
     // к репликам можно привязывать звуковые эффекты.
     w.STA_TIMELINE_FINAL=false;
-    const original=S.cues.map(c=>({...c})),duration=Number(w.STA_DURATION)||Number($('#seek').max);
+    const original=S.cues.map(c=>({...c})),duration=Number(w.STA_DURATION)||Number($('#seek').max),baseRender=w.STA_RENDER.bind(w);
     const tracks=(S.story?.voiceTracks||[]).filter(t=>t.ok&&t.animId===S.viewedAnimId&&S.assign[t.cueKey]===t.voiceId);
     if(!tracks.length){w.STA_TIMELINE_FINAL=true;return;}
-    w.STA_TIMELINE_PENDING=true;
-    $('#renderStatus').textContent=`Подгоняем анимацию под голос… Скорость речи ${String(S.story?.voiceSpeeds?.[String(S.viewedAnimId)]||1).replace('.',',')}×`;
-    const ctx=new AudioContext();let retained=false;
-    try{
-      const lengths=new Map(),buffers=new Map();
-      await Promise.all(tracks.map(async tr=>{
-        const r=await fetch(`/api/stories/${S.story.id}/voices/audio/${tr.id}`);if(!r.ok)throw Error('Не удалось загрузить озвучку');
-        const b=await ctx.decodeAudioData(await r.arrayBuffer());lengths.set(tr.cueKey,b.duration);buffers.set(tr.cueKey,b);
-      }));
-      if(token!==revision||previewWindow()!==w)return;
-      const aid=String(S.viewedAnimId),plan=S.story?.speechTimelines?.[aid];
-      let shift=0,segments=[],cues;
-      if(plan?.cues?.length&&Array.isArray(plan.map)&&Number(plan.duration)>0){
-        // Ролик собран под прежнюю озвучку; сервер перенёс новую и посчитал карту времени:
-        // каждая сцена растягивается или сжимается под новую длину своей реплики.
-        const byKey=new Map(original.map(c=>[c.key,c]));
-        cues=plan.cues.map(c=>({...byKey.get(c.key),key:c.key,start:c.start,end:c.end,text:byKey.get(c.key)?.text??c.text}));
-        segments=plan.map.map(m=>({oldStart:+m.oldStart,oldEnd:+m.oldEnd,start:+m.start,end:+m.end}));
-        shift=Number(plan.duration)-duration;
-      }else{
-        const fixed=!!S.story?.speechSnapshots?.[aid];
-        cues=original.map(c=>{
-          // Ролик под готовую озвучку уже учитывает длину реплик; растягиваем, только если звук всё же длиннее.
-          const span=Math.max(.01,c.end-c.start),length=lengths.get(c.key)||0,newSpan=fixed?(length>span+.05?length+.05:span):Math.max(span,length+.12);
-          const start=c.start+shift,end=start+newSpan;segments.push({oldStart:c.start,oldEnd:c.end,start,end});shift+=newSpan-span;
-          return {...c,start,end};
-        });
+    const note=text=>window.setPreviewVoiceNote?.(text);
+    async function run(){
+      const token=++revision,sid=S.story.id;
+      w.STA_TIMELINE_PENDING=true;w.STA_TIMELINE_ERROR=false;w.STA_TIMELINE_ERROR_TEXT='';
+      $('#renderStatus').textContent=`Подгоняем анимацию под голос… Скорость речи ${String(S.story?.voiceSpeeds?.[String(S.viewedAnimId)]||1).replace('.',',')}×`;
+      let ctx=null,retained=false;
+      try{
+        const buffers=await loadVoices(sid,tracks,(done,total)=>{if(token===revision&&previewWindow()===w&&done<total)note(`Загружается озвучка: ${done} из ${total}`);});
+        if(token!==revision||previewWindow()!==w)return false;
+        const lengths=new Map([...buffers].map(([key,buffer])=>[key,buffer.duration]));
+        ctx=new AudioContext();
+        const aid=String(S.viewedAnimId),plan=S.story?.speechTimelines?.[aid];
+        let shift=0,segments=[],cues;
+        if(plan?.cues?.length&&Array.isArray(plan.map)&&Number(plan.duration)>0){
+          // Ролик собран под прежнюю озвучку; сервер перенёс новую и посчитал карту времени:
+          // каждая сцена растягивается или сжимается под новую длину своей реплики.
+          const byKey=new Map(original.map(c=>[c.key,c]));
+          cues=plan.cues.map(c=>({...byKey.get(c.key),key:c.key,start:c.start,end:c.end,text:byKey.get(c.key)?.text??c.text}));
+          segments=plan.map.map(m=>({oldStart:+m.oldStart,oldEnd:+m.oldEnd,start:+m.start,end:+m.end}));
+          shift=Number(plan.duration)-duration;
+        }else{
+          const fixed=!!S.story?.speechSnapshots?.[aid];
+          cues=original.map(c=>{
+            // Ролик под готовую озвучку уже учитывает длину реплик; растягиваем, только если звук всё же длиннее.
+            const span=Math.max(.01,c.end-c.start),length=lengths.get(c.key)||0,newSpan=fixed?(length>span+.05?length+.05:span):Math.max(span,length+.12);
+            const start=c.start+shift,end=start+newSpan;segments.push({oldStart:c.start,oldEnd:c.end,start,end});shift+=newSpan-span;
+            return {...c,start,end};
+          });
+        }
+        const oldTime=t=>{let offset=0;for(const s of segments){if(t<s.start)return t-offset;if(t<s.end)return s.oldStart+(t-s.start)*(s.oldEnd-s.oldStart)/(s.end-s.start);offset=s.end-s.oldEnd;}return t-offset;};
+        // Retiming sits below the subtitle overlay so subtitles use real audio time.
+        const layer=w.__subtitleLayer;
+        if(layer){layer.settings={...layer.settings,cues};}
+        w.STA_RENDER=t=>{
+          const enabled=layer?.settings.enabled;if(layer)layer.settings.enabled=false;
+          try{baseRender(oldTime(t));}finally{if(layer)layer.settings.enabled=enabled;}
+          if(layer){const c=w.canvas;if(c)StudioRuntime.subtitles(c.getContext('2d'),layer.settings,cues,t);}
+        };
+        S.cues=cues;w.STA_CUES=()=>cues;w.STA_DURATION=duration+shift;$('#seek').max=duration+shift;
+        w.STA_TIME_MAP=segments;
+        let nodes=[],base=null,position=0,stalled=0;
+        const pause=()=>{for(const {node} of nodes){try{node.stop();}catch{}}nodes=[];base=null;};
+        const setVolumes=()=>{for(const item of nodes)item.gain.gain.value=effectiveCueVolume(item.key);};
+        const audio=ctx;
+        window.voicePlayback={ready:()=>previewWindow()===w,
+          // Если браузер не запустил звук (нет устройства вывода, запрет автозапуска), часы аудио стоят.
+          // Тогда время отдаёт обычный таймер: ролик идёт без звука, а не замирает на первом кадре.
+          time:()=>{
+            if(base===null)return null;
+            if(audio.state==='running'){stalled=0;return position+audio.currentTime-base;}
+            if(!stalled)stalled=performance.now();
+            if(performance.now()-stalled>600){base=null;$('#renderStatus').textContent='Браузер не запустил звук — ролик идёт без озвучки. Проверьте устройство вывода и нажмите ▶ ещё раз.';}
+            return null;
+          },
+          pause,setVolumes,dispose:()=>{pause();audio.close().catch(()=>{});},
+          sync:(t,force)=>{
+            if(!playing){pause();return;}
+            if(base!==null&&!force)return;
+            if(!force&&stalled&&performance.now()-stalled<1500)return;      // звук не идёт: не пересоздаём узлы каждый кадр
+            pause();position=t;base=audio.currentTime;stalled=0;
+            // Schedule every utterance against the same audio clock. No per-frame
+            // HTMLAudio.play()/seek calls or asynchronous media startup drift.
+            for(const cue of cues){const buffer=buffers.get(cue.key);if(!buffer||cue.start+buffer.duration<=t)continue;
+              const node=audio.createBufferSource(),gain=audio.createGain();node.buffer=buffer;node.playbackRate.value=1;gain.gain.value=effectiveCueVolume(cue.key);node.connect(gain);gain.connect(audio.destination);
+              node.start(base+Math.max(0,cue.start-t),Math.max(0,t-cue.start));nodes.push({node,gain,key:cue.key});
+            }
+            audio.resume().catch(e=>{$('#renderStatus').textContent='Не удалось включить аудио: '+e.message;});
+          }};
+        retained=true;w.STA_TIMELINE_FINAL=true;
+        window.dispatchEvent(new CustomEvent('audio-timeline-ready',{detail:{cues}}));
+        syncCues();renderCueList();
+        $('#renderStatus').textContent=`Анимация подогнана под голос · ролик ${clockTime(duration+shift)}`;
+        note('');
+        return true;
+      }catch(e){
+        if(token===revision&&previewWindow()===w){
+          w.STA_TIMELINE_ERROR=true;w.STA_TIMELINE_ERROR_TEXT=e.message||String(e);
+          $('#renderStatus').textContent='Не удалось подстроить таймлайн: '+w.STA_TIMELINE_ERROR_TEXT;
+          note('Озвучка не загрузилась: '+w.STA_TIMELINE_ERROR_TEXT+'. Нажмите ▶ — попробуем ещё раз.');
+        }
+        return false;
+      }finally{
+        w.STA_TIMELINE_PENDING=false;window.dispatchEvent(new CustomEvent('subtitles-status'));
+        if(!retained&&ctx)ctx.close().catch(()=>{});
       }
-      const render=w.STA_RENDER.bind(w);
-      const oldTime=t=>{let offset=0;for(const s of segments){if(t<s.start)return t-offset;if(t<s.end)return s.oldStart+(t-s.start)*(s.oldEnd-s.oldStart)/(s.end-s.start);offset=s.end-s.oldEnd;}return t-offset;};
-      // Retiming sits below the subtitle overlay so subtitles use real audio time.
-      const layer=w.__subtitleLayer;
-      if(layer){layer.settings={...layer.settings,cues};}
-      w.STA_RENDER=t=>{
-        const enabled=layer?.settings.enabled;if(layer)layer.settings.enabled=false;
-        try{render(oldTime(t));}finally{if(layer)layer.settings.enabled=enabled;}
-        if(layer){const c=w.canvas;if(c)StudioRuntime.subtitles(c.getContext('2d'),layer.settings,cues,t);}
-      };
-      S.cues=cues;w.STA_CUES=()=>cues;w.STA_DURATION=duration+shift;$('#seek').max=duration+shift;
-      w.STA_TIME_MAP=segments;
-      let nodes=[],base=null,position=0;
-      const pause=()=>{for(const {node} of nodes){try{node.stop();}catch{}}nodes=[];base=null;};
-      const setVolumes=()=>{for(const item of nodes)item.gain.gain.value=effectiveCueVolume(item.key);};
-      window.voicePlayback={ready:()=>previewWindow()===w,
-        time:()=>base===null?null:position+ctx.currentTime-base,
-        pause,setVolumes,dispose:()=>{pause();ctx.close();},
-        sync:(t,force)=>{
-          if(!playing){pause();return;}
-          if(base!==null&&!force)return;
-          pause();position=t;base=ctx.currentTime;
-          // Schedule every utterance against the same audio clock. No per-frame
-          // HTMLAudio.play()/seek calls or asynchronous media startup drift.
-          for(const cue of cues){const buffer=buffers.get(cue.key);if(!buffer||cue.start+buffer.duration<=t)continue;
-            const node=ctx.createBufferSource(),gain=ctx.createGain();node.buffer=buffer;node.playbackRate.value=1;gain.gain.value=effectiveCueVolume(cue.key);node.connect(gain);gain.connect(ctx.destination);
-            node.start(base+Math.max(0,cue.start-t),Math.max(0,t-cue.start));nodes.push({node,gain,key:cue.key});
-          }
-          ctx.resume().catch(e=>{$('#renderStatus').textContent='Не удалось включить аудио: '+e.message;pause();});
-        }};
-      retained=true;w.STA_TIMELINE_FINAL=true;
-      window.dispatchEvent(new CustomEvent('audio-timeline-ready',{detail:{cues}}));
-      syncCues();renderCueList();
-      $('#renderStatus').textContent=`Анимация подогнана под голос · ролик ${clockTime(duration+shift)}`;
-    }catch(e){w.STA_TIMELINE_ERROR=true;$('#renderStatus').textContent='Не удалось подстроить таймлайн: '+e.message;}
-    finally{w.STA_TIMELINE_PENDING=false;window.dispatchEvent(new CustomEvent('subtitles-status'));if(!retained)await ctx.close();}
+    }
+    w.STA_TIMELINE_RETRY=()=>(w.STA_TIMELINE_READY=run());
+    w.STA_TIMELINE_READY=run();
   });
   function installSound(w){
     if(w.STA_AUDIO){w.STA_AUDIO.pause?.();}
-    let ctx,dest,music,effects,nodes=[],monitor,ownsContext=true,stemBuffers=new Map(),playbackRevision=0;let volumes={music:.25,effects:.5};
+    let ctx,dest,music,effects,nodes=[],monitor,ownsContext=true,stemBuffers=new Map(),playbackRevision=0,closed=false;let volumes={music:.25,effects:.5};
     const pause=()=>{playbackRevision++;for(const n of nodes){try{n.stop();}catch{}}nodes=[];};
-    function init(){if(ctx)return;ctx=new AudioContext();ownsContext=true;connect();}
+    function init(){if(ctx||closed)return;ctx=new AudioContext();ownsContext=true;connect();}
     function connect(target){dest=target||ctx.createMediaStreamDestination();music=ctx.createGain();effects=ctx.createGain();monitor=ctx.createGain();monitor.gain.value=target?0:1;monitor.connect(ctx.destination);for(const gain of [music,effects]){gain.connect(monitor);gain.connect(dest);}setVolumes(volumes);}
     const synthesized=new Map();
     async function loadEffects(){const config=window.audioProject?.()||{};
@@ -152,7 +202,7 @@
     async function prepareExport(context,target){pause();if(ctx&&ownsContext){try{ctx.close().catch(()=>{});}catch{}}ctx=context;ownsContext=false;connect(target);await loadStems();await loadEffects();}
     function finishExport(){pause();ctx=null;dest=null;music=null;effects=null;monitor=null;ownsContext=true;}
     function setVolumes(v){volumes={...volumes,...v};if(ctx){music.gain.setValueAtTime(volumes.music,ctx.currentTime);effects.gain.setValueAtTime(volumes.effects,ctx.currentTime);}}
-    async function play(t=0,options={}){init();ctx.resume().catch(()=>{});pause();const revision=playbackRevision;await loadStems();await loadEffects();if(revision!==playbackRevision)return;if(playing&&options.startAt==null)t=+$('#seek').value;const now=options.startAt??ctx.currentTime;
+    async function play(t=0,options={}){init();if(!ctx)return;ctx.resume().catch(()=>{});pause();const revision=playbackRevision;await loadStems();await loadEffects();if(revision!==playbackRevision)return;if(playing&&options.startAt==null)t=+$('#seek').value;const now=options.startAt??ctx.currentTime;
       const config=window.audioProject?.()||{},track=config.variants?.find(v=>v.id===config.selected);
       const total=Number(w.STA_DURATION)||60;
         if(stemBuffers.has('music')){const source=ctx.createBufferSource(),gain=ctx.createGain(),buffer=stemBuffers.get('music');if(t<buffer.duration){source.buffer=buffer;gain.gain.value=1;source.connect(gain);gain.connect(music);source.start(now,Math.max(0,t));nodes.push(source);}
@@ -189,8 +239,12 @@
       if(pan){pan.pan.value=Math.max(-1,Math.min(1,Number(effect.pan)||0));gain.connect(pan);pan.connect(effects);}else gain.connect(effects);
       node.start(start,loop?skip%buffer.duration:skip);node.stop(end);nodes.push(node);
     }
-    w.STA_AUDIO={play,pause,preload,ready:preload,pending:()=>sceneAudioStatus().pending,unlock:()=>{init();ctx.resume().catch(()=>{});},prepareExport,finishExport,seek:t=>{if(playing)return play(t);pause();},setVolumes,get stream(){return dest?.stream;},diagnostics:()=>({state:ctx?.state,musicVolume:volumes.music,effectsVolume:volumes.effects,musicLoaded:stemBuffers.has('music'),nodes:nodes.length})};
+    // Каждая перезагрузка плеера создавала новый AudioContext и не закрывала старый: за долгий сеанс
+    // браузер исчерпывал звуковые устройства. Плеер закрывает контекст при выгрузке ролика.
+    const close=()=>{pause();closed=true;if(ctx&&ownsContext){try{ctx.close().catch(()=>{});}catch{}}ctx=null;};
+    w.STA_AUDIO={close,play,pause,preload,ready:preload,pending:()=>sceneAudioStatus().pending,unlock:()=>{init();ctx?.resume().catch(()=>{});},prepareExport,finishExport,seek:t=>{if(playing)return play(t);pause();},setVolumes,get stream(){return dest?.stream;},diagnostics:()=>({state:ctx?.state,musicVolume:volumes.music,effectsVolume:volumes.effects,musicLoaded:stemBuffers.has('music'),nodes:nodes.length})};
     updateSceneAudio();$('#sceneAudioHint').textContent='Музыка и эффекты добавляются только во вкладке «Аудио». Без выбранной дорожки музыка не звучит.';
-    window.setTimeout(()=>{if(previewWindow()===w){init();preload().catch(e=>console.warn('Audio preload:',e));}},0);
+    // Контекст звука создаётся при первом воспроизведении, а не при каждой загрузке плеера.
+    window.setTimeout(()=>{if(previewWindow()===w)preload().catch(e=>console.warn('Audio preload:',e));},0);
   }
 })();
