@@ -44,12 +44,14 @@ class ScriptPromptTests(unittest.TestCase):
 
         self.assertIn('До финального выбора раскрой конкретный поворот или последствие', story)
         self.assertIn('Не обрывай часть на нераскрытом письме или общем обещании будущей тайны.', story)
-        self.assertIn('До финального вопроса или перехода раскрой конкретный факт, событие или последствие', profile)
-        self.assertIn('Не обрывай часть на нераскрытом письме или общем обещании будущей тайны.', profile)
-        self.assertIn('достоверный факт и его значимое следствие', education)
-        self.assertIn('осмысленный открытый вопрос, вытекающий из уже раскрытого факта', education)
-        self.assertIn('конкретное новое наблюдение, раскрытие или последствие', middle_profile)
-        self.assertIn('а не пустым обещанием будущей тайны', middle_profile)
+        self.assertIn('Первая же фраза ставит зрителя в необычную ситуацию из темы', profile)
+        self.assertIn('а не на общем обещании, что скоро всё изменится', profile)
+        self.assertIn('Рассказчик находится внутри истории', profile)
+        self.assertNotIn('обозначай допущения', profile)
+        self.assertNotIn('правдивого утверждения', profile)
+        self.assertIn('неожиданный достоверный факт', education)
+        self.assertIn('Продолжай ровно с последнего события', middle_profile)
+        self.assertIn('а не обещанием будущей тайны', middle_profile)
 
     def test_profile_preserves_education_tone_and_explain_delivery(self):
         profile = {'category': 'education', 'tone': 'serious', 'delivery': 'explain',
@@ -59,9 +61,9 @@ class ScriptPromptTests(unittest.TestCase):
         self.assertIn('Категория: 🧠 Познавательное объяснение', prompt)
         self.assertIn('Тон: Серьёзный', prompt)
         self.assertIn('Подача: Объяснение явления', prompt)
-        self.assertIn('не выдумывай факты', prompt)
-        self.assertIn('для объяснения — понятные шаги, примеры и вывод', prompt)
-        self.assertIn('Не превращай юмор, добрую историю, объяснение или реальные факты в хоррор либо трагедию.', prompt)
+        self.assertIn('Не выдумывай факты', prompt)
+        self.assertIn('через понятные шаги и примеры к выводу', prompt)
+        self.assertIn('Почему небо голубое', prompt)
 
     def test_kind_and_comedy_profiles_retain_their_genre(self):
         kind = self.build(3, contentProfile={'category': 'kind', 'tone': 'warm', 'delivery': 'hero'})
@@ -71,7 +73,7 @@ class ScriptPromptTests(unittest.TestCase):
         self.assertIn('Без внезапного мрачного финала.', kind)
         self.assertIn('Тон: Смешной', comedy)
         self.assertIn('Не подменяй юмор трагедией.', comedy)
-        self.assertIn('Не превращай юмор', comedy)
+        self.assertIn('не превращай добрую или смешную историю в хоррор', comedy)
 
     def test_interactive_part_three_keeps_viewer_choice_open(self):
         profile = {'category': 'interactive'}
@@ -132,7 +134,8 @@ class ScriptPromptTests(unittest.TestCase):
             'scriptPartPrompt', 'scriptPartGoal1', 'scriptPartGoal2', 'scriptPartGoal3',
             'scriptProfilePartPrompt', 'scriptProfileGoal1', 'scriptProfileGoal2', 'scriptProfileGoal3',
             'scriptInteractiveGoal', 'scriptRefinePrompt',
-        }
+            'ideasProfilePrompt', 'scriptDetailsPrompt', 'contentProfilePrompt', 'contentProfileNoTopic',
+        } | {prompts.profile_key(category) for category in prompts.PROFILE_INSTRUCTIONS if category != 'interactive'}
 
         self.assertEqual(set(prompts._LEGACY_DEFAULTS), expected_keys)
         for key, old_defaults in prompts._LEGACY_DEFAULTS.items():

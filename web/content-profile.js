@@ -2,7 +2,7 @@
 (() => {
   const categories={whatif:'🌀 Что, если…',scifi:'🚀 Научная фантастика',comedy:'😂 Юмор и абсурд',adventure:'🧭 Приключения',education:'🧠 Познавательное объяснение',life:'🏠 Жизненная история',drama:'❤️ Драма и выбор',kind:'✨ Добрая история',fantasy:'🐉 Фэнтези и магия',detective:'🔎 Детектив и загадка',thriller:'⏱️ Триллер и выживание',horror:'👁️ Мистика и хоррор',interactive:'💬 Интерактивная история'};
   const tones={engaging:'Увлекательный',funny:'Смешной',serious:'Серьёзный',warm:'Тёплый',tense:'Тревожный',mixed:'Смешанный'};
-  const delivery={you:'Обращение на «вы»',hero:'История героя',explain:'Объяснение явления'};
+  const delivery={you:'Обращение на «вы» («Вы…»)',me:'От первого лица («Я…»)',hero:'История героя (он/она)',explain:'Объяснение явления'};
   const panel=document.createElement('section');panel.className='studio-guide';
   const select=(id,label,values)=>`<label class="field"><span>${label}</span><select id="${id}">${Object.entries(values).map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select></label>`;
   panel.innerHTML='<b>Направление истории — общее для всех частей</b><div class="studio-toolbar">'+select('contentCategory','Категория',categories)+select('contentTone','Тон',tones)+select('contentDelivery','Подача',delivery)+'</div><label class="field"><span>Тема / что, если…</span><textarea id="contentTopic" rows="2" placeholder="Например: вы умеете останавливать время на одну секунду"></textarea></label><button class="btn btn-primary" id="saveContentProfile">Сохранить направление</button><p id="contentProfileStatus" role="status"></p>';

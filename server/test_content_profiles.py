@@ -17,6 +17,14 @@ class ContentProfileTests(unittest.TestCase):
             self.assertNotIn('мистической истории', prompt)
             self.assertNotIn('смертельно опасное действие', prompt)
 
+    def test_delivery_sets_narration_person_for_ideas(self):
+        s = dict(app.DEFAULT_SETTINGS, contentProfile={'category': 'fantasy', 'delivery': 'me'})
+        prompt = app.build_ideas_prompt(s)
+        self.assertIn('Подача: От первого лица', prompt)
+        self.assertIn('со слова «Я»', prompt)
+        self.assertIn('#1. Текст идеи', prompt)
+        self.assertNotIn('предложи разные темы', prompt)
+
     def test_interactive_endings_and_viewer_choice(self):
         s = dict(app.DEFAULT_SETTINGS, contentProfile={'category': 'interactive'},
                  interactiveFeedback=[{'text': 'Открыть синюю дверь'}])
