@@ -7,6 +7,8 @@
   только итог: «вход выполнен, @имя» или «сессия истекла».
 - Публикация. Задание ждёт агента; агент забирает его через heartbeat, проверяет сессию,
   загружает ролик в YouTube Studio / TikTok Studio и сообщает ссылку или ошибку (со скриншотом).
+  В TikTok агент включает все проверки («Проверки») и публикует только после их окончания.
+- Доступ по умолчанию — открытый: YouTube «Открытый», TikTok «Все».
 - Правило Shorts: ролик длиннее 180 с уходит в YouTube только с согласия обрезать конец
   (обрезает агент, shorts.trim_end). В TikTok всегда уходит полный файл.
 
@@ -46,6 +48,8 @@ MB = 1024 * 1024
 
 YT_PRIVACY = ('private', 'unlisted', 'public')
 TT_PRIVACY = ('everyone', 'friends', 'self')
+YT_DEFAULT_PRIVACY, TT_DEFAULT_PRIVACY = 'public', 'everyone'  # по умолчанию ролик видят все
+TT_CAPTION_MAX = 4000  # столько принимает поле «Описание» в TikTok Studio; агент сверяется со счётчиком на странице
 CONFIRM = ('auto', 'manual')
 COMMANDS = ('login', 'check', 'logout')
 ACCOUNT_STATES = ('none', 'ok', 'expired', 'error')
@@ -358,21 +362,22 @@ def validate(data, meta):
             raise ValueError('Укажите название — без него YouTube не примет ролик')
         if len(title) > 100:
             raise ValueError('Название для YouTube — не длиннее 100 символов')
-        if youtube.get('privacy') not in YT_PRIVACY:
+        privacy = youtube.get('privacy') or YT_DEFAULT_PRIVACY
+        if privacy not in YT_PRIVACY:
             raise ValueError('Выберите доступ для YouTube')
         if meta['width'] > meta['height']:
             raise ValueError('YouTube Shorts принимает только вертикальные или квадратные ролики')
         if not plan['fits'] and not youtube.get('trim'):
             raise ValueError(f'Ролик длится {clock(meta["duration"])}, а YouTube Shorts принимает до {clock(SHORTS_MAX)}. '
                              'Согласитесь обрезать конец или снимите галочку YouTube Shorts.')
-        targets['youtube'] = {**waiting, 'privacy': youtube['privacy'], 'madeForKids': bool(youtube.get('madeForKids')),
+        targets['youtube'] = {**waiting, 'privacy': privacy, 'madeForKids': bool(youtube.get('madeForKids')),
                               'trim': not plan['fits'], 'sendDuration': round(plan['youtube'], 3)}
     if tiktok.get('enabled'):
-        privacy = tiktok.get('privacy') or 'everyone'
+        privacy = tiktok.get('privacy') or TT_DEFAULT_PRIVACY
         if privacy not in TT_PRIVACY:
             raise ValueError('Выберите, кто увидит ролик в TikTok')
         caption = str(tiktok.get('caption') or ' '.join(x for x in (title, description) if x)).strip()
-        targets['tiktok'] = {**waiting, 'privacy': privacy, 'caption': caption[:2200], 'aigc': bool(tiktok.get('aigc', True)),
+        targets['tiktok'] = {**waiting, 'privacy': privacy, 'caption': caption[:TT_CAPTION_MAX], 'aigc': bool(tiktok.get('aigc', True)),
                              'trim': False, 'sendDuration': meta['duration']}  # TikTok: всегда целиком
     return title, description, confirm, targets
 

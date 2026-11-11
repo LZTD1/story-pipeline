@@ -8,10 +8,15 @@
   что сессия жива (нет переадресации на вход). Истекла — сервер узнаёт «войдите заново».
 - Публикация идёт в видимом окне YouTube Studio / TikTok Studio, как если бы вы загружали сами.
   Режим «проверю сам» заполняет всё и ждёт, пока вы нажмёте «Опубликовать».
+- TikTok: агент закрывает окна поверх формы (предложение автопроверок, обучающие подсказки), вставляет
+  описание вместо имени файла, включает все проверки из блока «Проверки» и нажимает «Опубликовать»
+  только после того, как закончится «Идет проверка…». Нашлись замечания — последнее слово за вами.
+- Если публикация упала, рядом с агентом в папке publish-debug остаётся HTML страницы на момент ошибки.
 Сайты меняют верстку: все селекторы собраны в SELECTORS, их можно переопределить файлом
 selectors.json рядом с агентом, не дожидаясь обновления.
 """
 import base64
+import difflib
 import json
 import os
 import re
@@ -69,24 +74,64 @@ SELECTORS = {
         'published': ['ytcp-video-share-dialog', 'ytcp-uploads-still-processing-dialog'],
         'close': ['ytcp-video-share-dialog #close-button', 'ytcp-uploads-still-processing-dialog #close-button', '#close-button'],
     },
+    # Селекторы TikTok сверены с вёрсткой и кодом формы TikTok Studio (страница «Загрузить», ноябрь 2026).
     'tiktok': {
         'fileInput': ['input[type="file"][accept*="video"]', 'input[type="file"]'],
-        'caption': ['.public-DraftEditor-content[contenteditable="true"]', 'div[contenteditable="true"]'],
+        # «Описание»: редактор Draft.js, TikTok сам подставляет в него имя файла.
+        'caption': ['[data-e2e="caption_container"] .public-DraftEditor-content[contenteditable="true"]',
+                    '.public-DraftEditor-content[contenteditable="true"]',
+                    '[data-e2e="caption_container"] [contenteditable="true"]', 'div[contenteditable="true"]'],
+        'captionCount': ['[data-e2e="caption_container"] .word-count'],
         'post': ['button[data-e2e="post_video_button"]'],
-        'confirm': ['div[role="dialog"] button:has-text("Post now")', 'div[role="dialog"] button:has-text("Опубликовать")',
-                    'div[role="dialog"] button:has-text("Post")'],
+        # Карточка файла вверху страницы: идёт загрузка / загружено / загрузка остановилась.
+        'uploadFailed': ['[data-e2e="upload_status_container"] .info-status.fail'],
+        'uploadPercent': ['[data-e2e="upload_status_container"] .info-progress-num'],
+        # Окна поверх формы, которые перехватывают клики. «Включить автоматическую проверку контента?» —
+        # соглашаемся («Включить»); обучающие подсказки react-joyride — «Понятно».
+        'autoCheck': ['.common-modal:has(.modal-form-item) .common-modal-footer button.Button__root--type-primary',
+                      '.common-modal:has(.modal-form-item) .common-modal-footer button:last-child',
+                      '[role="dialog"]:has(.modal-form-item) button.Button__root--type-primary',
+                      '[role="dialog"]:has-text("автоматическую проверку") button:has-text("Включить")',
+                      '[role="dialog"]:has-text("automatic content checks") button:has-text("Turn on")'],
+        'tutorial': ['.react-joyride__tooltip .tutorial-tooltip__footer button',
+                     '.react-joyride__tooltip button.Button__root--type-primary',
+                     '.react-joyride__tooltip button:has-text("Понятно")', '.react-joyride__tooltip button:has-text("Got it")'],
+        'tutorialOverlay': ['.react-joyride__overlay'],
+        # «Проверки»: строка с переключателем каждой проверки (их бывает одна или две) — только CSS,
+        # эти селекторы выполняет сама страница. «Проверку контента» человеком (до 24 часов) агент не трогает.
+        'checkMusic': ['[data-e2e="copyright_container"]'],
+        'checkLite': ['.headline-wrapper:has(.headline-switch):has(+ .status-wrapper .status-checking)'],
+        'checkSwitch': ['.Switch__content', '[role="switch"]', 'input[type="checkbox"]'],
+        # «Продолжить публикацию?» — TikTok спрашивает, если проверка ещё идёт. Агент отвечает «Отмена» и ждёт.
+        # Последний селектор не зависит от языка: в этом окне причины перечислены строками с <br> в начале.
+        'postNow': ['.common-modal button:has-text("Post now")', '.common-modal button:has-text("Опубликовать сейчас")',
+                    '[role="dialog"] button:has-text("Post now")', '[role="dialog"] button:has-text("Опубликовать сейчас")',
+                    '.common-modal-confirm-modal:has(.common-modal-body div > br:first-child) .common-modal-footer button:last-child'],
+        'toast': ['.TUXToastProvider-topOutlet', '.TUXToastProvider-center-outlet', '.TUXToastProvider-bottomOutlet',
+                  '.TUXToastProvider-noticeOutlet'],
+        # «Кто может видеть эту публикацию»: пункты открытого списка идут по порядку — все, друзья, только я.
         'privacyOpen': ['[data-e2e="video_visibility_container"] [role="combobox"]', '[data-e2e="video_visibility_container"] button',
                         '.view-auth-container [role="combobox"]'],
+        'privacyItems': ['.select-option'],
         'privacyOption': ['[role="option"]:has-text("{label}")', '[role="listbox"] :text-is("{label}")'],
-        'privacyLabels': {'everyone': ['Everyone', 'Все'], 'friends': ['Friends', 'Друзья'], 'self': ['Only you', 'Только я', 'Только вы']},
-        'more': ['[data-e2e="advanced_settings_container"] [role="button"]', 'div[role="button"]:has-text("Show more")',
-                 'div[role="button"]:has-text("Показать больше")'],
-        'aigc': ['[data-e2e="aigc_container"] [role="switch"]', '[data-e2e="aigc_container"] input[type="checkbox"]'],
-        'aigcConfirm': ['div[role="dialog"] button:has-text("Turn on")', 'div[role="dialog"] button:has-text("Включить")'],
+        'privacyLabels': {'everyone': ['Everyone', 'Все', 'Followers', 'Подписчики'], 'friends': ['Friends', 'Друзья'],
+                          'self': ['Only you', 'Только я', 'Только вы']},
+        # «Загрузки в высоком качестве» (HD): в TikTok Studio включено всегда, агент только проверяет.
+        'hd': ['[data-e2e="video_visibility_container"] ~ .headline-wrapper .headline-switch .Switch__content'],
+        # «Показать больше»: пока блок свёрнут, метка «Контент, сгенерированный ИИ» скрыта.
+        'collapsed': ['[data-e2e="advanced_settings_container"].collapsed .more-btn',
+                      '[data-e2e="advanced_settings_container"].collapsed'],
+        'more': ['[data-e2e="advanced_settings_container"] .more-btn', '[data-e2e="advanced_settings_container"] [role="button"]',
+                 'div[role="button"]:has-text("Show more")', 'div[role="button"]:has-text("Показать больше")'],
+        'aigc': ['[data-e2e="aigc_container"] .Switch__content', '[data-e2e="aigc_container"] [role="switch"]',
+                 '[data-e2e="aigc_container"] input[type="checkbox"]'],
+        'aigcConfirm': ['.common-modal:has(.modal-bullet) .common-modal-footer button.Button__root--type-primary',
+                        'div[role="dialog"] button:has-text("Turn on")', 'div[role="dialog"] button:has-text("Включить")'],
         'captcha': ['#captcha-verify-container', '.captcha_verify_container', '#captcha_container', '.captcha-verify-container'],
         'cookies': ['tiktok-cookie-banner button:has-text("Decline optional cookies")',
                     'tiktok-cookie-banner button:has-text("Отклонить необязательные")'],
-        'success': ['[data-e2e="post_success"]', 'div:text-matches("(Your video (has been|is being) (posted|uploaded))|(Видео опубликовано)", "i")'],
+        'success': ['[data-e2e="post_success"]',
+                    'div:text-matches("(Your video (has been|is being) (posted|uploaded|published))|(Видео опубликовано)", "i")'],
         'successUrl': ['/tiktokstudio/content'],
         'link': ['a[href*="/video/"]'],
     },
@@ -102,6 +147,16 @@ UPLOAD_TIMEOUT = 90 * 60
 MANUAL_TIMEOUT = 30 * 60
 CAPTCHA_TIMEOUT = 5 * 60
 SHOT_LIMIT = 1536 * 1024
+# Проверки TikTok перед публикацией. Сайт обещает «около 10 минут», сам ждёт результат до 15 минут
+# и при сбое предлагает «Повторить попытку» — поэтому общий запас больше.
+CHECKS_TIMEOUT = 50 * 60
+CHECKS_APPEAR = 6     # столько ждём блок «Проверки» после загрузки файла (у части аккаунтов его нет)
+CHECK_START = 90      # столько ждём, что включённая проверка начнётся
+CHECK_RETRIES = 2     # сколько раз нажимаем «Повторить попытку»
+POST_TIMEOUT = 3 * 60
+POST_RECHECK = 15     # пауза перед повторным «Опубликовать», если TikTok ответил «проверка ещё идёт»
+TT_CAPTION_MAX = 4000  # запасной лимит описания, если счётчик на странице не прочитался
+DEBUG_KEEP = 6        # сколько страниц с ошибками хранить в папке publish-debug
 
 
 def say(text):
@@ -271,6 +326,21 @@ class Browser:
             pass
         return None
 
+    def save_page(self):
+        """HTML страницы на момент ошибки — в папку publish-debug рядом с агентом (на сервер не уходит)."""
+        try:
+            if not self.page or self.page.is_closed():
+                return None
+            folder = HERE / 'publish-debug'
+            folder.mkdir(exist_ok=True)
+            target = folder / f'{self.platform}-{time.strftime("%Y%m%d-%H%M%S")}.html'
+            target.write_text(self.page.content(), encoding='utf-8', errors='replace')
+            for old in sorted(folder.glob('*.html'), key=lambda item: item.stat().st_mtime)[:-DEBUG_KEEP]:
+                old.unlink(missing_ok=True)
+            return target
+        except Exception:  # noqa: BLE001 — копия страницы необязательна
+            return None
+
     def __exit__(self, *exc):
         try:
             if self.ctx:
@@ -293,6 +363,7 @@ class Run:
         self.S = selectors(platform)
         self.site = SITES[platform]
         self.reporter = reporter
+        self.closed = {}  # сколько раз закрывали каждое окно поверх формы
 
     def say(self, message, progress=None):
         if self.reporter:
@@ -326,6 +397,20 @@ class Run:
                 except Exception:  # noqa: BLE001 — фрейм мог исчезнуть, селектор — не подойти
                     continue
         return None
+
+    def find_all(self, key, limit=12):
+        """Все видимые элементы по первому подошедшему селектору (например, пункты открытого списка)."""
+        for frame in list(self.page.frames):
+            for selector in as_list(self.S.get(key, key)):
+                try:
+                    locator = frame.locator(selector)
+                    items = [locator.nth(index) for index in range(min(locator.count(), limit))]
+                    items = [item for item in items if item.is_visible()]
+                except Exception:  # noqa: BLE001
+                    continue
+                if items:
+                    return items
+        return []
 
     def wait(self, key, timeout, error, visible=True, **fmt):
         end = time.time() + timeout
@@ -366,6 +451,7 @@ class Run:
                 banner.click(timeout=3000)
             except Exception:  # noqa: BLE001
                 pass
+        self.dismiss()
         if 'captcha' in self.S and self.find('captcha'):
             self.say(f'{NAMES[self.platform]} показал проверку «я не робот» — пройдите её в окне браузера на ПК')
             end = time.time() + CAPTCHA_TIMEOUT
@@ -375,6 +461,44 @@ class Run:
                     raise Fail('Проверку «я не робот» не прошли за 5 минут')
                 time.sleep(1)
 
+    def dismiss(self):
+        """Закрывает окна, которые сайт показывает поверх формы и которые перехватывают клики.
+
+        TikTok Studio: «Включить автоматическую проверку контента?» (нажимаем «Включить» — проверки и так нужны
+        перед каждой публикацией) и обучающие подсказки («Понятно»). Из-за них клик по полю описания
+        заканчивался ошибкой «Locator.click: Timeout». У YouTube таких окон в SELECTORS нет.
+        """
+        closed = False
+        for key in ('autoCheck', 'tutorial'):
+            for _ in range(4 if key in self.S else 0):  # подсказки идут одна за другой
+                item = self.find(key) if self.closed.get(key, 0) < 8 else None  # не закрывается — больше не трогаем
+                if not item:
+                    break
+                try:
+                    item.click(timeout=3000)
+                except Exception:  # noqa: BLE001 — кнопку может перекрывать соседнее окно
+                    try:
+                        item.evaluate('el => el.click()')
+                    except Exception:  # noqa: BLE001
+                        break
+                self.closed[key] = self.closed.get(key, 0) + 1
+                closed = True
+                time.sleep(0.4)
+        overlay = self.find('tutorialOverlay') if 'tutorialOverlay' in self.S else None
+        try:
+            if overlay and overlay.evaluate("el => getComputedStyle(el).pointerEvents !== 'none'"):
+                # Подсказка не закрылась кнопкой (или кнопка незнакомая): Esc её закрывает,
+                # а если нет — затемнение хотя бы перестаёт перехватывать клики по форме.
+                self.page.keyboard.press('Escape')
+                time.sleep(0.3)
+                overlay = self.find('tutorialOverlay')
+                if overlay:
+                    overlay.evaluate("el => { el.style.pointerEvents = 'none'; }")
+                closed = True
+        except Exception:  # noqa: BLE001
+            pass
+        return closed
+
     def click(self, item):
         self.check()
         try:
@@ -382,6 +506,22 @@ class Run:
         except Exception:  # noqa: BLE001
             pass
         item.click(timeout=15000)
+
+    def tap(self, item):
+        """Клик, который переживает внезапное окно поверх формы: закрыть окно и повторить, в конце — клик из страницы."""
+        self.check()
+        for attempt in range(3):
+            try:
+                item.scroll_into_view_if_needed(timeout=3000)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                item.click(timeout=4000 if attempt < 2 else 8000)
+                return
+            except Exception:  # noqa: BLE001
+                self.check()
+                self.dismiss()
+        item.evaluate('el => el.click()')
 
     def type_into(self, item, text):
         """Поле contenteditable: очистить и вставить текст целиком (без Enter — иначе выберется подсказка хештега)."""
@@ -668,51 +808,507 @@ def tiktok_success(run):
     return marks(run.page.url, as_list(run.S.get('successUrl') or [])) or bool(run.find('success'))
 
 
-def tiktok_privacy(run, privacy):
-    labels = (run.S.get('privacyLabels') or {}).get(privacy) or []
-    opener = run.find('privacyOpen')
-    if not opener or not labels:
-        return False
+def squash(text):
+    return re.sub(r'\s+', ' ', text or '').strip()
+
+
+# Переключатель TikTok Studio — это div.Switch__content с aria-checked и скрытым input внутри.
+SWITCH_JS = """el => {
+  const box = el.matches('[aria-checked]') ? el : (el.querySelector('[aria-checked]') || el.closest('[aria-checked]') || el);
+  const input = el.matches('input') ? el : (box.querySelector('input') || el.querySelector('input'));
+  const root = el.closest('.Switch__root');
+  const aria = box.getAttribute('aria-checked');
+  return {
+    checked: aria !== null ? aria === 'true' : !!(input && input.checked),
+    disabled: box.getAttribute('data-disabled') === 'true' || box.getAttribute('aria-disabled') === 'true'
+      || !!(input && input.disabled) || !!(root && /disabled-true/.test(root.className)),
+  };
+}"""
+
+
+def switch_state(item):
+    """(включён, заблокирован); включён = None, если состояние прочитать не удалось."""
     try:
-        run.click(opener)
+        state = item.evaluate(SWITCH_JS)
+        return bool(state.get('checked')), bool(state.get('disabled'))
+    except Exception:  # noqa: BLE001
+        return None, False
+
+
+def turn_on(run, item, confirm=None):
+    """Включает переключатель и проверяет, что он включился. confirm — кнопка окна, которым сайт переспрашивает."""
+    checked, disabled = switch_state(item)
+    if checked:
+        return True
+    if checked is None or disabled:
+        return False
+    for _ in range(2):
+        run.tap(item)
+        end = time.time() + 2.5
+        while time.time() < end:
+            run.sleep(0.3)
+            if switch_state(item)[0]:
+                return True
+            button = run.find(confirm) if confirm else None
+            if button:
+                run.tap(button)
+                run.sleep(0.4)
+                break
+        if switch_state(item)[0]:
+            return True
+    return False
+
+
+# --- описание --------------------------------------------------------------- #
+# Вставка «как из буфера обмена»: Draft.js сам делит текст на абзацы, клавиша Enter
+# (в TikTok она выбирает подсказку хештега) не нужна. Хештеги из текста TikTok распознаёт сам.
+PASTE_JS = """(el, text) => {
+  const data = new DataTransfer();
+  data.setData('text/plain', text);
+  el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+}"""
+
+
+def clean_caption(text):
+    text = str(text or '').replace('\r\n', '\n').replace('\r', '\n')
+    return re.sub(r'[\x00-\x09\x0b-\x1f\x7f]', ' ', text).strip()
+
+
+def clip(text, limit):
+    """Обрезает по счёту TikTok: эмодзи вне базовой плоскости занимает два символа."""
+    out, used = [], 0
+    for char in text:
+        used += 2 if ord(char) > 0xFFFF else 1
+        if used > limit:
+            break
+        out.append(char)
+    return ''.join(out)
+
+
+def caption_limit(run):
+    """Лимит описания со счётчика под полем («13/4000»)."""
+    numbers = re.findall(r'\d+', run.text('captionCount'))
+    limit = int(numbers[-1]) if len(numbers) >= 2 else 0
+    return limit if limit >= 100 else TT_CAPTION_MAX
+
+
+def caption_text(run, editor=None):
+    editor = editor or run.find('caption')
+    try:
+        return squash(editor.inner_text(timeout=3000)) if editor else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def caption_match(got, want):
+    """exact — в поле ровно наш текст; close — почти (сайт мог оформить его по-своему); no — не тот текст."""
+    if got is None:
+        return 'no'
+    if got == want or got.replace(' ', '') == want.replace(' ', ''):
+        return 'exact'
+    if want and difflib.SequenceMatcher(None, got, want).ratio() >= 0.9:
+        return 'close'
+    return 'no'
+
+
+def tiktok_caption(run, text):
+    """Заменяет подставленное TikTok имя файла своим описанием и проверяет, что в поле именно оно."""
+    want, result, editor = squash(text), 'no', None
+    keyboard = run.page.keyboard
+    for method in ('paste', 'insert', 'type'):
+        run.check()
+        run.dismiss()
+        editor = run.wait('caption', 30, 'TikTok не показал поле «Описание»')
+        try:
+            editor.scroll_into_view_if_needed(timeout=3000)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            editor.click(timeout=5000)
+        except Exception:  # noqa: BLE001 — поверх формы появилось окно
+            run.dismiss()
+            try:
+                editor.click(timeout=5000)
+            except Exception:  # noqa: BLE001
+                try:
+                    editor.focus(timeout=3000)  # фокусу и вводу с клавиатуры окно не мешает
+                except Exception:  # noqa: BLE001
+                    continue
+        keyboard.press('ControlOrMeta+A')
+        keyboard.press('Backspace')
+        run.sleep(0.2)
+        if text:
+            if method == 'paste':
+                try:
+                    editor.evaluate(PASTE_JS, text)
+                except Exception:  # noqa: BLE001
+                    pass
+            elif method == 'insert':
+                keyboard.insert_text(text)
+            else:
+                keyboard.type(text.replace('\n', ' '), delay=5)
+        run.sleep(0.4)
+        result = caption_match(caption_text(run, editor), want)
+        if result == 'exact':
+            break
+    try:
+        editor.evaluate('el => el.blur()')  # закрывает список подсказок хештегов, чтобы он не перекрыл форму
+    except Exception:  # noqa: BLE001
+        pass
+    return result
+
+
+def fill_caption(run, caption, manual, notes):
+    filled = tiktok_caption(run, caption)
+    if filled == 'no' and not manual:
+        raise Fail('Не удалось заполнить «Описание» в TikTok Studio, ролик не опубликован — '
+                   'попробуйте режим «Я — в окне на ПК»')
+    note = {'no': 'Заполните «Описание» вручную: вставить его не удалось.',
+            'close': 'Проверьте «Описание» в TikTok: текст мог вставиться с отличиями.'}.get(filled)
+    if note and note not in notes:
+        notes.append(note)
+
+
+# --- настройки -------------------------------------------------------------- #
+PRIVACY_ORDER = ('everyone', 'friends', 'self')
+
+
+def tiktok_privacy(run, privacy):
+    """«Кто может видеть эту публикацию». True — нужное значение стоит (или стояло сразу)."""
+    names = (run.S.get('privacyLabels') or {}).get(privacy) or []
+    labels = [label.lower() for label in names]
+    opener = run.find('privacyOpen')
+    if not opener:
+        return False
+    if run.text('privacyOpen').lower() in labels:
+        return True
+    try:
+        run.tap(opener)
         run.sleep(0.6)
-        for label in labels:
-            option = run.find('privacyOption', label=label)
-            if option:
-                run.click(option)
-                run.sleep(0.5)
-                current = run.text('privacyOpen')
-                return any(item in current for item in labels) or not current
+        items = run.find_all('privacyItems')
+        option = items[PRIVACY_ORDER.index(privacy)] if len(items) == len(PRIVACY_ORDER) else None
+        for label in names:
+            option = option or run.find('privacyOption', label=label)
+        if not option:
+            run.page.keyboard.press('Escape')
+            return False
+        picked = (option.inner_text(timeout=3000) or '').strip().splitlines()
+        picked = picked[0].strip().lower() if picked else ''
+        run.tap(option)
+        run.sleep(0.5)
+        current = run.text('privacyOpen').lower()
+        return bool(current) and ((bool(picked) and picked in current) or any(label in current for label in labels))
     except Cancelled:
         raise
     except Exception:  # noqa: BLE001
-        pass
-    return False
+        return False
 
 
 def tiktok_aigc(run):
     try:
+        # Блок «Показать больше» свёрнут: переключатель может быть в вёрстке, но скрыт — сначала раскрываем.
+        more = run.find('collapsed') or (None if run.find('aigc') else run.find('more'))
+        if more:
+            run.tap(more)
+            run.sleep(0.6)
         switch = run.find('aigc')
-        if not switch:
-            more = run.find('more')
-            if more:
-                run.click(more)
-                run.sleep(0.6)
-            switch = run.find('aigc')
-        if not switch:
-            return False
-        if not switch.is_checked():
-            run.click(switch)
-            run.sleep(0.5)
-            confirm = run.find('aigcConfirm')
-            if confirm:
-                run.click(confirm)
-                run.sleep(0.3)
-        return True
+        return bool(switch) and turn_on(run, switch, 'aigcConfirm')
     except Cancelled:
         raise
     except Exception:  # noqa: BLE001 — метка необязательна
         return False
+
+
+def tiktok_hd(run):
+    """«Загрузки в высоком качестве». True — включено, False — выключено и включить не дали, None — строки нет."""
+    try:
+        item = run.find('hd')
+        checked = switch_state(item)[0] if item else None
+        if checked is None or checked:
+            return checked
+        return turn_on(run, item)
+    except Cancelled:
+        raise
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# --- загрузка файла --------------------------------------------------------- #
+def tiktok_wait_upload(run):
+    """Ждёт, пока файл загрузится: тогда «Опубликовать» становится активной. True — ролик уже опубликовали в окне сами."""
+    end, started, last = time.time() + UPLOAD_TIMEOUT, time.time(), 0.0
+    while True:
+        run.check()
+        if tiktok_success(run):
+            return True
+        run.guard()
+        if run.find('uploadFailed'):
+            reason = run.text('uploadFailed')
+            raise Fail('TikTok остановил загрузку файла' + (f' («{reason}»)' if reason else '') + ' — нажмите «Повторить»')
+        post = run.find('post')
+        if post and enabled(post):
+            return False
+        if time.time() - last > 15:
+            percent = re.search(r'(\d+(?:[.,]\d+)?)\s*%', run.text('uploadPercent'))
+            if percent:
+                share = min(100.0, float(percent.group(1).replace(',', '.')))
+                run.say(f'Загружаем в TikTok… {share:.0f}%', 0.12 + 0.6 * share / 100)
+            else:
+                run.say(f'Загружаем в TikTok… {int((time.time() - started) // 60)} мин', 0.5)
+            last = time.time()
+        if time.time() > end:
+            raise Fail('Загрузка в TikTok не закончилась за 90 минут')
+        time.sleep(1)
+
+
+# --- проверки перед публикацией --------------------------------------------- #
+# Блок «Проверки»: «Проверка авторских прав на музыку» и «Быстрая проверка контента» (бывает одна из них).
+# У каждой — строка с переключателем и под ней статус: готова / «Идет проверка…» / ошибка / замечания / пройдена.
+# У быстрой проверки все статусы лежат в вёрстке сразу, виден тот, у которого data-show="true".
+CHECKS_JS = r"""sel => {
+  const pick = (root, list) => {
+    for (const css of list || []) {
+      try {
+        const found = [...root.querySelectorAll(css)];
+        if (found.length) return found;
+      } catch (error) { /* селектор не для этой страницы */ }
+    }
+    return [];
+  };
+  const shown = el => {
+    const flag = el.getAttribute('data-show');
+    if (flag !== null) return flag === 'true';
+    return el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  };
+  const clean = text => (text || '').replace(/\s+/g, ' ').trim();
+  const out = [];
+  for (const kind of ['music', 'lite']) {
+    pick(document, sel[kind]).filter(head => head.getClientRects().length > 0).forEach((head, index) => {
+      const mark = kind + (index || '');
+      const box = pick(head, sel.switch)[0] || null;
+      const input = box && (box.matches('input') ? box : box.querySelector('input'));
+      const root = box && box.closest('.Switch__root');
+      let checked = false, disabled = false;
+      if (box) {
+        const aria = box.getAttribute('aria-checked');
+        checked = aria !== null ? aria === 'true' : !!(input && input.checked);
+        disabled = box.getAttribute('data-disabled') === 'true' || box.getAttribute('aria-disabled') === 'true'
+          || !!(input && input.disabled) || !!(root && /disabled-true/.test(root.className));
+        box.setAttribute('data-story-check', mark);
+      }
+      const area = head.nextElementSibling;
+      const results = area && area.matches('.status-wrapper, .copyright')
+        ? [...area.querySelectorAll('.status-result, .tool-tip')] : [];
+      const current = results.find(shown) || null;
+      let state = 'none';
+      if (current) {
+        const cls = current.classList;
+        if (cls.contains('status-checking')) state = 'checking';
+        else if (cls.contains('status-success') || cls.contains('success')) state = 'success';
+        else if (cls.contains('status-warn') || cls.contains('warning')) state = 'warn';
+        else if (cls.contains('status-error')) state = 'error';
+        else if (cls.contains('tool-tip')) state = current.querySelector('.icon-container') ? 'checking' : 'ready';
+        else state = results.filter(el => el.classList.contains('status-ready')).indexOf(current) > 0 ? 'unavailable' : 'ready';
+      }
+      const retry = state === 'error' ? current.querySelector('.text-link') : null;
+      if (retry) retry.setAttribute('data-story-retry', mark);
+      const title = head.querySelector('.headline, .switch-text');
+      out.push({kind, mark, label: clean((title || head).innerText).slice(0, 80), hasSwitch: !!box, checked, disabled,
+                state, retry: !!retry, text: current ? clean(current.innerText).slice(0, 160) : ''});
+    });
+  }
+  return out;
+}"""
+CHECK_NAMES = {'music': 'авторские права на музыку', 'lite': 'быстрая проверка контента'}
+CHECK_STATES = {'checking': 'идёт', 'success': 'пройдена', 'warn': 'есть замечания', 'error': 'ошибка TikTok',
+                'unavailable': 'недоступна', 'off': 'не включилась', 'idle': 'не началась'}
+
+
+def read_checks(run):
+    """Состояние каждой проверки из блока «Проверки» (их одна или две; блока может не быть вовсе)."""
+    arg = {'music': as_list(run.S.get('checkMusic') or []), 'lite': as_list(run.S.get('checkLite') or []),
+           'switch': as_list(run.S.get('checkSwitch') or [])}
+    found = []
+    for frame in list(run.page.frames):
+        try:
+            found.extend(frame.evaluate(CHECKS_JS, arg) or [])
+        except Exception:  # noqa: BLE001 — фрейм мог исчезнуть
+            continue
+    return found
+
+
+def tap_marked(run, attribute, mark):
+    item = run.find(f'[{attribute}="{mark}"]')
+    if item:
+        try:
+            run.tap(item)
+        except Cancelled:
+            raise
+        except Exception:  # noqa: BLE001 — попробуем на следующем круге
+            pass
+
+
+def tiktok_checks(run):
+    """Включает все проверки TikTok и ждёт, пока закончится «Идет проверка…» у каждой.
+
+    Возвращает итог по каждой проверке: success / warn / error / unavailable / off / idle.
+    Пустой список — блока «Проверки» на странице нет. None — пока ждали, ролик опубликовали в окне сами.
+    """
+    started = time.time()
+    end = started + CHECKS_TIMEOUT
+    clicks, clicked, retries, idle = {}, {}, {}, {}
+    seen, calm, last = 0.0, 0, 0.0
+    while True:
+        run.check()
+        if tiktok_success(run):
+            return None
+        run.guard()
+        now = time.time()
+        checks = read_checks(run)
+        if not checks:
+            if now - (seen or started) > (30 if seen else CHECKS_APPEAR):
+                return []
+            time.sleep(0.5)
+            continue
+        seen = now
+        waiting, done = [], []
+        for item in checks:
+            key = item['mark']
+            if item['hasSwitch'] and not item['checked']:
+                idle.pop(key, None)
+                if item['disabled']:  # лимит проверок на сегодня или проверка недоступна аккаунту
+                    done.append({**item, 'state': 'unavailable'})
+                elif clicks.get(key, 0) >= 3 and now - clicked.get(key, 0) > 3:
+                    done.append({**item, 'state': 'off'})
+                else:
+                    if clicks.get(key, 0) < 3 and now - clicked.get(key, 0) > 3:
+                        tap_marked(run, 'data-story-check', key)
+                        clicks[key], clicked[key] = clicks.get(key, 0) + 1, time.time()
+                    waiting.append({**item, 'state': 'checking'})
+            elif item['state'] == 'checking':
+                idle.pop(key, None)
+                waiting.append(item)
+            elif item['state'] in ('success', 'warn', 'unavailable'):
+                done.append(item)
+            elif item['state'] == 'error':
+                if item['retry'] and retries.get(key, 0) < CHECK_RETRIES:
+                    if now - clicked.get(key, 0) > 3:  # «Произошла ошибка. Повторить попытку»
+                        tap_marked(run, 'data-story-retry', key)
+                        retries[key], clicked[key] = retries.get(key, 0) + 1, time.time()
+                    waiting.append({**item, 'state': 'checking'})
+                else:
+                    done.append(item)
+            elif now - idle.setdefault(key, now) > CHECK_START:  # включена, но так и не началась
+                done.append({**item, 'state': 'idle'})
+            else:
+                waiting.append({**item, 'state': 'checking'})
+        if not waiting:
+            calm += 1
+            if calm >= 2:  # статус не «моргнул»: два чтения подряд проверки закончены
+                return done
+        else:
+            calm = 0
+            if now - last > 20:
+                parts = [f'{CHECK_NAMES.get(c["kind"], c["label"])} — {CHECK_STATES.get(c["state"], c["state"])}'
+                         for c in [*waiting, *done]]
+                run.say(f'TikTok проверяет ролик ({"; ".join(parts)}) · {int((now - started) // 60)} мин. '
+                        'Публикуем только после окончания проверки, обычно это до 10 минут', 0.8)
+                last = now
+        if now > end:
+            raise Fail(f'TikTok не закончил проверку ролика за {CHECKS_TIMEOUT // 60} минут — ролик не опубликован, нажмите «Повторить»')
+        time.sleep(1)
+
+
+def checks_report(results):
+    """(замечания TikTok, заметки для итогового сообщения)."""
+    warns, notes = [], []
+    for item in results:
+        name = CHECK_NAMES.get(item['kind'], item['label'])
+        if item['state'] == 'warn':
+            warns.append(f'{name}: {item["text"] or "есть замечания"}')
+        elif item['state'] == 'error':
+            notes.append(f'Проверка «{name}» не выполнена: TikTok ответил ошибкой.')
+        elif item['state'] == 'unavailable':
+            notes.append(f'Проверка «{name}» сейчас недоступна' + (f' («{item["text"]}»)' if item['text'] else '') + '.')
+        elif item['state'] in ('off', 'idle'):
+            notes.append(f'Проверка «{name}» не запустилась.')
+    passed = sum(1 for item in results if item['state'] == 'success')
+    if passed and passed == len(results):
+        notes.insert(0, 'Проверки TikTok пройдены.' if passed > 1 else 'Проверка TikTok пройдена.')
+    elif passed:
+        notes.insert(0, f'Проверок TikTok пройдено: {passed} из {len(results)}.')
+    if warns:
+        notes.append('Замечания TikTok — ' + '; '.join(warns))
+    return warns, notes
+
+
+# --- кнопка «Опубликовать» -------------------------------------------------- #
+CANCEL_JS = """el => {
+  const footer = el.closest('.common-modal-footer') || el.parentElement;
+  const other = footer && [...footer.querySelectorAll('button')].find(button => button !== el);
+  if (other) other.click();
+  return !!other;
+}"""
+
+
+def toast_text(run):
+    """Всплывающее сообщение сайта — например, причина, по которой публикация не прошла."""
+    for item in run.find_all(', '.join(as_list(run.S.get('toast') or [])) or 'toast'):
+        try:
+            text = squash(item.inner_text(timeout=2000))
+        except Exception:  # noqa: BLE001
+            continue
+        if text:
+            return text[:200]
+    return ''
+
+
+def tiktok_post(run):
+    """Нажимает «Опубликовать» и ждёт подтверждения.
+
+    Если TikTok спрашивает «Продолжить публикацию?» — значит, проверка ещё идёт: агент отвечает
+    «Отмена», ждёт окончания проверки и нажимает снова. В обход проверки ролик не публикуется.
+    """
+    deadline = time.time() + CHECKS_TIMEOUT
+    while True:
+        post = run.wait('post', 30, 'Не нашли кнопку «Опубликовать» в TikTok Studio')
+        ready = time.time() + 60
+        while not enabled(post):
+            run.check()
+            if time.time() > ready:
+                raise Fail('Кнопка «Опубликовать» в TikTok Studio неактивна — проверьте форму в режиме «Я — в окне на ПК»')
+            time.sleep(0.5)
+        run.tap(post)
+        end, toast, early = time.time() + POST_TIMEOUT, '', None
+        while not tiktok_success(run):
+            run.check()
+            began = time.time()
+            run.guard()
+            if time.time() - began > 5:  # решали капчу — это время не в счёт
+                end += time.time() - began
+            early = run.find('postNow')
+            if early:
+                break
+            toast = toast_text(run) or toast
+            if time.time() > end:
+                raise Fail('TikTok не подтвердил публикацию за 3 минуты' + (f'. Сообщение сайта: «{toast}»' if toast else '')
+                           + '. Прежде чем повторять, посмотрите в TikTok Studio, не опубликован ли ролик')
+            time.sleep(0.5)
+        if not early:
+            return
+        try:
+            if not early.evaluate(CANCEL_JS):
+                run.page.keyboard.press('Escape')
+        except Exception:  # noqa: BLE001
+            pass
+        if time.time() > deadline:
+            raise Fail(f'TikTok не закончил проверку ролика за {CHECKS_TIMEOUT // 60} минут — ролик не опубликован, нажмите «Повторить»')
+        run.say('TikTok ответил, что проверка ещё идёт — ждём её окончания, в обход проверки не публикуем…', 0.9)
+        began = time.time()
+        if tiktok_checks(run) is None:
+            return
+        if time.time() - began < POST_RECHECK:  # проверку агент не видит, а TikTok её ещё ведёт — спрашиваем не чаще
+            run.sleep(POST_RECHECK)
 
 
 def tiktok(run, task, path):
@@ -722,60 +1318,55 @@ def tiktok(run, task, path):
     name = tiktok_name(run)
     run.say(f'Сессия TikTok действительна{" (" + name + ")" if name else ""} — загружаем ролик целиком…', 0.12)
     field.set_input_files(str(path))
-    editor = run.wait('caption', 180, 'TikTok не открыл форму с описанием')
-    run.type_into(editor, task.get('caption') or '')
+    run.wait('caption', 180, 'TikTok не открыл форму с описанием')
+    manual = task.get('confirm') == 'manual'
     notes = []
+    caption, limit = clean_caption(task.get('caption')), caption_limit(run)
+    if len(caption.encode('utf-16-le')) // 2 > limit:
+        caption = clip(caption, limit).rstrip()
+        notes.append(f'Описание сокращено до {limit} символов — больше TikTok не принимает.')
+    fill_caption(run, caption, manual, notes)
     privacy = task.get('privacy') or 'everyone'
-    if privacy != 'everyone' and not tiktok_privacy(run, privacy):
-        if task.get('confirm') != 'manual':
+    if not tiktok_privacy(run, privacy):
+        if privacy != 'everyone' and not manual:
             raise Fail('Не удалось выбрать «Кто может смотреть» — включите режим «Проверю и опубликую сам»')
-        notes.append('Выберите «Кто может смотреть» вручную.')
+        notes.append('Выберите «Кто может смотреть» вручную.' if manual else
+                     'Не удалось проверить «Кто может смотреть» — осталось значение TikTok по умолчанию.')
     if task.get('aigc') and not tiktok_aigc(run):
         notes.append('Метку «Создано ИИ» поставить не удалось — включите её в TikTok Studio.')
-    end, started, last, posted = time.time() + UPLOAD_TIMEOUT, time.time(), 0.0, False
-    while True:
-        run.check()
-        if tiktok_success(run):
-            posted = True
-            break
-        run.guard()
-        post = run.find('post')
-        if post and enabled(post):
-            break
-        if time.time() - last > 15:
-            run.say(f'Загружаем в TikTok… {int((time.time() - started) // 60)} мин', 0.5)
-            last = time.time()
-        if time.time() > end:
-            raise Fail('Загрузка в TikTok не закончилась за 90 минут')
-        time.sleep(1)
-    manual = task.get('confirm') == 'manual'
+    if tiktok_hd(run) is False:
+        notes.append('«Загрузки в высоком качестве» включить не удалось.')
+    posted = tiktok_wait_upload(run)
+    warns, results = [], []
+    if not posted:
+        if caption_match(caption_text(run), squash(caption)) == 'no':
+            fill_caption(run, caption, manual, notes)  # форма могла перерисоваться после загрузки
+        run.say('Файл загружен — включаем проверки TikTok и ждём их окончания (обычно до 10 минут)…', 0.75)
+        results = tiktok_checks(run)
+        posted = results is None
+        warns, report = checks_report(results or [])
+        notes.extend(report)
     if posted:
         run.say('TikTok уже подтвердил публикацию', 0.98)
         manual = True
-    elif manual:
-        run.say(' '.join(['Всё заполнено — проверьте и нажмите «Опубликовать» в окне на ПК.', *notes]), 0.95)
+    elif manual or warns:
+        lead = ('Всё заполнено, проверки TikTok закончены' if results else 'Всё заполнено') \
+            + ' — проверьте и нажмите «Опубликовать» в окне на ПК.'
+        if not manual:
+            lead = ('TikTok нашёл замечания при проверке, поэтому агент не публикует сам: посмотрите их '
+                    'в окне на ПК и нажмите «Опубликовать» (ждём 30 минут).')
+        run.say(' '.join([lead, *notes]), 0.95)
         end = time.time() + MANUAL_TIMEOUT
         while not tiktok_success(run):
             run.check()
             if time.time() > end:
-                raise Fail('За 30 минут публикацию так и не подтвердили')
+                raise Fail(('' if manual else f'TikTok нашёл замечания при проверке ({"; ".join(warns)}). ')
+                           + 'За 30 минут публикацию так и не подтвердили')
             time.sleep(1)
+        manual = True
     else:
-        run.say('Публикуем в TikTok…', 0.95)
-        run.click(post)
-        end = time.time() + 180
-        while not tiktok_success(run):
-            run.check()
-            run.guard()
-            confirm = run.find('confirm')
-            if confirm:
-                try:
-                    confirm.click(timeout=5000)
-                except Exception:  # noqa: BLE001
-                    pass
-            if time.time() > end:
-                raise Fail('TikTok не подтвердил публикацию за 3 минуты')
-            time.sleep(0.5)
+        run.say('Проверки TikTok закончены — публикуем…' if results else 'Публикуем в TikTok…', 0.95)
+        tiktok_post(run)
     url = TIKTOK_URL + name.lstrip('@') if name else None
     return {'url': url, 'account': name, 'manual': manual, 'note': ' '.join(notes)}
 
@@ -787,7 +1378,7 @@ def publish(api, task, config):
     work = HERE / 'publish-work' / jid
     work.mkdir(parents=True, exist_ok=True)
     shot, result, failure = None, None, None
-    say(f'Публикация в {NAMES[platform]}: {task.get("title") or task.get("caption") or jid}')
+    say(f'Публикация в {NAMES[platform]}: {squash(task.get("title") or task.get("caption") or jid)[:80]}')
     try:
         path, _meta = prepare(api, task, reporter, work)
         with Browser(platform, config) as browser:
@@ -797,6 +1388,9 @@ def publish(api, task, config):
             except Exception as error:
                 if not isinstance(error, Cancelled):
                     shot = browser.screenshot()
+                    saved = browser.save_page()
+                    if saved:
+                        say(f'Страница на момент ошибки сохранена: {saved}')
                 raise
     except Cancelled:
         failure = {'reason': 'cancelled', 'message': 'Отменено'}

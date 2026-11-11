@@ -1,7 +1,8 @@
 """Агент публикации на ПК: сценарии YouTube Studio и TikTok Studio на локальных макетах страниц.
 
 Настоящие сайты здесь не трогаются: проверяется логика агента (сессия, баннер cookies, обрезка Shorts,
-целый файл в TikTok, ручное подтверждение, отчёты серверу).
+целый файл в TikTok, ручное подтверждение, отчёты серверу). Макет TikTok повторяет вёрстку и поведение
+страницы «Загрузить» TikTok Studio: окна поверх формы, описание с именем файла, блок «Проверки».
 """
 import base64
 import json
@@ -81,43 +82,253 @@ q('#done-button').addEventListener('click', async () => {
 q('#close-button').addEventListener('click', () => { q('ytcp-uploads-dialog').hidden = true; q('ytcp-video-share-dialog').hidden = true; });
 </script></body></html>'''
 
-TT_PAGE = '''<!doctype html><html><head><meta charset="utf-8"><style>[hidden]{display:none!important}
-tiktok-cookie-banner{display:block}</style></head><body>
+TT_PAGE = r'''<!doctype html><html><head><meta charset="utf-8"><style>
+[hidden]{display:none!important}
+body{font:14px sans-serif;margin:0;padding:16px 16px 500px}
+tiktok-cookie-banner{display:block}
+.card{border:1px solid #ddd;padding:12px;margin:12px 0}
+.Switch__content{position:relative;display:inline-block;width:36px;height:20px;background:#ccc;border-radius:10px}
+.Switch__content[aria-checked=true]{background:#0be09b}
+.Switch__input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.public-DraftEditor-content{min-height:60px;border:1px solid #ccc;padding:6px;white-space:pre-wrap}
+.status-wrapper .status-result[data-show]{display:none}
+.status-wrapper .status-result[data-show=true]{display:flex}
+.options-form{display:none}.options-form.open{display:block}
+.backdrop{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:2000;display:flex;align-items:center;justify-content:center}
+.common-modal{background:#fff;padding:24px;width:540px}
+.react-joyride__overlay{position:absolute;inset:0;height:3000px;z-index:1001;background:rgba(0,0,0,.5);pointer-events:auto}
+#react-joyride-step-0{position:fixed;right:20px;bottom:20px;z-index:1101;background:#fff;padding:16px}
+.Select__popover{position:absolute;left:16px;background:#fff;border:1px solid #ccc;z-index:900}
+.select-option{padding:6px 12px;cursor:pointer}
+</style></head><body>
 <tiktok-cookie-banner><button id="decline">Decline optional cookies</button><button>Allow all</button></tiktok-cookie-banner>
-<input type="file" accept="video/*" id="file">
-<form id="form" hidden>
-  <div class="public-DraftEditor-content" contenteditable="true"></div>
-  <div data-e2e="video_visibility_container"><div role="combobox" tabindex="0">Everyone</div>
-    <div role="listbox" hidden><div role="option">Everyone</div><div role="option">Friends</div><div role="option">Only you</div></div></div>
-  <div data-e2e="advanced_settings_container"><div role="button">Show more</div></div>
-  <div data-e2e="aigc_container" hidden><div role="switch" aria-checked="false" tabindex="0">AI-generated</div></div>
-  <button type="button" data-e2e="post_video_button" disabled>Post</button>
-</form>
-<div role="dialog" id="aigcDialog" hidden><button type="button">Turn on</button></div>
-<div role="dialog" id="postDialog" hidden><button type="button" id="postNow">Post now</button></div>
+<div class="card"><input type="file" accept="video/*" id="file"></div>
+<div id="form" hidden>
+  <div data-e2e="upload_status_container" class="card">
+    <div class="info-status info" id="upStatus"><span id="upText">0MB/1MB</span></div>
+    <div class="info-progress-num info" id="upNum">0%</div>
+  </div>
+  <div class="card"><div data-e2e="caption_container" class="caption-container">
+    <div class="caption-editor"><div class="DraftEditor-root"><div class="DraftEditor-editorContainer">
+      <div class="notranslate public-DraftEditor-content" contenteditable="true" role="combobox" id="editor"></div>
+    </div></div></div>
+    <div class="word-count"><span id="count">0</span><span>/</span><span id="limit">4000</span></div>
+  </div></div>
+  <div class="card">
+    <div data-e2e="video_visibility_container" class="view-auth-container"><div class="Select__root">
+      <button type="button" role="combobox" aria-haspopup="dialog" class="Select__trigger" id="privacy"><div class="Select__triggerInner"><div id="privacyText">Все</div></div></button>
+    </div></div>
+    <div class="headline-wrapper"><span class="headline">Загрузки в высоком качестве</span><div class="headline-switch" id="hd"></div></div>
+    <div class="status-wrapper"><div class="status-result"><span>HD-разрешение по умолчанию при публикации из TikTok Studio</span></div></div>
+    <div class="options-form" id="options">
+      <div data-e2e="aigc_container" class="container"><span>Контент, сгенерированный ИИ</span><div class="switch" id="aigc"></div></div>
+    </div>
+    <div data-e2e="advanced_settings_container" class="more-collapse collapsed" id="more"><div class="more-btn"><span>Показать больше</span></div></div>
+  </div>
+  <div class="card" id="checks">
+    <div class="copyright-check" id="musicBox" hidden>
+      <div data-e2e="copyright_container" class="switch-wrap"><div class="switch-text"><span class="TUXText">Проверка авторских прав на музыку</span></div><span id="music"></span></div>
+      <div class="status-wrapper" id="musicStatus"></div>
+    </div>
+    <div id="liteBox">
+      <div class="headline-wrapper"><span class="headline">Быстрая проверка контента</span><div class="headline-switch" id="lite"></div></div>
+      <div class="status-wrapper" id="liteStatus">
+        <div data-show="true" class="status-result status-ready"><span>Мы проверим ваш контент на соответствие требованиям ленты «Рекомендации».</span></div>
+        <div data-show="false" class="status-result status-checking"><span class="status-tip">Идет проверка. Это может занять около 10 минут. Проверка более длинных видео может занять больше времени.</span></div>
+        <div data-show="false" class="status-result status-error"><span class="status-tip">Произошла ошибка. Повторите попытку позже.&nbsp;<span class="text-link" id="retry"><span>Повторить попытку</span></span></span></div>
+        <div data-show="false" class="status-result status-warn"><span class="status-tip">На контент могут быть наложены ограничения. <span class="text-link"><span>Подробнее</span></span></span></div>
+        <div data-show="false" class="status-result status-success"><span class="status-tip">Проблем не обнаружено.</span></div>
+        <div data-show="false" class="status-result status-ready"><span>Достигнуто максимальное количество проверок на сегодня. Попробуйте еще раз завтра.</span></div>
+        <div data-show="false" class="status-result status-ready"><span class="status-tip">Эта функция недоступна для аккаунтов государственных организаций.</span></div>
+      </div>
+    </div>
+  </div>
+  <button role="button" type="button" class="Button__root Button__root--type-primary" data-e2e="post_video_button" aria-disabled="true" data-disabled="true" disabled id="post">Опубликовать</button>
+</div>
+<div class="backdrop" id="autoCheck" hidden><div class="TUXModal common-modal common-modal-width--medium" role="dialog" aria-modal="true">
+  <div class="common-modal-close"><div class="common-modal-close-icon" id="autoClose">×</div></div>
+  <div class="common-modal-body"><div class="modal-title">Включить автоматическую проверку контента?</div>
+    <div class="modal-form">
+      <div class="modal-form-item"><label class="item-label"><div class="item-switch"><input type="checkbox" checked></div><span>Проверка авторских прав на музыку</span></label></div>
+      <div class="modal-form-item"><label class="item-label"><div class="item-switch"><input type="checkbox" checked></div><span>Быстрая проверка контента</span></label></div>
+    </div></div>
+  <div class="common-modal-footer"><button type="button" class="Button__root Button__root--type-neutral" id="autoCancel">Отмена</button><button type="button" class="Button__root Button__root--type-primary" id="autoOn">Включить</button></div>
+</div></div>
+<div class="backdrop" id="aigcDialog" hidden><div class="TUXModal common-modal" role="dialog">
+  <div class="common-modal-body"><div class="modal-content"><h2>Маркировка контента, созданного ИИ</h2><div class="modal-bullet"><span>Метку увидят зрители</span></div></div></div>
+  <div class="common-modal-footer"><button type="button" class="Button__root Button__root--type-neutral" id="aigcNo">Не сейчас</button><button type="button" class="Button__root Button__root--type-primary" id="aigcOk">Включить</button></div>
+</div></div>
+<div class="backdrop" id="postDialog" hidden><div class="TUXModal common-modal common-modal-confirm-modal" role="dialog">
+  <div class="common-modal-header">Продолжить публикацию?</div><div class="common-modal-body">Мы все еще проверяем ваше видео на наличие возможных проблем.</div>
+  <div class="common-modal-footer"><button type="button" class="TUXButton TUXButton--secondary" id="postCancel">Отмена</button><button type="button" class="TUXButton TUXButton--primary" id="postNow">Опубликовать сейчас</button></div>
+</div></div>
+<div id="tour" hidden>
+  <div id="react-joyride-step-0"><div class="__floater __floater__open"><div class="react-joyride__tooltip" role="alertdialog"><div class="tutorial-tooltip">
+    <div class="tutorial-tooltip__title" id="tourTitle">Добавлены новые функции редактирования</div>
+    <div class="tutorial-tooltip__footer"><button type="button" class="Button__root Button__root--type-primary" id="tourOk">Понятно</button></div>
+  </div></div></div></div>
+  <div id="react-joyride-portal"><div class="react-joyride__overlay" role="presentation"></div></div>
+</div>
+<div class="Select__popover" id="privacyList" hidden>
+  <div class="select-option"><span>Все</span></div>
+  <div class="select-option"><span><div>Друзья<div>Подписчики, на которых вы подписаны в ответ</div></div></span></div>
+  <div class="select-option"><span>Только я</span></div>
+</div>
 <script>
-const q = s => document.querySelector(s), state = {cookies: 'shown', aigc: false, file: ''};
-const manual = location.search.includes('user=1');
-q('#decline').addEventListener('click', () => { state.cookies = 'declined'; q('tiktok-cookie-banner').remove(); });
-q('#file').addEventListener('change', e => {
-  state.file = e.target.files[0].name; state.size = e.target.files[0].size; q('#form').hidden = false;
-  setTimeout(() => { q('[data-e2e=post_video_button]').disabled = false; if (manual) setTimeout(() => q('[data-e2e=post_video_button]').click(), 800); }, 1200);
+// Макет страницы «Загрузить» TikTok Studio: та же вёрстка и то же поведение, что у настоящей формы.
+// Сценарий задаётся параметрами адреса (см. тесты).
+const q = s => document.querySelector(s), P = new URLSearchParams(location.search);
+const num = (key, fallback) => (P.has(key) ? Number(P.get(key)) : fallback);
+const state = {cookies: 'shown', file: '', size: 0, uploaded: false, uploadedAt: 0, posted: false, aigc: false, aigcAsked: false,
+  autoCheck: P.get('modal') ? 'pending' : 'none', tours: 0, postClicks: 0, postNowShown: 0, pastes: 0};
+const checks = {};
+
+function makeSwitch(holder, checked, disabled, onChange) {
+  holder.innerHTML = '<div class="Switch__root" data-layout="switch-root"><div class="Switch__content" aria-checked="false" data-state="unchecked" data-disabled="false">'
+    + '<span data-part="thumb"></span><input role="switch" type="checkbox" aria-hidden="true" class="Switch__input" style="appearance:none"></div></div>';
+  const root = holder.firstChild, box = root.firstChild, input = box.querySelector('input');
+  const api = {
+    get on() { return box.getAttribute('aria-checked') === 'true'; },
+    set(value) { box.setAttribute('aria-checked', String(value)); box.dataset.state = value ? 'checked' : 'unchecked'; input.checked = value; },
+    lock(value) { root.classList.toggle('Switch__root--disabled-true', value); box.dataset.disabled = String(value); input.disabled = value; },
+  };
+  input.addEventListener('click', event => { event.preventDefault(); if (!input.disabled) setTimeout(() => onChange(!api.on), 0); });
+  api.set(checked); api.lock(disabled);
+  return api;
+}
+
+function makeCheck(kind, holder, render, outcome) {
+  const check = {kind, state: 'ready', attempts: 0, outcome};
+  check.render = () => render(check);
+  check.start = () => {
+    if (!check.sw.on || !state.uploaded || check.state !== 'ready' || outcome === 'never') return;
+    if (outcome === 'limit' || outcome === 'filtered') { check.state = outcome; if (outcome === 'limit') check.sw.lock(true); return check.render(); }
+    check.state = 'checking'; check.render();
+    if (outcome === 'stuck') return;
+    check.timer = setTimeout(() => {
+      check.attempts += 1;
+      check.state = outcome === 'error' ? (check.attempts > 1 ? 'success' : 'error') : outcome;
+      check.render();
+    }, num('check', 1200));
+  };
+  check.sw = makeSwitch(holder, !!P.get('auto'), false, on => {
+    if (outcome === 'dead') return;
+    check.sw.set(on);
+    clearTimeout(check.timer);
+    check.state = 'ready'; check.render();
+    if (on) check.start();
+  });
+  checks[kind] = check;
+  check.render();
+  return check;
+}
+
+const LITE = {ready: 0, checking: 1, error: 2, warn: 3, success: 4, limit: 5, filtered: 6};
+if (P.get('checks') === '0') q('#checks').remove();
+else {
+  makeCheck('lite', q('#lite'), check => { [...q('#liteStatus').children].forEach((el, i) => el.setAttribute('data-show', String(i === LITE[check.state]))); },
+    P.get('lite') || 'success');
+  q('#retry').addEventListener('click', () => { const c = checks.lite; if (c.state === 'error') { c.state = 'ready'; c.render(); c.start(); } });
+  if (P.get('music')) {
+    q('#musicBox').hidden = false;
+    const TEXT = {ready: 'Мы проверим, есть ли в видео запрещенная к использованию музыка.', checking: 'Идет проверка. Это займет около 30 секунд.',
+      warn: 'Обнаружена музыка, защищенная авторским правом.', success: 'Проблем не обнаружено.'};
+    makeCheck('music', q('#music'), check => {
+      q('#musicStatus').innerHTML = '<div class="status-result status-' + check.state + '"><span class="status-tip">' + TEXT[check.state] + '</span></div>';
+    }, P.get('musicres') || 'success');
+  }
+}
+const hd = makeSwitch(q('#hd'), true, true, () => {});
+const aigc = makeSwitch(q('#aigc'), false, false, on => {
+  if (on && !state.aigcAsked) { state.aigcAsked = true; q('#aigcDialog').hidden = false; return; }
+  aigc.set(on); state.aigc = on;
 });
-q('[role=combobox]').addEventListener('click', () => { q('[role=listbox]').hidden = false; });
-document.querySelectorAll('[role=option]').forEach(o => o.addEventListener('click', () => {
-  q('[role=combobox]').textContent = o.textContent; q('[role=listbox]').hidden = true; }));
-q('[data-e2e=advanced_settings_container] [role=button]').addEventListener('click', () => { q('[data-e2e=aigc_container]').hidden = false; });
-q('[role=switch]').addEventListener('click', e => {
-  const on = e.target.getAttribute('aria-checked') !== 'true'; e.target.setAttribute('aria-checked', String(on));
-  if (on) q('#aigcDialog').hidden = false; });
-q('#aigcDialog button').addEventListener('click', () => { state.aigc = true; q('#aigcDialog').hidden = true; });
-const post = async by => {
-  await fetch('/record', {method: 'POST', body: JSON.stringify({site: 'tiktok', by, caption: q('[contenteditable]').innerText,
-    privacy: q('[role=combobox]').textContent, ...state})});
+q('#aigcOk').addEventListener('click', () => { aigc.set(true); state.aigc = true; q('#aigcDialog').hidden = true; });
+q('#aigcNo').addEventListener('click', () => { q('#aigcDialog').hidden = true; });
+q('#more').addEventListener('click', () => { q('#options').classList.add('open'); q('#more').classList.remove('collapsed'); });
+
+q('#decline').addEventListener('click', () => { state.cookies = 'declined'; q('tiktok-cookie-banner').remove(); });
+
+// «Описание»: как Draft.js — понимает вставку из буфера, ввод с клавиатуры и insertText.
+const editor = q('#editor');
+const count = () => { q('#count').textContent = String(editor.innerText.trim().length); };
+editor.addEventListener('input', count);
+editor.addEventListener('paste', event => {
+  event.preventDefault();
+  if (P.get('paste') === '0' || document.activeElement !== editor) return;
+  state.pastes += 1;
+  document.execCommand('insertText', false, event.clipboardData.getData('text/plain'));
+  count();
+});
+
+// «Кто может видеть эту публикацию»
+q('#privacy').addEventListener('click', () => { q('#privacyList').hidden = !q('#privacyList').hidden; });
+document.querySelectorAll('.select-option').forEach(option => option.addEventListener('click', () => {
+  q('#privacyText').textContent = option.innerText.trim().split('\n')[0]; q('#privacyList').hidden = true;
+}));
+
+// Окна поверх формы
+function autoAnswer(answer) {
+  state.autoCheck = answer; q('#autoCheck').hidden = true;
+  if (answer === 'on') Object.values(checks).forEach(check => { check.sw.set(true); check.start(); });
+}
+q('#autoOn').addEventListener('click', () => autoAnswer('on'));
+q('#autoCancel').addEventListener('click', () => autoAnswer('cancel'));
+q('#autoClose').addEventListener('click', () => autoAnswer('cancel'));
+q('#tourOk').addEventListener('click', () => {
+  state.tours += 1; q('#tour').hidden = true;
+  if (state.tours < num('tour', 0)) setTimeout(() => { q('#tourTitle').textContent = 'Предпросмотр на телефоне'; q('#tour').hidden = false; }, 250);
+});
+
+// Загрузка файла
+q('#file').addEventListener('change', event => {
+  const file = event.target.files[0];
+  state.file = file.name; state.size = file.size; q('#form').hidden = false;
+  editor.textContent = file.name.replace(/\.[^.]+$/, ''); count();
+  if (P.get('modal')) setTimeout(() => { q('#autoCheck').hidden = false; }, num('modalAt', 150));
+  if (num('tour', 0)) setTimeout(() => { q('#tour').hidden = false; }, 100);
+  const total = num('up', 1000), began = Date.now();
+  const timer = setInterval(() => {
+    const share = Math.min(1, (Date.now() - began) / total);
+    q('#upNum').textContent = (share * 100).toFixed(2) + '%';
+    if (share < 1) return;
+    clearInterval(timer);
+    if (P.get('upfail')) { q('#upStatus').className = 'info-status fail'; q('#upText').textContent = 'Загрузка остановлена'; return; }
+    q('#upStatus').className = 'info-status success'; q('#upText').textContent = 'Загружено（1MB）'; q('#upNum').hidden = true;
+    state.uploaded = true; state.uploadedAt = Date.now();
+    if (P.get('reset')) { editor.textContent = file.name.replace(/\.[^.]+$/, ''); count(); }
+    const post = q('#post'); post.disabled = false; post.setAttribute('aria-disabled', 'false'); post.dataset.disabled = 'false';
+    Object.values(checks).forEach(check => check.start());
+  }, 50);
+});
+
+// «Опубликовать»: пока идёт проверка, TikTok переспрашивает «Продолжить публикацию?»
+const finished = () => Object.values(checks).every(check => check.state !== 'checking' && !(check.sw.on && check.state === 'ready'));
+async function publish(by, skipped) {
+  if (state.posted) return;
+  state.posted = true;
+  const result = {};
+  Object.values(checks).forEach(check => { result[check.kind] = check.sw.on ? check.state : 'off'; });
+  await fetch('/record', {method: 'POST', body: JSON.stringify({site: 'tiktok', by, skipped: !!skipped, caption: editor.innerText,
+    privacy: q('#privacyText').textContent, hd: hd.on, checks: result, ...state})});
   location.href = '/tiktokstudio/content';
-};
-q('[data-e2e=post_video_button]').addEventListener('click', () => { if (manual) post('user'); else q('#postDialog').hidden = false; });
-q('#postNow').addEventListener('click', () => post('agent'));
+}
+q('#post').addEventListener('click', () => {
+  if (q('#post').disabled) return;
+  state.postClicks += 1;
+  const hidden = P.has('unknown') && Date.now() - state.uploadedAt < num('unknown', 0);
+  const checking = Object.values(checks).some(check => check.state === 'checking');  // как в TikTok: спрашивает, только пока проверка идёт
+  if (checking || hidden) { state.postNowShown += 1; q('#postDialog').hidden = false; return; }
+  publish(P.get('user') ? 'user' : 'agent', false);
+});
+q('#postCancel').addEventListener('click', () => { q('#postDialog').hidden = true; });
+q('#postNow').addEventListener('click', () => publish('agent', true));
+if (P.get('user')) {
+  const timer = setInterval(() => {
+    if (!state.uploaded || !finished() || !Object.values(checks).every(check => check.sw.on)) return;
+    clearInterval(timer); setTimeout(() => q('#post').click(), num('userAt', 600));
+  }, 200);
+}
 </script></body></html>'''
 
 
@@ -337,25 +548,140 @@ class BrowserTests(Base):
         self.assertIn('включите обрезку', failure['message'])
         self.assertEqual(Site.records, [])
 
+    def tiktok(self, query='', **extra):
+        """Публикация на макете TikTok Studio со сценарием из параметров адреса."""
+        self.site('tiktok', upload=self.base + '/tt/upload' + ('?' + query if query else ''))
+        api = Api()
+        result, failure = agent.publish(api, self.task('tiktok', **extra), self.config)
+        return api, result, failure, (Site.records[-1] if Site.records else None)
+
     @unittest.skipUnless(FFMPEG, 'ffmpeg не установлен')
     def test_tiktok_gets_whole_file_and_settings(self):
-        api = Api()
-        result, failure = agent.publish(api, self.task('tiktok'), self.config)
+        caption = 'Продолжение на 300 лайков! 🔥\n\nВторая строка\n#история #кот'
+        api, result, failure, record = self.tiktok(caption=caption)
         self.assertIsNone(failure)
-        record = Site.records[-1]
         self.assertEqual((record['file'], record['size']), ('story.mp4', self.video.stat().st_size))
-        self.assertEqual((record['by'], record['privacy'], record['aigc'], record['cookies']), ('agent', 'Only you', True, 'declined'))
-        self.assertEqual(record['caption'].strip(), 'История #кот')
+        self.assertEqual((record['by'], record['privacy'], record['aigc'], record['cookies']), ('agent', 'Только я', True, 'declined'))
+        self.assertEqual(record['caption'].split(), caption.split(), 'Имя файла заменено описанием целиком')
+        self.assertIn('\n', record['caption'].strip(), 'Абзацы описания сохранены')
+        self.assertTrue(record['hd'], 'Загрузка в высоком качестве включена')
         self.assertEqual((result['account'], result['url'], result['manual']), ('@story', agent.TIKTOK_URL + 'story', False))
         self.assertEqual(api.posts[-1][0], '/api/agent/publish/jtiktok/tiktok/done')
 
     @unittest.skipUnless(FFMPEG, 'ffmpeg не установлен')
+    def test_tiktok_closes_popups_that_blocked_the_caption(self):
+        """Тот самый сбой: окно «Включить автоматическую проверку контента?» и подсказки перехватывали клик по описанию."""
+        api, result, failure, record = self.tiktok('modal=1&tour=2&music=1', privacy='everyone')
+        self.assertIsNone(failure)
+        self.assertEqual((record['autoCheck'], record['tours']), ('on', 2))
+        self.assertEqual(record['caption'].strip(), 'История #кот')
+        self.assertEqual((record['by'], record['skipped'], record['privacy']), ('agent', False, 'Все'))
+
+    @unittest.skipUnless(FFMPEG, 'ffmpeg не установлен')
+    def test_tiktok_turns_on_every_check_and_waits_for_the_result(self):
+        for query, expected in (('', {'lite': 'success'}), ('music=1', {'music': 'success', 'lite': 'success'})):
+            with self.subTest(query=query):
+                Site.records.clear()
+                api, result, failure, record = self.tiktok(query + '&check=2500')
+                self.assertIsNone(failure)
+                self.assertEqual(record['checks'], expected, 'Все проверки включены и закончены до публикации')
+                self.assertEqual((record['skipped'], record['postNowShown'], record['postClicks']), (False, 0, 1))
+                self.assertIn('пройден', result['note'])
+
+    @unittest.skipUnless(FFMPEG, 'ffmpeg не установлен')
+    def test_tiktok_never_posts_around_a_running_check(self):
+        """TikTok ещё ведёт проверку, которой агент не видит: «Продолжить публикацию?» → «Отмена» и новая попытка."""
+        with patch.object(agent, 'POST_RECHECK', 1):
+            api, result, failure, record = self.tiktok('unknown=12000&check=300')
+        self.assertIsNone(failure)
+        self.assertGreaterEqual(record['postNowShown'], 1)
+        self.assertEqual((record['by'], record['skipped']), ('agent', False))
+
+    @unittest.skipUnless(FFMPEG, 'ffmpeg не установлен')
+    def test_tiktok_check_problem_is_left_to_the_user(self):
+        with patch.object(agent, 'MANUAL_TIMEOUT', 4):
+            api, result, failure, record = self.tiktok('lite=warn')
+        self.assertIsNone(result)
+        self.assertIsNone(record, 'С замечаниями TikTok агент сам не публикует')
+        self.assertIn('замечания', failure['message'])
+        self.assertIn('ограничения', failure['message'])
+        Site.records.clear()
+        api, result, failure, record = self.tiktok('lite=warn&user=1&userAt=6000')
+        self.assertIsNone(failure)
+        self.assertEqual((record['by'], result['manual']), ('user', True))
+        self.assertIn('Замечания TikTok', result['note'])
+
+    @unittest.skipUnless(FFMPEG, 'ffmpeg не установлен')
+    def test_tiktok_check_error_is_retried_and_limit_is_reported(self):
+        api, result, failure, record = self.tiktok('lite=error&check=600')
+        self.assertIsNone(failure)
+        self.assertEqual(record['checks'], {'lite': 'success'}, '«Повторить попытку» нажата')
+        Site.records.clear()
+        api, result, failure, record = self.tiktok('lite=limit&music=1')
+        self.assertIsNone(failure)
+        self.assertEqual(record['checks'], {'music': 'success', 'lite': 'limit'})
+        self.assertIn('недоступна', result['note'])
+        self.assertIn('1 из 2', result['note'])
+
+    @unittest.skipUnless(FFMPEG, 'ffmpeg не установлен')
+    def test_tiktok_check_that_cannot_run_does_not_block_publication(self):
+        for outcome, state in (('never', 'ready'), ('dead', 'off')):
+            with self.subTest(outcome=outcome), patch.object(agent, 'CHECK_START', 2):
+                Site.records.clear()
+                api, result, failure, record = self.tiktok(f'lite={outcome}&music=1')
+                self.assertIsNone(failure)
+                self.assertEqual(record['checks'], {'music': 'success', 'lite': state})
+                self.assertIn('не запустилась', result['note'])
+
+    @unittest.skipUnless(FFMPEG, 'ffmpeg не установлен')
+    def test_tiktok_stuck_check_is_not_published(self):
+        with patch.object(agent, 'CHECKS_TIMEOUT', 5):
+            api, result, failure, record = self.tiktok('lite=stuck')
+        self.assertIsNone(record)
+        self.assertIn('не закончил проверку', failure['message'])
+        self.assertTrue(list((self.tmp / 'publish-debug').glob('tiktok-*.html')), 'Страница на момент ошибки сохранена')
+
+    @unittest.skipUnless(FFMPEG, 'ffmpeg не установлен')
+    def test_tiktok_page_without_checks_and_with_automatic_checks(self):
+        with patch.object(agent, 'CHECKS_APPEAR', 1):
+            api, result, failure, record = self.tiktok('checks=0')
+        self.assertIsNone(failure)
+        self.assertEqual((record['by'], record['checks'], result['note']), ('agent', {}, ''))
+        Site.records.clear()
+        api, result, failure, record = self.tiktok('auto=1&music=1')
+        self.assertIsNone(failure)
+        self.assertEqual(record['checks'], {'music': 'success', 'lite': 'success'})
+
+    @unittest.skipUnless(FFMPEG, 'ffmpeg не установлен')
+    def test_tiktok_caption_survives_late_popup_and_form_reset(self):
+        """Окно всплыло позже, вставка из буфера не сработала, а после загрузки форма вернула имя файла."""
+        caption = 'Длинное описание истории про кота\n#кот #история'
+        api, result, failure, record = self.tiktok('modal=1&modalAt=900&paste=0&reset=1&up=1500', caption=caption)
+        self.assertIsNone(failure)
+        self.assertEqual(record['caption'].split(), caption.split())
+        self.assertEqual(record['pastes'], 0)
+
+    @unittest.skipUnless(FFMPEG, 'ffmpeg не установлен')
+    def test_tiktok_long_caption_is_cut_to_the_limit_of_the_page(self):
+        caption = ('слово ' * 900).strip()
+        api, result, failure, record = self.tiktok(caption=caption)
+        self.assertIsNone(failure)
+        self.assertLessEqual(len(record['caption'].strip()), 4000)
+        self.assertTrue(record['caption'].strip().startswith('слово слово'))
+        self.assertIn('сокращено до 4000', result['note'])
+
+    @unittest.skipUnless(FFMPEG, 'ffmpeg не установлен')
+    def test_tiktok_failed_upload_is_reported(self):
+        api, result, failure, record = self.tiktok('upfail=1')
+        self.assertIsNone(record)
+        self.assertIn('остановил загрузку', failure['message'])
+
+    @unittest.skipUnless(FFMPEG, 'ffmpeg не установлен')
     def test_manual_mode_leaves_post_button_to_user(self):
-        self.site('tiktok', upload=self.base + '/tt/upload?user=1')
-        result, failure = agent.publish(Api(), self.task('tiktok', confirm='manual'), self.config)
+        api, result, failure, record = self.tiktok('user=1&music=1', confirm='manual')
         self.assertIsNone(failure)
         self.assertTrue(result['manual'])
-        self.assertEqual(Site.records[-1]['by'], 'user')
+        self.assertEqual((record['by'], record['checks']), ('user', {'music': 'success', 'lite': 'success'}))
 
     @unittest.skipUnless(FFMPEG, 'ffmpeg не установлен')
     def test_expired_session_is_reported_with_screenshot(self):

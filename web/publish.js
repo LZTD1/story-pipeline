@@ -65,7 +65,7 @@
         <h3>Подпись</h3>
         <label class="field"><span>Название · для YouTube до 100 символов</span><input id="pubTitle" maxlength="100" autocomplete="off"></label>
         <label class="field"><span>Описание и хэштеги</span><textarea id="pubDescription" rows="4" maxlength="4800" placeholder="#история #мистика"></textarea></label>
-        <p class="muted tiny">В TikTok подпись — это название и описание вместе (до 2200 символов). В YouTube к описанию автоматически добавится #Shorts.</p>
+        <p class="muted tiny">В TikTok подпись — это название и описание вместе (до 4000 символов). В YouTube к описанию автоматически добавится #Shorts.</p>
       </section>
       <section class="card pub-card pub-platform" data-platform="youtube">
         <header class="pub-platform-head"><label class="pub-check pub-check-lg"><input type="checkbox" id="pubYt"><b>YouTube Shorts</b></label><span class="pub-account" id="pubYtAccount"></span></header>
@@ -81,6 +81,7 @@
         <div class="pub-options" id="pubTtOptions">
           <label class="field"><span>Кто увидит ролик</span><select id="pubTtPrivacy"><option value="everyone">Все</option><option value="friends">Друзья</option><option value="self">Только я</option></select></label>
           <label class="pub-check"><input type="checkbox" id="pubTtAigc"> Метка «Создано ИИ»</label>
+          <p class="muted tiny">Перед публикацией агент включает все проверки TikTok (авторские права на музыку, быстрая проверка контента) и ждёт их окончания — обычно до 10 минут. Если TikTok найдёт замечания, агент не опубликует ролик сам, а оставит решение вам в окне на ПК. Загрузка идёт в высоком качестве (HD).</p>
           <p class="muted tiny">Длинные ролики (больше 10 минут) TikTok принимает не у всех аккаунтов — тогда агент покажет, что ответил сайт.</p>
         </div>
       </section>
@@ -105,8 +106,9 @@
   el('pubTt').checked = prefs.pubTt !== false;
   el('pubYtKids').checked = !!prefs.pubYtKids;
   el('pubTtAigc').checked = prefs.pubTtAigc !== false;
-  el('pubYtPrivacy').value = YT_PRIVACY.includes(prefs.pubYtPrivacy) ? prefs.pubYtPrivacy : 'private';
-  el('pubTtPrivacy').value = TT_PRIVACY.includes(prefs.pubTtPrivacy) ? prefs.pubTtPrivacy : 'self';
+  // По умолчанию ролик видят все: YouTube «Открытый», TikTok «Все». Другой выбор запоминается в браузере.
+  el('pubYtPrivacy').value = YT_PRIVACY.includes(prefs.pubYtPrivacy) ? prefs.pubYtPrivacy : 'public';
+  el('pubTtPrivacy').value = TT_PRIVACY.includes(prefs.pubTtPrivacy) ? prefs.pubTtPrivacy : 'everyone';
 
   // --- источник ролика ------------------------------------------------------------
   /** Готовая сборка этой части: на сервере (ещё не скачана) или на ПК (агент возьмёт файл с диска). */

@@ -186,6 +186,15 @@ class JobTests(Base):
         job = publish.start(7, self.body(uid, youtube={'enabled': False}))  # файл не потерялся
         self.assertEqual(list(job['targets']), ['tiktok'])
 
+    def test_access_is_public_by_default_and_tiktok_caption_fits_the_page_limit(self):
+        self.login('youtube', 'tiktok')
+        body = self.body(self.upload(self.tall), youtube={'privacy': None}, tiktok={'privacy': '', 'caption': 'я' * 5000})
+        job = publish.start(7, body)
+        self.assertEqual((job['targets']['youtube']['privacy'], job['targets']['tiktok']['privacy']), ('public', 'everyone'))
+        self.assertEqual(len(job['targets']['tiktok']['caption']), 4000)
+        with self.assertRaises(ValueError):
+            publish.start(7, self.body(self.upload(self.tall), youtube={'privacy': 'everyone'}))
+
     def test_full_job_trims_only_youtube(self):
         publish.SHORTS_MAX = 4.0
         self.login('youtube', 'tiktok')
