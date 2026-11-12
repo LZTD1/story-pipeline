@@ -107,13 +107,54 @@ class SessionTests(Base):
         self.assertTrue(reply['cancel'])
         self.assertIn('публикация', reply['reason'])
 
+    def test_warmup_yields_only_to_work_for_the_same_browser(self):
+        """Сеанс на сервере не останавливается из-за публикации, которая ждёт ПК, и наоборот."""
+        publish.set_account('tiktok', 'server', state='ok', account='@srv', checkedAt=1, message='')
+        warmup.set_config('tiktok', {'enabled': True, 'where': 'server'})
+        session = warmup.start('tiktok', now=1000)
+        self.assertEqual(warmup.claim('Сервер', now=1001, where='server')['id'], session['id'])
+        waits = lambda where: [{'status': 'running', 'targets': {'youtube': {'status': 'waiting', 'where': where}}}]
+        with patch.object(publish, 'all_jobs', return_value=waits('pc')):
+            self.assertFalse(warmup.progress(session['id'], {}, now=1010)['cancel'])  # публикацию ждёт ПК, сервер свободен
+        with patch.object(publish, 'all_jobs', return_value=waits('server')):
+            reply = warmup.progress(session['id'], {}, now=1020)
+        self.assertTrue(reply['cancel'])
+        self.assertIn('браузер сервера', reply['reason'])
+        warmup.finish(session['id'], {'reason': reply['reason']}, now=1030)
+        # И наоборот: прогрев на ПК не уступает публикации, которая идёт в браузере сервера.
+        self.login('tiktok2')
+        warmup.set_config('tiktok2', {'enabled': True})
+        second = warmup.start('tiktok2', now=2000)
+        warmup.claim('PC', now=2001)
+        with patch.object(publish, 'all_jobs', return_value=waits('server')):
+            self.assertFalse(warmup.progress(second['id'], {}, now=2010)['cancel'])
+
+    def test_login_and_check_commands_have_priority(self):
+        """«Войти» / «Проверить» / «Перенести на сервер» не ждут конца сеанса: прогрев уступает браузер."""
+        warmup.set_config('tiktok', {'enabled': True})
+        self.login()
+        self.login('youtube')
+        session = warmup.start('tiktok', now=time.time())
+        warmup.claim('PC')
+        publish.set_account('youtube', 'server', state='ok', account='Канал', checkedAt=1, message='')
+        publish.request_command('youtube', 'check', where='server')   # ждёт браузер сервера — ПК это не касается
+        self.assertFalse(warmup.progress(session['id'], {})['cancel'])
+        publish.request_command('youtube', 'check')                   # ждёт ПК, а он занят прогревом
+        reply = warmup.progress(session['id'], {})
+        self.assertTrue(reply['cancel'])
+        self.assertIn('проверка аккаунта', reply['reason'])
+        self.assertEqual(warmup.finish(session['id'], {'reason': reply['reason']})['status'], 'done')
+        self.assertEqual(publish.claim('PC')['kind'], 'check')        # освободившийся ПК сразу берёт команду
+
     def test_lost_agent_and_expired_login(self):
         warmup.set_config('tiktok', {'enabled': True})
         self.login()
         session = warmup.start('tiktok', now=1000)
         warmup.claim('PC', now=1000)
         warmup.tick(now=1000 + warmup.LEASE + 5)
-        self.assertEqual(warmup.status(now=1200)['accounts']['tiktok']['sessions'][0]['status'], 'error')
+        lost = warmup.status(now=1200)['accounts']['tiktok']['sessions'][0]
+        self.assertEqual(lost['status'], 'error')
+        self.assertIn('Компьютер перестал отвечать', lost['message'])
         session = warmup.start('tiktok', now=2000)
         warmup.claim('PC', now=2000)
         warmup.finish(session['id'], {'reason': 'login', 'message': 'нет входа'}, failed=True, now=2010)

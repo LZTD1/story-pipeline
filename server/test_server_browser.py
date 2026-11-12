@@ -127,6 +127,33 @@ class ServerTargetTests(Base):
         with self.assertRaisesRegex(ValueError, 'уже идёт'):
             warmup.start('tiktok')
 
+    def test_server_reports_use_the_same_answers_as_the_agent_api(self):
+        """Сеанс уже не актуален — браузер сервера получает 404, как агент по HTTP, и останавливается."""
+        import urllib.error
+        api = server_browser.LocalApi()
+        for path in ('/api/agent/warmup/' + 'a' * 24 + '/progress', '/api/agent/publish/' + 'b' * 24 + '/tiktok/progress',
+                     '/api/agent/publish/command/' + 'c' * 16, '/api/agent/unknown'):
+            with self.subTest(path=path), self.assertRaises(urllib.error.HTTPError) as caught:
+                api.json('POST', path, {})
+            self.assertEqual(caught.exception.code, 404)
+        reporter = agent.Reporter(api, '/api/agent/warmup/' + 'a' * 24 + '/progress', 3600)
+        self.addCleanup(reporter.close)
+        reporter.ping()
+        self.assertTrue(reporter.cancelled)
+        with patch.object(agent.time, 'sleep') as pause:
+            self.assertIsNone(reporter.post('/api/agent/warmup/' + 'a' * 24 + '/done', {}))
+        pause.assert_not_called()  # итог никому не нужен — без пяти повторов с паузами
+
+    def test_lost_server_browser_is_named_in_the_session(self):
+        publish.set_account('tiktok', 'server', state='ok', account='@srv', checkedAt=1, message='')
+        warmup.set_config('tiktok', {'enabled': True, 'where': 'server'})
+        warmup.start('tiktok', now=1000)
+        warmup.claim('Сервер', now=1000, where='server')
+        warmup.tick(now=1000 + warmup.LEASE + 5)
+        lost = warmup.status(now=1200)['accounts']['tiktok']['sessions'][0]
+        self.assertEqual(lost['status'], 'error')
+        self.assertIn('Браузер сервера перестал отвечать', lost['message'])
+
     def test_missing_browser_fails_the_task_with_instructions(self):
         publish.set_account('tiktok', 'server', state='ok', account='@srv', checkedAt=1, message='')
         warmup.set_config('tiktok', {'enabled': True, 'where': 'server'})

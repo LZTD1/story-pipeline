@@ -500,7 +500,7 @@ def call_terra(messages: list[dict], *, temperature: float, max_tokens: int, sys
     messages = fresh_generation_messages(messages)
     key = s["clodexApiKey"]
     if not key:
-        raise UpstreamError(401, "Не задан CLODEX_API_KEY (вкладка «Настройки» или переменная окружения)")
+        raise UpstreamError(401, "Не задан CLODEX_API_KEY («Настройки» → «Сервис» или переменная окружения)")
     msgs = ([{"role": "system", "content": system}] if system else []) + messages
     data = _post(
         f"{CLODEX_BASE}/chat/completions",
@@ -596,7 +596,7 @@ def call_fish_tts(text: str, voice_id: str, model: str) -> bytes:
     s = get_settings()
     key = s["fishApiKey"]
     if not key:
-        raise UpstreamError(401, "Не задан API_FISH (вкладка «Настройки» или переменная окружения)")
+        raise UpstreamError(401, "Не задан API_FISH («Настройки» → «Озвучка» или переменная окружения)")
     body = {"text": text, "reference_id": voice_reference(voice_id), "format": "mp3"}
     headers = {
         "Authorization": f"Bearer {key}",
@@ -1333,7 +1333,7 @@ class Handler(BaseHTTPRequestHandler):
     # Статика страницы входа должна быть доступна до авторизации.
     PUBLIC_PATHS = ("/login", "/styles.css", "/favicon.ico", "/api/login", "/api/logout")
     # Адреса страниц приложения (History API): все отдают index.html, роутинг — в браузере.
-    APP_ROUTE = re.compile(r"/(?:projects|settings|p/\d+(?:/[a-z-]+)?)/?")
+    APP_ROUTE = re.compile(r"/(?:projects|settings(?:/[a-z-]+)?|p/\d+(?:/[a-z-]+)?)/?")
     # /api/agent/* работают по ключу компьютера, кроме этих двух — их вызывает страница приложения.
     AGENT_SESSION_PATHS = ("/api/agent/status", "/api/agent/token")
 
@@ -2265,7 +2265,7 @@ class Handler(BaseHTTPRequestHandler):
                     value = _limit_int(patch[key])
                     if value is None or not lo <= value <= hi:
                         shown = 'поле пустое' if patch[key] in ('', None) else f'сейчас {patch[key]}'
-                        return self.fail(400, f'«{label}» (Настройки → «Анимация · ограничения и повторы»): '
+                        return self.fail(400, f'«{label}» («Настройки» → «Сервис» → «Анимация · ограничения и повторы»): '
                                               f'нужно целое число от {lo} до {hi}, {shown}')
                     patch[key] = value
             if patch.get('sceneMinCount', s['sceneMinCount']) > patch.get('sceneMaxCount', s['sceneMaxCount']):

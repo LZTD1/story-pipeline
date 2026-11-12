@@ -256,7 +256,9 @@ def tick(now=None):
                                if session.get('where') == 'server' else 'Компьютер так и не взял прогрев — он был не в сети или занят')
                 changed = True
             elif session['status'] == 'running' and now - (session.get('leaseAt') or now) > LEASE:
-                session.update(status='error', finishedAt=now, message='Компьютер перестал отвечать во время прогрева')
+                session.update(status='error', finishedAt=now,
+                               message='Браузер сервера перестал отвечать во время прогрева (сервер могли перезапустить)'
+                               if session.get('where') == 'server' else 'Компьютер перестал отвечать во время прогрева')
                 changed = True
             elif session['status'] == 'running' and now > (session.get('until') or now) + GRACE:
                 session.update(status='done', finishedAt=now, message='Время прогрева вышло')
@@ -320,16 +322,26 @@ def _stats(session, data):
 
 
 def stop_reason(data, session, now):
-    """Почему агенту пора остановиться (None — продолжать)."""
+    """Почему агенту пора остановиться (None — продолжать).
+
+    Прогрев уступает только тому, что ждёт этот же браузер: сеанс на сервере не останавливается из-за
+    публикации, которая ждёт ПК (сервер её всё равно не возьмёт), и наоборот."""
     if session.get('stopRequested'):
         return session.get('stopReason') or 'Остановлено'
     if not data['accounts'][session['channel']]['enabled']:
         return 'Прогрев выключен'
     if now >= (session.get('until') or now):
         return 'Время вышло (автоотключение)'
-    if any(job.get('status') == 'running' and any(t.get('status') == 'waiting' for t in job['targets'].values())
+    where = session.get('where') or 'pc'
+    place = 'браузер сервера' if where == 'server' else 'компьютер'
+    if any(job.get('status') == 'running' and any(t.get('status') == 'waiting' and (t.get('where') or 'pc') == where
+                                                  for t in job['targets'].values())
            for job in publish.all_jobs()):
-        return 'Ждёт публикация — прогрев уступил ей компьютер'
+        return f'Ждёт публикация — прогрев уступил ей {place}'
+    # Вход, проверка или перенос сессии, которые вы запустили, тоже важнее: иначе команда ждала бы конца
+    # сеанса и истекла («… не взял команду»), хотя браузер просто занят прогревом.
+    if publish.waiting_command(where, now):
+        return f'Ждёт вход или проверка аккаунта — прогрев уступил им {place}'
     return None
 
 

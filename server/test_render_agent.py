@@ -247,6 +247,94 @@ class AgentHubTests(AgentCase):
         self.assertEqual((job['status'], job['message']), ('error', 'Ошибка на компьютере: Нет FFmpeg'))
 
 
+class SelfUpdateTests(AgentCase):
+    """Самообновление агента: версия установленного агента обязана совпасть с версией сервера,
+    иначе агент обновляется по кругу («Агент обновлён до версии сервера, перезапуск…» без конца)."""
+
+    def install(self, folder):
+        with zipfile.ZipFile(BytesIO(agent_hub.package('http://server:8760'))) as archive:
+            archive.extractall(folder)
+
+    def test_installed_agent_reports_the_version_of_the_server(self):
+        import render_agent
+        self.assertIs(agent_hub.AGENT_FILES, render_agent.FILES)  # один список файлов на сервер и на агента
+        folder = Path(self.tmp.name) / 'pc'
+        self.install(folder)
+        for name in render_agent.FILES:
+            self.assertTrue((folder / name).is_file(), f'{name} входит в версию, значит должен быть в архиве агента')
+        with patch.object(render_agent, 'HERE', folder):
+            self.assertEqual(render_agent.version(), agent_hub.agent_version())
+        # Сервер отдаёт такому агенту задание сразу, без «сначала обновись».
+        jid = self.job()
+        with patch.object(render_agent, 'HERE', folder):
+            reply = agent_hub.heartbeat({'name': 'PC', 'protocol': agent_hub.PROTOCOL, 'version': render_agent.version()})
+        self.assertEqual(reply['job']['id'], jid)
+
+    def test_update_replaces_only_changed_files_and_restarts_once(self):
+        import render_agent
+        folder = Path(self.tmp.name) / 'pc'
+        self.install(folder)
+        (folder / 'agent.json').write_text('{"server": "http://mine", "token": "mine"}')
+        (folder / 'shorts.py').write_text('# старая версия\n')
+        bat = folder / 'start-agent.bat'
+        os.utime(bat, (1000, 1000))
+        api = MagicMock()
+        api.call.return_value = agent_hub.package('http://server:8760')
+        target = agent_hub.agent_version()
+        with patch.object(render_agent, 'HERE', folder), patch.object(render_agent, 'UPDATE_STATE', folder / 'update-state.json'):
+            self.assertNotEqual(render_agent.version(), target)
+            self.assertFalse(render_agent.update_stuck(target))
+            with self.assertRaises(SystemExit) as stop:
+                render_agent.self_update(api, target)
+            self.assertEqual(stop.exception.code, render_agent.UPDATE_EXIT)
+            self.assertEqual(render_agent.version(), target)  # после перезапуска обновляться больше не нужно
+            # start-agent.bat выполняется в эту минуту: одинаковый файл не переписывается; настройки ПК не трогаются.
+            self.assertEqual(bat.stat().st_mtime, 1000)
+            self.assertEqual(json.loads((folder / 'agent.json').read_text())['token'], 'mine')
+            # Предохранитель: если версии всё же не совпали, второе обновление до той же версии сразу не начинается.
+            self.assertTrue(render_agent.update_stuck(target))
+            self.assertFalse(render_agent.update_stuck('другая-версия'))
+            self.assertFalse(render_agent.update_stuck(target, now=time.time() + render_agent.UPDATE_RETRY + 1))
+
+    def test_agent_does_not_update_in_a_loop_when_versions_never_match(self):
+        """Агент, чья версия не совпадает с сервером и после обновления, не уходит в бесконечный перезапуск."""
+        import render_agent
+        folder = Path(self.tmp.name) / 'pc'
+        self.install(folder)
+        beats = []
+
+        class Api:
+            server = 'http://server:8760'
+
+            def __init__(self, *args):
+                pass
+
+            def json(self, method, path, body=None, **options):
+                beats.append(body.get('version'))
+                if len(beats) > 2:
+                    raise KeyboardInterrupt  # тест: останавливаем агента после трёх обращений
+                return {'ok': True, 'agentVersion': 'never-matches', 'job': None}
+
+            def call(self, method, path, **options):
+                return agent_hub.package('http://server:8760')
+
+        patches = [patch.object(render_agent, 'HERE', folder), patch.object(render_agent, 'CONFIG', folder / 'agent.json'),
+                   patch.object(render_agent, 'JOBS', folder / 'jobs'), patch.object(render_agent, 'UPDATE_STATE', folder / 'update-state.json'),
+                   patch.object(render_agent, 'Api', Api), patch.object(render_agent, 'browser_ready', return_value=None),
+                   patch.object(render_agent, 'say'), patch.object(render_agent.time, 'sleep'),
+                   patch.object(render_agent.shutil, 'which', return_value='ffmpeg')]
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        with self.assertRaises(SystemExit) as first:   # первый запуск: версии разные — обновляемся
+            render_agent.main()
+        self.assertEqual(first.exception.code, render_agent.UPDATE_EXIT)
+        beats.clear()
+        with self.assertRaises(KeyboardInterrupt):     # после перезапуска: версии снова разные — ждём, а не обновляемся
+            render_agent.main()
+        self.assertEqual(len(beats), 3)
+
+
 class RoutesTests(AgentCase):
     def setUp(self):
         super().setUp()
@@ -320,10 +408,14 @@ class RoutesTests(AgentCase):
         self.assertEqual((response.status, response.getheader('Location')), (302, '/login?next=%2Fp%2F3%2Fanimation%3Fpart%3D2'))
         self.assertEqual(self.request('GET', '/server/app.py')[0].getheader('Location'), '/login')
         cookie = {'Cookie': f'{auth.SESSION_COOKIE}={auth.make_token()}'}
-        for path in ('/projects', '/settings', '/p/3', '/p/3/animation', '/p/12/music/'):
+        # У каждого раздела настроек свой адрес: /settings/service, /voice, /computer, /accounts.
+        for path in ('/projects', '/settings', '/settings/accounts', '/settings/computer/', '/p/3', '/p/3/animation', '/p/12/music/'):
             response, payload = self.request('GET', path, headers=cookie)
             self.assertEqual(response.status, 200, path)
             self.assertIn(b'id="app"', payload)
+        response, _ = self.request('GET', '/settings/accounts')
+        self.assertEqual(response.getheader('Location'), '/login?next=%2Fsettings%2Faccounts')
+        self.assertEqual(self.request('GET', '/settings/accounts/extra', headers=cookie)[0].status, 404)
         self.assertEqual(self.request('GET', '/p/3/../../server/app.py', headers=cookie)[0].status, 404)
 
 

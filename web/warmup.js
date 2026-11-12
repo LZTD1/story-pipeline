@@ -1,7 +1,8 @@
 'use strict';
-/* «Настройки» → «Прогрев TikTok»: агент на ПК листает ленту «Для вас» как обычный зритель.
-   У каждого аккаунта TikTok — выключатель, автоотключение, расписание (1–3 раза в сутки) и правила
-   просмотра. Изменения сохраняются сразу; сеанс идёт на ПК в профиле браузера этого аккаунта. */
+/* «Настройки» → «Аккаунты» → «Прогрев TikTok»: браузер ПК (агент) или браузер сервера листает ленту
+   «Для вас» как обычный зритель. У каждого аккаунта TikTok — где прогревать, выключатель, автоотключение,
+   расписание (1–3 раза в сутки) и правила просмотра. Изменения сохраняются сразу; сеанс идёт в профиле
+   браузера этого аккаунта — на ПК или на сервере (сессию на сервер один раз переносят с ПК). */
 (() => {
   const card = document.querySelector('#warmupCard');
   if (!card) return;
@@ -28,7 +29,7 @@
       <span class="warm-agent" id="warmAgent"></span>
     </div>
     <div id="warmBody"></div>
-    <p class="muted tiny warm-risk">Прогрев идёт в профиле браузера этого аккаунта — на ПК (агент должен быть включён) или на сервере (сессию один раз переносят с ПК, дальше ПК не нужен). Публикация важнее: если она ждёт, прогрев уступает ей компьютер. Автоматизация может противоречить правилам TikTok — держите умеренные настройки и длительность.</p>`;
+    <p class="muted tiny warm-risk">Прогрев идёт в профиле браузера этого аккаунта — на ПК (агент должен быть включён) или на сервере (сессию один раз переносят с ПК, дальше ПК не нужен). Публикация, вход и проверка аккаунта важнее: если они ждут тот же браузер, прогрев уступает его и сеанс завершается. Автоматизация может противоречить правилам TikTok — держите умеренные настройки и длительность.</p>`;
   const body = card.querySelector('#warmBody');
 
   function rulesHtml(rules) {
@@ -68,13 +69,27 @@
       <span class="warm-state">${STATUS[s.status] || esc(s.status)}</span><span class="muted">${esc(s.message || '')}</span></div>`).join('')}</div>`;
   }
 
+  /** Кто выполняет прогрев этого аккаунта и готов ли он: агент на ПК или браузер сервера. */
+  function placeHtml(where) {
+    if (where === 'server') {
+      const server = window.runtimeState?.()?.server;
+      const link = '<small class="muted"><a href="/settings/service" data-route data-scroll="runtimeServerCard">«Сервис» → «Браузер на сервере»</a></small>';
+      if (!server) return '<span class="pub-chip none">браузер сервера: проверяем…</span>';
+      if (server.status === 'error') return `<span class="pub-chip err">браузер сервера не готов</span> ${link}`;
+      if (['installing', 'checking'].includes(server.status)) return '<span class="pub-chip run">браузер сервера готовится…</span>';
+      return `<span class="pub-chip ok">браузер сервера готов</span> <small class="muted">${server.runner?.busy ? 'сейчас занят другим заданием — прогрев начнётся после него'
+        : server.chrome ? 'ПК для прогрева не нужен' : 'без Google Chrome ролики TikTok могут не воспроизводиться'}</small>`;
+    }
+    const agent = st.data?.agent;
+    return !agent ? '<span class="pub-chip none">проверяем…</span>'
+      : agent.online ? `<span class="pub-chip ok">ПК в сети</span> <small class="muted">${esc(agent.name || '')}</small>`
+      : '<span class="pub-chip err">ПК не в сети</span> <small class="muted">запустите агента: <a href="/settings/computer" data-route>раздел «Компьютер»</a></small>';
+  }
+
   function render() {
     card.querySelectorAll('[data-warm-channel]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.warmChannel === st.channel)));
-    const agent = st.data?.agent;
-    card.querySelector('#warmAgent').innerHTML = !agent ? '<span class="pub-chip none">проверяем…</span>'
-      : agent.online ? `<span class="pub-chip ok">ПК в сети</span> <small class="muted">${esc(agent.name || '')}</small>`
-      : '<span class="pub-chip err">ПК не в сети</span> <small class="muted">запустите агента: «Настройки» → «Компьютер»</small>';
     const item = info();
+    card.querySelector('#warmAgent').innerHTML = placeHtml(item?.config?.where === 'server' ? 'server' : 'pc');
     if (!item) { body.innerHTML = '<p class="muted tiny">Загрузка…</p>'; return; }
     const config = item.config, login = item.login || {}, active = item.active;
     // Пока пользователь вводит значение в поле, не перерисовываем карточку под ним.
@@ -87,6 +102,9 @@
     const loggedIn = (where === 'server' ? remote.state : login.state) === 'ok';
     const n = st.channel === 'tiktok2' ? 2 : 1, agentOnline = !!st.data?.agent?.online;
     const transferring = item.pcCommand?.type === 'transfer' || remote.command;
+    // Почему «Запустить сейчас» недоступна — словами, а не просто серой кнопкой.
+    const blocked = !config.enabled ? 'Чтобы запустить сеанс, включите автопрогрев.'
+      : loggedIn ? '' : where === 'server' ? `Чтобы запустить сеанс, перенесите сессию TikTok ${n} на сервер.` : `Чтобы запустить сеанс, войдите в TikTok ${n} на ПК.`;
     const pcLine = login.state === 'ok' ? `<span class="pub-dot ok"></span> ПК: <b>${esc(login.account || 'вход выполнен')}</b>`
       : `<span class="pub-chip ${esc(login.state || 'none')}">ПК: вход не выполнен</span> <span class="muted tiny">Войдите в TikTok ${n} в карточке «Аккаунты YouTube и TikTok» выше.</span>`;
     const serverLine = remote.state === 'ok' ? `<span class="pub-dot ok"></span> Сервер: <b>${esc(remote.account || 'сессия есть')}</b>`
@@ -108,7 +126,8 @@
         <div class="warm-line">
           <label class="field warm-num"><span>Автоотключение через, мин</span><input type="number" min="5" max="240" step="5" data-warm="duration" value="${config.duration}"></label>
           ${active ? `<button type="button" class="btn btn-ghost" data-warm-action="stop">Остановить прогрев</button>`
-            : `<button type="button" class="btn btn-primary" data-warm-action="start"${config.enabled && loggedIn ? '' : ' disabled'}>Запустить сейчас на ${config.duration} мин</button>`}
+            : `<button type="button" class="btn btn-primary" data-warm-action="start"${blocked ? ' disabled' : ''}>Запустить сейчас на ${config.duration} мин</button>`}
+          ${!active && blocked ? `<span class="muted tiny warm-blocked">${blocked}</span>` : ''}
         </div>
         <div class="warm-live">${activeHtml(active, config)}</div>
         <div class="warm-schedule">
@@ -207,6 +226,7 @@
     st.timer = setTimeout(async () => { if (S.tab === 'settings') await load(); poll(); }, visible && busy ? 3000 : 15000);
   }
   window.addEventListener('popstate', () => { if (S.tab === 'settings') load(); });
+  window.addEventListener('runtime-status', () => { if (S.tab === 'settings') render(); });
   const observer = new MutationObserver(() => { if (S.tab === 'settings') { load(); poll(); } });
   observer.observe(document.querySelector('.tab[data-tab="settings"]'), { attributes: true, attributeFilter: ['class'] });
   load().then(poll);

@@ -17,6 +17,7 @@ import subprocess
 import threading
 import time
 import traceback
+import urllib.error
 
 import browser_runtime
 import publish
@@ -33,7 +34,14 @@ class LocalApi:
     server, key = 'local', ''
 
     def json(self, method, path, body, timeout=20):
-        body = body if isinstance(body, dict) else {}
+        """Те же ответы, что у HTTP-маршрутов агента: «задание уже не актуально» — это 404, а не сбой сети.
+        Иначе отчёты (publish_agent.Reporter) не увидели бы отмену и повторяли бы итог, которого никто не ждёт."""
+        try:
+            return self._route(path, body if isinstance(body, dict) else {})
+        except (FileNotFoundError, ValueError) as error:
+            raise urllib.error.HTTPError(path, 404, str(error) or 'Задание уже не актуально', None, None) from error
+
+    def _route(self, path, body):
         command = re.fullmatch(r'/api/agent/publish/command/([a-f0-9]{16})', path)
         if command:
             return publish.command_report(command[1], body)

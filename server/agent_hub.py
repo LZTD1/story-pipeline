@@ -17,12 +17,15 @@ import time
 import zipfile
 from pathlib import Path
 
+import render_agent
 import video_export as video
 
 PROTOCOL = 1
 SERVER_DIR = Path(__file__).resolve().parent
 TOKEN_PATH = SERVER_DIR / 'render_agent.json'
-AGENT_FILES = ('render_agent.py', 'video_export.py', 'shorts.py', 'publish_agent.py', 'browser_runtime.py')
+# Один список файлов на сервер и на агента: по нему собирается архив агента и считается версия.
+# Раньше списков было два, они разошлись (browser_runtime.py) — и агент на ПК обновлялся по кругу.
+AGENT_FILES = render_agent.FILES
 FEATURES = ('publish',)
 ONLINE_SECONDS = 20
 MAX_RESULT = 4 * 1024 ** 3
@@ -147,6 +150,7 @@ def check(header):
 
 
 def agent_version():
+    """Версия файлов агента на сервере — тем же расчётом, что агент делает у себя (render_agent.version)."""
     digest = hashlib.sha256()
     for name in AGENT_FILES:
         digest.update((SERVER_DIR / name).read_bytes())

@@ -88,7 +88,7 @@
     <section class="card pub-card pub-accounts-mini">
       <div class="pub-mini-list" id="pubAccountsMini"></div>
       <span class="pub-agent" id="pubAgent"></span>
-      <a class="btn btn-ghost btn-sm" href="/settings" data-route data-scroll="accountsCard">Аккаунты, вход и перенос на сервер — в «Настройках»</a>
+      <a class="btn btn-ghost btn-sm" href="/settings/accounts" data-route data-scroll="accountsCard">Вход и перенос на сервер — «Настройки» → «Аккаунты»</a>
     </section>
     <section class="card pub-card pub-source">
       <h3>Ролик</h3>
@@ -137,13 +137,23 @@
     </section>`;
   }
 
-  /* «Настройки» → «Аккаунты YouTube и TikTok»: вход, проверка, выход и перенос сессии на сервер. */
+  /* «Настройки» → «Аккаунты»: путь подключения (ПК на связи → вход → перенос на сервер) и карточка
+     «Аккаунты YouTube и TikTok» — вход, проверка, выход и перенос сессии на сервер. */
   const accountsCard = document.querySelector('#accountsCard');
+  const accountsPath = document.querySelector('#accountsPath');
   if (accountsCard) {
     accountsCard.innerHTML = `
-      <header class="pub-accounts-head"><h3>Аккаунты YouTube и TikTok</h3><span class="pub-agent" id="pubAgentSettings"></span></header>
+      <header class="pub-accounts-head"><h3>Аккаунты YouTube и TikTok <span class="muted tiny">по два аккаунта на площадку, у каждого свой профиль браузера</span></h3><span class="pub-agent" id="pubAgentSettings"></span></header>
       <div class="pub-acc-grid" id="pubAccounts"></div>
-      <p class="muted tiny">«Войти» откроет на компьютере окно браузера со страницей входа самого сайта. Войдите как обычно — пароль, код из SMS, капча — и закройте окно. У каждого аккаунта свой профиль браузера на ПК (profiles/youtube, profiles/youtube2, profiles/tiktok, profiles/tiktok2), поэтому во второй аккаунт входите своим логином. Пароль приложение не видит. «Выйти» удаляет сессию с компьютера. «Перенести на сервер» один раз копирует сессию (cookies) профиля ПК в браузер сервера — тогда публикация и прогрев могут идти на сервере, даже когда ПК выключен; «Удалить с сервера» её стирает.</p>`;
+      <details class="pub-acc-help"><summary>Как устроены вход и перенос на сервер</summary>
+        <ul>
+          <li><b>Войти</b> — на компьютере откроется окно браузера со страницей входа самого сайта. Войдите как обычно (пароль, код из SMS, капча) и закройте окно. Пароль приложение не видит.</li>
+          <li>У каждого аккаунта свой профиль браузера на ПК (profiles/youtube, profiles/youtube2, profiles/tiktok, profiles/tiktok2), поэтому во второй аккаунт входите своим логином.</li>
+          <li><b>Проверить</b> — агент открывает студию в фоне и смотрит, жива ли сессия. <b>Выйти</b> — сессия удаляется с компьютера.</li>
+          <li><b>Перенести на сервер</b> — один раз копирует сессию (cookies) профиля ПК в браузер сервера. После этого публикация и прогрев могут идти на сервере, даже когда ПК выключен. Войти прямо на сервере нельзя: там некому пройти капчу.</li>
+          <li>Если площадка не приняла сессию на сервере (другой IP) или она истекла — войдите на ПК заново и перенесите ещё раз. <b>Удалить с сервера</b> стирает сессию на сервере, на ПК она остаётся.</li>
+        </ul>
+      </details>`;
   }
   const el = id => panel.querySelector('#' + id);
   const card = ch => panel.querySelector(`.pub-platform[data-channel="${ch}"]`);
@@ -259,10 +269,10 @@
   const session = (ch, where = whereOf(ch)) => (where === 'server' ? st.status?.[ch]?.server : st.status?.[ch]) || {};
   const loggedIn = (ch, where = whereOf(ch)) => session(ch, where).state === 'ok';
 
-  function agentHtml() {
+  function agentHtml(inSettings = false) {
     const agent = st.status?.agent;
     if (!agent) return '<span class="pub-chip none">проверяем…</span>';
-    if (!agent.online) return '<span class="pub-chip err">ПК не в сети</span><small>запустите агента: «Настройки» → «Компьютер»</small>';
+    if (!agent.online) return `<span class="pub-chip err">ПК не в сети</span><small>запустите агента: ${inSettings ? '<a href="/settings/computer" data-route>раздел «Компьютер»</a>' : '«Настройки» → «Компьютер»'}</small>`;
     if (!agent.supportsPublish) return '<span class="pub-chip run">агент обновляется…</span><small>он скачает модуль публикации сам, это меньше минуты</small>';
     return `<span class="pub-chip ok">ПК в сети</span><small>${esc(agent.name || '')}</small>`;
   }
@@ -284,10 +294,12 @@
       ? `<button class="btn btn-ghost btn-sm" type="button" data-cmd="check" data-channel="${ch}"${off}>Проверить</button>
          <button class="btn btn-ghost btn-sm" type="button" data-cmd="logout" data-channel="${ch}"${off}>Выйти</button>` : '';
     return `<div class="pub-acc" data-channel="${ch}" data-state="${command ? 'run' : esc(state)}">
-      <div class="pub-acc-top"><b class="pub-acc-name">${site} · аккаунт ${number(ch)}</b>${chip}</div>
-      <div class="pub-acc-who"><small>ПК:</small>${who}${checked}</div>
-      ${message ? `<p class="pub-acc-msg">${esc(message)}</p>` : ''}
-      <div class="row-btns">${login}${extra}</div>
+      <b class="pub-acc-name">${site} · аккаунт ${number(ch)}</b>
+      <div class="pub-acc-place" data-state="${command ? 'run' : esc(state)}">
+        <div class="pub-acc-who"><small>На ПК</small>${chip}${who}${checked}</div>
+        ${message ? `<p class="pub-acc-msg">${esc(message)}</p>` : ''}
+        <div class="row-btns">${login}${extra}</div>
+      </div>
       ${serverRow(ch, state === 'ok' && !command)}
     </div>`;
   }
@@ -298,14 +310,18 @@
     const chip = command ? `<span class="pub-chip run">${command.type === 'check' ? 'Сервер проверяет' : 'Выполняем'}…</span>`
       : `<span class="pub-chip ${esc(state)}">${state === 'none' ? 'сессии нет' : ACCOUNT_TEXT[state] || esc(state)}</span>`;
     const transferring = st.status?.[ch]?.command?.type === 'transfer';
+    const can = agentReady() && pcReady && !transferring;
+    // Перенос недоступен — рядом с кнопкой сказано, чего не хватает.
+    const need = transferring || can ? '' : st.status?.[ch]?.state !== 'ok' ? 'сначала войдите на ПК' : !agentReady() ? 'нужен включённый ПК' : '';
     const buttons = [
-      `<button class="btn ${state === 'ok' ? 'btn-ghost' : 'btn-primary'} btn-sm" type="button" data-cmd="transfer" data-channel="${ch}"${agentReady() && pcReady && !transferring ? '' : ' disabled'} title="Сессия профиля ПК (cookies) переносится в браузер сервера — дальше публикация и прогрев идут на сервере, даже когда ПК выключен">${transferring ? 'Переносим…' : state === 'ok' ? 'Перенести заново' : 'Перенести на сервер'}</button>`,
+      `<button class="btn ${state !== 'ok' && can ? 'btn-primary' : 'btn-ghost'} btn-sm" type="button" data-cmd="transfer" data-channel="${ch}"${can ? '' : ' disabled'} title="Сессия профиля ПК (cookies) переносится в браузер сервера — дальше публикация и прогрев идут на сервере, даже когда ПК выключен">${transferring ? 'Переносим…' : state === 'ok' ? 'Перенести заново' : 'Перенести на сервер'}</button>`,
+      need ? `<small class="pub-acc-need">${need}</small>` : '',
       state !== 'none' ? `<button class="btn btn-ghost btn-sm" type="button" data-cmd="check" data-where="server" data-channel="${ch}"${command ? ' disabled' : ''}>Проверить на сервере</button>
         <button class="btn btn-ghost btn-sm" type="button" data-cmd="logout" data-where="server" data-channel="${ch}"${command ? ' disabled' : ''}>Удалить с сервера</button>` : '',
     ].join('');
     const message = command ? command.message : info.message;
     return `<div class="pub-acc-server" data-state="${command ? 'run' : esc(state)}">
-      <div class="pub-acc-who"><small>Сервер:</small>${chip}${state === 'ok' && info.account ? `<b>${esc(info.account)}</b>` : ''}${info.checkedAt ? `<small>проверено ${when(info.checkedAt)}</small>` : ''}</div>
+      <div class="pub-acc-who"><small>На сервере</small>${chip}${state === 'ok' && info.account ? `<b>${esc(info.account)}</b>` : ''}${info.checkedAt ? `<small>проверено ${when(info.checkedAt)}</small>` : ''}</div>
       ${message ? `<p class="pub-acc-msg">${esc(message)}</p>` : ''}
       <div class="row-btns">${buttons}</div>
     </div>`;
@@ -320,10 +336,43 @@
       return `<span class="pub-mini-item"><b>${channelName(ch)}</b>${mark(pc.state, pc.state === 'ok' && pc.account ? 'ПК · ' + esc(pc.account) : 'ПК')}${mark(remote.state, 'сервер')}</span>`;
     }).join('');
     if (!accountsCard) return;
-    accountsCard.querySelector('#pubAgentSettings').innerHTML = agentHtml();
+    accountsCard.querySelector('#pubAgentSettings').innerHTML = agentHtml(true);
     const html = CHANNELS.map(accountRow).join('');
     const box = accountsCard.querySelector('#pubAccounts');
     if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+    renderPath();
+  }
+
+  /** «Настройки» → «Аккаунты»: три шага подключения с отметками и строка состояния раздела в меню настроек. */
+  function renderPath() {
+    const s = st.status;
+    if (!s) return;
+    const names = list => list.map(channelName).join(', ');
+    const onPc = CHANNELS.filter(ch => s[ch]?.state === 'ok'), onServer = CHANNELS.filter(ch => s[ch]?.server?.state === 'ok');
+    const broken = CHANNELS.filter(ch => ['expired', 'error'].includes(s[ch]?.state) || ['expired', 'error'].includes(s[ch]?.server?.state));
+    const nav = window.SettingsNav;
+    if (nav) {
+      if (broken.length) nav.status('accounts', `нужен повторный вход: ${names(broken)}`, 'warn');
+      else if (onPc.length || onServer.length) nav.status('accounts', `вход: ${onPc.length} из ${CHANNELS.length}${onServer.length ? ` · на сервере: ${onServer.length}` : ''}`, 'ok');
+      else nav.status('accounts', 'вход не выполнен');
+    }
+    if (!accountsPath) return;
+    const agent = s.agent || {}, ready = agentReady();
+    const computer = '<a href="/settings/computer" data-route>Открыть «Компьютер»</a>';
+    const steps = [
+      [ready ? 'done' : agent.online ? 'wait' : 'warn', 'Компьютер на связи',
+        ready ? `ПК${agent.name ? ` «${esc(agent.name)}»` : ''} в сети — можно входить в аккаунты.`
+          : agent.online ? 'Агент обновляется — он скачает модуль публикации сам, это меньше минуты.'
+          : `ПК не в сети. Он нужен для входа и переноса сессии${onServer.length ? '; аккаунты, уже перенесённые на сервер, работают без него' : ''}. ${computer}`],
+      [onPc.length ? 'done' : 'todo', 'Вход в аккаунты',
+        onPc.length ? `Вход выполнен: ${esc(names(onPc))}.` : 'Нажмите «Войти» у нужного аккаунта: на ПК откроется окно сайта — войдите как обычно и закройте окно.'],
+      [onServer.length ? 'done' : 'opt', 'Перенос на сервер — по желанию',
+        onServer.length ? `На сервере: ${esc(names(onServer))} — публикация и прогрев работают при выключенном ПК.`
+          : 'Кнопка «Перенести на сервер» у аккаунта — чтобы публиковать и прогревать при выключенном ПК.'],
+    ];
+    const mark = { done: '✓', warn: '!', wait: '…' };
+    const html = steps.map(([state, title, text], index) => `<li data-state="${state}"><i aria-hidden="true">${mark[state] || index + 1}</i><span><b>${title}</b><small>${text}</small></span></li>`).join('');
+    if (accountsPath.dataset.html !== html) { accountsPath.innerHTML = html; accountsPath.dataset.html = html; }
   }
 
   function accountBadge(ch) {
@@ -410,7 +459,7 @@
     let text = '', bad = false;
     if (chosen === 'server') {
       const missing = on.filter(ch => st.status && !loggedIn(ch));
-      if (missing.length) { text = `На сервере нет сессии: ${missing.map(channelName).join(', ')}. Перенесите её с ПК: «Настройки» → «Аккаунты YouTube и TikTok» → «Перенести на сервер».`; bad = true; }
+      if (missing.length) { text = `На сервере нет сессии: ${missing.map(channelName).join(', ')}. Перенесите её с ПК: «Настройки» → «Аккаунты» → «Перенести на сервер».`; bad = true; }
       else text = 'Капча или замечания проверок TikTok остановят публикацию — тогда выберите «ПК».';
     } else if (st.status && !agentReady()) {
       text = 'ПК сейчас не в сети — публикация начнётся, когда запустится агент («Настройки» → «Компьютер»).'; bad = true;

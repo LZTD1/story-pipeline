@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Story Studio</title>
-<link rel="stylesheet" href="/styles.css?v=10">
+<link rel="stylesheet" href="/styles.css?v=11">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>🎬</text></svg>">
 </head>
 <body>
@@ -363,95 +363,188 @@
 
     <!-- ============================================================ -->
     <!-- ВКЛАДКА: НАСТРОЙКИ                                        -->
+    <!-- Четыре раздела, у каждого свой адрес: /settings/service,   -->
+    <!-- /settings/voice, /settings/computer, /settings/accounts.   -->
+    <!-- Переключение и строки состояния — settings-nav.js.         -->
     <!-- ============================================================ -->
-    <section class="tab" data-tab="settings">
+    <section class="tab" data-tab="settings" data-section="service">
       <div class="panel-head">
         <h2>Настройки</h2>
-        <p>Ключи берутся из переменных окружения <code>CLODEX_API_KEY</code>, <code>API_FISH</code> и <code>FREESOUND_API_KEY</code>. Поля ниже перекрывают их.</p>
       </div>
 
-       <div class="settings-grid">
+      <nav class="settings-nav" id="settingsNav" aria-label="Разделы настроек">
+        <a class="settings-nav-item" href="/settings/service" data-route data-settings-link="service">
+          <i data-icon="server"></i>
+          <span><b>Сервис</b><small data-settings-status="service">ключи, модели, истории, промпты</small></span>
+        </a>
+        <a class="settings-nav-item" href="/settings/voice" data-route data-settings-link="voice">
+          <i data-icon="voice"></i>
+          <span><b>Озвучка</b><small data-settings-status="voice">генерация голоса и список голосов</small></span>
+        </a>
+        <a class="settings-nav-item" href="/settings/computer" data-route data-settings-link="computer">
+          <i data-icon="pc"></i>
+          <span><b>Компьютер</b><small data-settings-status="computer">агент на вашем ПК</small></span>
+        </a>
+        <a class="settings-nav-item" href="/settings/accounts" data-route data-settings-link="accounts">
+          <i data-icon="accounts"></i>
+          <span><b>Аккаунты</b><small data-settings-status="accounts">YouTube, TikTok и прогрев</small></span>
+        </a>
+      </nav>
 
-        <div class="card">
-          <h3>Ключи и модели</h3>
-          <label class="field"><span>CLODEX API ключ</span>
-            <input type="password" id="setClodexKey" placeholder="не задан" autocomplete="new-password" data-lpignore="true" data-1p-ignore data-bwignore></label>
-          <label class="field"><span>Fish Audio API ключ</span>
-            <input type="password" id="setFishKey" placeholder="не задан" autocomplete="new-password" data-lpignore="true" data-1p-ignore data-bwignore></label>
-          <p id="keysHint" class="muted tiny"></p>
-          <label class="field"><span>Freesound API ключ — реальные записи CC0 / CC BY</span>
-            <input type="password" id="setFreesoundKey" placeholder="не задан" autocomplete="new-password" data-lpignore="true" data-1p-ignore data-bwignore></label>
-          <p id="sfxKeysHint" class="muted tiny">Без ключа эффекты создаёт встроенный синтез. Freesound — бесплатный ключ: <a href="https://freesound.org/apiv2/apply" target="_blank" rel="noopener noreferrer">freesound.org/apiv2/apply</a> (поле «Client secret/Api key»).</p>
-          <label class="field"><span>Модель текста (идеи, сценарий, голоса)</span>
-            <select id="setChatModel"></select></label>
-          <label class="field"><span>Модель анимации</span>
-            <select id="setAnimModel"></select></label>
-          <button id="btnRefreshModels" class="btn btn-ghost btn-sm">Обновить модели CLODEX</button>
-          <p id="modelsStatus" class="muted tiny" role="status"></p>
-          <label class="field"><span>Модель озвучки</span>
-            <select id="setFishModel"></select></label>
-          <label class="field"><span>Температура</span>
-            <input type="number" id="setTemp" min="0" max="2" step="0.05"></label>
-          <label class="field"><span>Потоков TTS одновременно</span>
-            <input type="number" id="setTtsConc" min="1" max="8" step="1"></label>
-          <div class="row-btns">
-            <button id="btnTestKeys" class="btn btn-ghost btn-sm">Проверить ключи</button>
-            <button id="btnResetSettings" class="btn btn-ghost btn-sm">Сбросить</button>
+      <!-- ===== РАЗДЕЛ · СЕРВИС ===== -->
+      <div class="settings-section" data-settings-section="service">
+        <header class="settings-section-head">
+          <h3>Сервис</h3>
+          <p>Всё, от чего зависит генерация: ключи доступа, модели ИИ, параметры историй и тексты промптов. Изменения в этом разделе применяются кнопкой «Сохранить настройки».</p>
+        </header>
+        <div class="settings-grid">
+
+          <div class="card">
+            <h3>Ключи доступа</h3>
+            <label class="field"><span>CLODEX API ключ — идеи, сценарий, стиль, анимация</span>
+              <input type="password" id="setClodexKey" placeholder="не задан" autocomplete="new-password" data-lpignore="true" data-1p-ignore data-bwignore></label>
+            <p id="keysHint" class="muted tiny"></p>
+            <label class="field"><span>Freesound API ключ — звуковые эффекты, реальные записи CC0 / CC BY</span>
+              <input type="password" id="setFreesoundKey" placeholder="не задан" autocomplete="new-password" data-lpignore="true" data-1p-ignore data-bwignore></label>
+            <p id="sfxKeysHint" class="muted tiny">Необязателен: без ключа эффекты создаёт встроенный синтез. Бесплатный ключ: <a href="https://freesound.org/apiv2/apply" target="_blank" rel="noopener noreferrer">freesound.org/apiv2/apply</a> (поле «Client secret/Api key»).</p>
+            <div class="row-btns">
+              <button id="btnTestKeys" type="button" class="btn btn-ghost btn-sm">Проверить ключ CLODEX</button>
+            </div>
+            <p id="keysStatus" class="muted tiny" role="status"></p>
+            <p class="muted tiny">Ключи хранятся только на сервере и в браузер не отправляются. Их можно задать и переменными окружения <code>CLODEX_API_KEY</code>, <code>FREESOUND_API_KEY</code> — поля здесь их перекрывают. Ключ озвучки — в разделе <a href="/settings/voice" data-route>«Озвучка»</a>.</p>
           </div>
-          <p id="keysStatus" class="muted tiny"></p>
-        </div>
 
-        <div class="card">
-          <h3>Параметры историй</h3>
-          <div class="two-col">
-            <label class="field"><span>Эпизодов в серии (для идей)</span><input type="number" id="setEpisodes" min="1" max="30"></label>
-            <label class="field"><span>Секунд на часть</span><input type="number" id="setDuration" min="15" max="180" step="5"></label>
-            <label class="field"><span>Идей за раз</span><input type="number" id="setIdeaCount" min="1" max="30"></label>
-            <label class="field"><span>Слов в части — минимум</span><input type="number" id="setMinWords" min="50" max="400" step="10"></label>
-            <label class="field"><span>Слов в части — максимум</span><input type="number" id="setMaxWords" min="60" max="600" step="10"></label>
-            <label class="field"><span>Ширина холста анимации</span><input type="number" id="setCW" min="360" max="1080" step="20"></label>
-            <label class="field"><span>Высота холста анимации</span><input type="number" id="setCH" min="640" max="1920" step="20"></label>
+          <div class="card">
+            <h3>Модели ИИ</h3>
+            <label class="field"><span>Модель текста (идеи, сценарий, голоса)</span>
+              <select id="setChatModel"></select></label>
+            <label class="field"><span>Модель анимации</span>
+              <select id="setAnimModel"></select></label>
+            <div class="row-btns">
+              <button id="btnRefreshModels" type="button" class="btn btn-ghost btn-sm">Обновить список моделей CLODEX</button>
+            </div>
+            <p id="modelsStatus" class="muted tiny" role="status"></p>
+            <label class="field"><span>Температура</span>
+              <input type="number" id="setTemp" min="0" max="2" step="0.05"></label>
+            <p class="muted tiny">Это модели по умолчанию. На шагах проекта модель можно выбрать отдельно — выбор шага не меняет эти настройки.</p>
           </div>
-          <p id="ratioHint" class="muted tiny"></p>
-          <details class="animation-limits"><summary>Анимация · ограничения и повторы</summary>
-            <p class="muted tiny">Для длинной озвучки допустимое число сцен увеличивается автоматически, чтобы покрыть весь ролик.</p>
-            <label class="field"><span>Максимум секунд на сцену</span><input type="number" id="setSceneMaxDuration" min="3" max="120" step="1"></label>
-            <label class="field"><span>Минимум сцен</span><input type="number" id="setSceneMinCount" min="1" max="100" step="1"></label>
-            <label class="field"><span>Обычный максимум сцен</span><input type="number" id="setSceneMaxCount" min="1" max="200" step="1"></label>
-            <label class="field"><span>Попыток исправления плана</span><input type="number" id="setScenePlanAttempts" min="1" max="5" step="1"></label>
-          </details>
-          <button id="btnClearLogs" type="button" class="btn btn-ghost btn-sm">Очистить все журналы</button>
-          <p class="muted tiny">Очищает журнал сервера и журналы экспорта. Во время экспорта очистка недоступна.</p>
+
+          <div class="card">
+            <h3>Параметры историй</h3>
+            <div class="two-col">
+              <label class="field"><span>Эпизодов в серии (для идей)</span><input type="number" id="setEpisodes" min="1" max="30"></label>
+              <label class="field"><span>Секунд на часть</span><input type="number" id="setDuration" min="15" max="180" step="5"></label>
+              <label class="field"><span>Идей за раз</span><input type="number" id="setIdeaCount" min="1" max="30"></label>
+              <label class="field"><span>Слов в части — минимум</span><input type="number" id="setMinWords" min="50" max="400" step="10"></label>
+              <label class="field"><span>Слов в части — максимум</span><input type="number" id="setMaxWords" min="60" max="600" step="10"></label>
+              <label class="field"><span>Ширина холста анимации</span><input type="number" id="setCW" min="360" max="1080" step="20"></label>
+              <label class="field"><span>Высота холста анимации</span><input type="number" id="setCH" min="640" max="1920" step="20"></label>
+            </div>
+            <p id="ratioHint" class="muted tiny"></p>
+            <details class="animation-limits"><summary>Анимация · ограничения и повторы</summary>
+              <p class="muted tiny">Для длинной озвучки допустимое число сцен увеличивается автоматически, чтобы покрыть весь ролик.</p>
+              <label class="field"><span>Максимум секунд на сцену</span><input type="number" id="setSceneMaxDuration" min="3" max="120" step="1"></label>
+              <label class="field"><span>Минимум сцен</span><input type="number" id="setSceneMinCount" min="1" max="100" step="1"></label>
+              <label class="field"><span>Обычный максимум сцен</span><input type="number" id="setSceneMaxCount" min="1" max="200" step="1"></label>
+              <label class="field"><span>Попыток исправления плана</span><input type="number" id="setScenePlanAttempts" min="1" max="5" step="1"></label>
+            </details>
+          </div>
+
+          <div class="settings-stack">
+            <div class="card">
+              <h3>Интерфейс</h3>
+              <label class="check-row"><input type="checkbox" id="setAdvanced"> Показывать технические детали</label>
+              <p class="muted tiny">Тексты промптов перед отправкой, диалог с моделью, редактор HTML анимации. Настройка хранится в этом браузере и применяется сразу.</p>
+            </div>
+            <div class="card">
+              <h3>Обслуживание</h3>
+              <div class="row-btns">
+                <button id="btnClearLogs" type="button" class="btn btn-ghost btn-sm">Очистить журналы</button>
+                <button id="btnResetSettings" type="button" class="btn btn-ghost btn-sm">Сбросить настройки и промпты</button>
+              </div>
+              <p class="muted tiny">«Очистить журналы» стирает журнал сервера и журналы экспорта (во время экспорта недоступно). «Сбросить» возвращает модели, параметры и промпты к значениям по умолчанию и стирает ключи, введённые на этой странице (ключи из переменных окружения остаются). Проекты, голоса и аккаунты не затрагиваются.</p>
+            </div>
+          </div>
+
+          <div class="card card-wide">
+            <h3>Промпты <span class="muted tiny">все запросы к моделям по этапам; {переменные} подставляются автоматически, пустое поле — стандартный текст</span></h3>
+            <input type="search" id="promptFilter" placeholder="Найти промпт по названию или тексту">
+            <div id="promptGroups" class="prompt-groups"><p class="muted tiny">Загрузка промптов…</p></div>
+          </div>
+
+          <!-- Браузер сервера: экспорт видео, публикация и прогрев без ПК (runtime.js) -->
+          <div class="card card-wide" id="runtimeServerCard" data-autosave></div>
+
         </div>
-
-        <div class="card">
-          <h3>Интерфейс</h3>
-          <label class="check-row"><input type="checkbox" id="setAdvanced"> Показывать технические детали</label>
-          <p class="muted tiny">Тексты промптов перед отправкой, диалог с моделью, редактор HTML анимации. Настройка хранится в этом браузере и применяется сразу.</p>
-        </div>
-
-        <div class="card card-wide">
-          <h3>Промпты <span class="muted tiny">все запросы к моделям по этапам; {переменные} подставляются автоматически, пустое поле — стандартный текст</span></h3>
-          <input type="search" id="promptFilter" placeholder="Найти промпт по названию или тексту">
-          <div id="promptGroups" class="prompt-groups"><p class="muted tiny">Загрузка промптов…</p></div>
-        </div>
-
-        <div class="card card-wide">
-          <h3>Голоса Fish Audio <span class="muted tiny">две категории: русские и английские голоса</span></h3>
-          <div id="voiceList" class="voice-list voice-langs"></div>
-        </div>
-
-        <div class="card card-wide" id="accountsCard"></div>
-
-        <div class="card card-wide" id="agentCard"></div>
-
-        <div class="card card-wide" id="warmupCard"></div>
-
-        <div class="card card-wide" id="runtimeCard"></div>
-
       </div>
 
-       <div class="sticky-bar">
+      <!-- ===== РАЗДЕЛ · ОЗВУЧКА ===== -->
+      <div class="settings-section" data-settings-section="voice" hidden>
+        <header class="settings-section-head">
+          <h3>Озвучка</h3>
+          <p>Генерация голоса через Fish Audio: ключ, модель и список голосов, из которых вы выбираете на шагах «Реплики» и «Озвучка». Изменения применяются кнопкой «Сохранить настройки».</p>
+        </header>
+        <div class="settings-grid">
+
+          <div class="card">
+            <h3>Fish Audio</h3>
+            <label class="field"><span>Fish Audio API ключ</span>
+              <input type="password" id="setFishKey" placeholder="не задан" autocomplete="new-password" data-lpignore="true" data-1p-ignore data-bwignore></label>
+            <p id="fishKeyHint" class="muted tiny"></p>
+            <div class="row-btns">
+              <button id="btnTestFishKey" type="button" class="btn btn-ghost btn-sm">Проверить ключ Fish Audio</button>
+            </div>
+            <p id="fishKeyStatus" class="muted tiny" role="status"></p>
+          </div>
+
+          <div class="card">
+            <h3>Генерация голоса</h3>
+            <label class="field"><span>Модель озвучки</span>
+              <select id="setFishModel"></select></label>
+            <label class="field"><span>Потоков озвучки одновременно</span>
+              <input type="number" id="setTtsConc" min="1" max="8" step="1"></label>
+            <p class="muted tiny">Сколько реплик озвучивается параллельно. Больше потоков — быстрее, но Fish Audio может ограничить частоту запросов; если видите ошибки лимита, уменьшите число.</p>
+          </div>
+
+          <div class="card card-wide">
+            <h3>Голоса <span class="muted tiny">две категории: русские реплики озвучивают русские голоса, английские — английские</span></h3>
+            <div id="voiceList" class="voice-list voice-langs"></div>
+          </div>
+
+        </div>
+      </div>
+
+      <!-- ===== РАЗДЕЛ · КОМПЬЮТЕР ===== -->
+      <div class="settings-section" data-settings-section="computer" data-autosave hidden>
+        <header class="settings-section-head">
+          <h3>Компьютер</h3>
+          <p>Агент — небольшая программа на вашем ПК с Windows. Он нужен, чтобы собирать видео на ПК («Мой ПК» на шаге «Видео»), входить в аккаунты YouTube и TikTok и публиковать или прогревать в браузере ПК. Без ПК работают сборка на сервере и аккаунты, сессия которых перенесена на сервер. В этом разделе всё применяется сразу.</p>
+        </header>
+        <div class="settings-grid">
+          <!-- Агент: шаги подключения, запуск, ключ (export-client.js) -->
+          <div class="card card-wide" id="agentCard"></div>
+          <!-- Браузер на ПК: Playwright и Chrome агента (runtime.js) -->
+          <div class="card card-wide" id="runtimePcCard"></div>
+        </div>
+      </div>
+
+      <!-- ===== РАЗДЕЛ · АККАУНТЫ ===== -->
+      <div class="settings-section" data-settings-section="accounts" data-autosave hidden>
+        <header class="settings-section-head">
+          <h3>Аккаунты</h3>
+          <p>Аккаунты YouTube и TikTok для шага «Публикация» и прогрев TikTok. Вход выполняется один раз в браузере вашего ПК; после этого сессию можно перенести на сервер, чтобы публиковать и прогревать при выключенном ПК. В этом разделе всё применяется сразу.</p>
+        </header>
+        <!-- Путь подключения: ПК на связи → вход в аккаунты → перенос на сервер (publish.js) -->
+        <ol class="settings-path" id="accountsPath" aria-label="Как подключить аккаунты"></ol>
+        <div class="settings-grid">
+          <!-- Вход, проверка, выход и перенос сессии на сервер (publish.js) -->
+          <div class="card card-wide" id="accountsCard"></div>
+          <!-- Прогрев TikTok (warmup.js) -->
+          <div class="card card-wide" id="warmupCard"></div>
+        </div>
+      </div>
+
+       <div class="sticky-bar" id="settingsSaveBar">
          <span id="settingsStatus" class="muted"></span>
          <button id="btnDiscardSettings" class="btn btn-ghost">Отменить изменения</button>
         <button id="btnSaveSettings" class="btn btn-primary">Сохранить настройки</button>
@@ -502,15 +595,16 @@
 </div>
 
 <script src="/studio-runtime.js?v=6"></script>
-<script src="/ui-kit.js?v=2"></script>
+<script src="/ui-kit.js?v=3"></script>
+<script src="/settings-nav.js?v=1"></script>
 <script src="/preview-runtime.js?v=2"></script>
-<script src="/app.js?v=13"></script>
+<script src="/app.js?v=14"></script>
 <script src="/studio-ui.js?v=8"></script>
 <script src="/sound-synth.js"></script>
 <script src="/audio-timeline.js?v=9"></script>
 <script src="/content-profile.js?v=2"></script>
-<script src="/audio-editor.js?v=7"></script>
-<script src="/export-client.js?v=11"></script>
+<script src="/audio-editor.js?v=8"></script>
+<script src="/export-client.js?v=12"></script>
 <script src="/model-picker.js?v=6"></script>
 <script src="/workspace-layout.js?v=7"></script>
 <script src="/style-picker.js?v=1"></script>
@@ -518,9 +612,9 @@
 <script src="/language-bar.js?v=3"></script>
 <script src="/stage-sort.js?v=2"></script>
 <script src="/library.js?v=1"></script>
-<script src="/publish.js?v=9"></script>
-<script src="/warmup.js?v=3"></script>
-<script src="/runtime.js?v=1"></script>
-  <script src="/navigation.js?v=5"></script>
+<script src="/publish.js?v=10"></script>
+<script src="/warmup.js?v=4"></script>
+<script src="/runtime.js?v=2"></script>
+  <script src="/navigation.js?v=6"></script>
 </body>
 </html>

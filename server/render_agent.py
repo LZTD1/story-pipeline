@@ -32,7 +32,12 @@ PROTOCOL = 1
 CONFIG = HERE / 'agent.json'
 JOBS = HERE / 'jobs'
 UPDATE_EXIT = 3  # start-agent.bat перезапускает агента после самообновления
-FILES = ('render_agent.py', 'video_export.py', 'shorts.py', 'publish_agent.py')  # как AGENT_FILES на сервере
+# Файлы, по которым считается версия агента. Список один на сервер и на ПК (agent_hub.AGENT_FILES берёт его
+# отсюда): если бы сервер считал версию по другому набору файлов, версии не совпали бы никогда и агент
+# обновлялся бы по кругу.
+FILES = ('render_agent.py', 'video_export.py', 'shorts.py', 'publish_agent.py', 'browser_runtime.py')
+UPDATE_STATE = HERE / 'update-state.json'  # до какой версии сервера агент обновлялся последний раз
+UPDATE_RETRY = 10 * 60  # не совпала версия после обновления — следующая попытка не раньше чем через 10 минут
 
 
 def say(text):
@@ -221,14 +226,34 @@ def process(api, job, workers, output_dir):
         reporter.close()
 
 
-def self_update(api):
+def update_stuck(target, now=None):
+    """Агент недавно уже обновлялся до этой версии сервера, а версии всё равно не совпали.
+    Обновляться снова бессмысленно: получился бы бесконечный круг «обновление → перезапуск»."""
+    try:
+        state = json.loads(UPDATE_STATE.read_text('utf-8'))
+        return state.get('target') == target and 0 <= (now or time.time()) - float(state.get('at') or 0) < UPDATE_RETRY
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def self_update(api, target=''):
+    """Скачивает файлы агента с сервера и перезапускается (start-agent.bat ждёт код UPDATE_EXIT)."""
     data = api.call('GET', '/api/agent/package', timeout=120)
+    changed = 0
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         for name in archive.namelist():
             if name == 'agent.json' or '/' in name or '\\' in name or name.startswith('.'):
                 continue  # настройки и профили браузера не трогаем
-            (HERE / name).write_bytes(archive.read(name))
-    say('Агент обновлён до версии сервера, перезапуск…')
+            content, path = archive.read(name), HERE / name
+            # Файл без изменений не переписываем: start-agent.bat в этот момент выполняется.
+            if not path.exists() or path.read_bytes() != content:
+                path.write_bytes(content)
+                changed += 1
+    try:
+        UPDATE_STATE.write_text(json.dumps({'target': target, 'at': time.time()}), 'utf-8')
+    except OSError:
+        pass
+    say(f'Агент обновлён до версии сервера {target} (файлов заменено: {changed}), перезапуск…'.replace('  ', ' '))
     raise SystemExit(UPDATE_EXIT)
 
 
@@ -303,7 +328,7 @@ def main():
     say(f'Агент рендера Story Studio {info["version"]} · сервер {api.server}')
     say(f'Потоков рендера: {workers} · готовые видео сохраняются сюда: {output_dir}')
     say('Ждём задания. Окно можно свернуть, но не закрывайте его во время сборки.')
-    offline = False
+    offline = stuck = False
     while True:
         try:
             reply = api.json('POST', '/api/agent/heartbeat', {**info, 'busy': None}, timeout=30)
@@ -315,7 +340,18 @@ def main():
                 time.sleep(30)
                 continue
             if reply.get('agentVersion') and reply['agentVersion'] != info['version']:
-                self_update(api)
+                if update_stuck(reply['agentVersion']):
+                    if not stuck:
+                        stuck = True
+                        say(f'Агент уже обновился, но его версия {info["version"]} не совпала с версией сервера '
+                            f'{reply["agentVersion"]}. Повторим обновление через {UPDATE_RETRY // 60} мин. Если не поможет — '
+                            'скачайте агент заново: «Настройки» → «Компьютер» → «Настроить компьютер» (шаг 2).')
+                    time.sleep(10)  # остаёмся на связи: в приложении видно, что ПК в сети и ждёт обновления
+                    continue
+                self_update(api, reply['agentVersion'])
+            if stuck or UPDATE_STATE.exists():
+                stuck = False
+                UPDATE_STATE.unlink(missing_ok=True)  # версии совпали: обновление прошло
             if reply.get('job'):
                 error = browser_ready(info)
                 if error:

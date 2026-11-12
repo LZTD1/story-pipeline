@@ -26,7 +26,7 @@
     </div>
     <p id="agentStatus" class="agent-status tiny" role="status" hidden></p>
     <div id="agentQuick" class="agent-quick" hidden></div>
-    <a id="btnSetupPc" class="btn btn-ghost btn-sm" href="/settings" data-route data-scroll="agentCard" hidden>Настройка ПК — в «Настройках»</a>`;
+    <a id="btnSetupPc" class="btn btn-ghost btn-sm" href="/settings/computer" data-route data-scroll="agentCard" hidden>Настройка ПК — «Настройки» → «Компьютер»</a>`;
   $('.render-box').prepend(place);
   function label() {
     const pc = target() === 'pc';
@@ -78,33 +78,46 @@
     else line.innerHTML = '<span class="agent-dot"></span>Компьютер ещё не подключён — «Настройки» → «Компьютер» → «Настроить компьютер»';
   }
 
-  /* «Настройки» → «Компьютер»: агент сборки, публикации и прогрева — статус, установка, быстрый запуск, ключ. */
+  /* «Настройки» → «Компьютер»: агент сборки, публикации и прогрева — шаги подключения с отметками
+     (установлен → запущен → версия → браузер), быстрый запуск, установка и ключ. */
   const agentCard = document.querySelector('#agentCard');
+  let agentCardHtml = '';
   function renderAgentCard() {
     if (!agentCard) return;
-    const info = agent?.info || {};
-    let status;
-    if (!agent) status = '<span class="agent-dot"></span>Проверяем компьютер…';
-    else if (agent.online) {
-      const bits = [`ПК «${info.name || 'ПК'}» в сети`];
-      if (info.os) bits.push(info.os);
-      if (info.workers) bits.push(`${info.workers} ${plural(info.workers, 'поток', 'потока', 'потоков')} рендера`);
-      if (info.gpu) bits.push(info.gpu);
-      if (agent.busy) bits.push('собирает видео');
-      status = `<span class="agent-dot on"></span>${esc(bits.join(' · '))}`;
-    } else if (known()) status = `<span class="agent-dot"></span>ПК${info.name ? ' «' + esc(info.name) + '»' : ''} не в сети — запустите агента командой ниже`;
-    else status = '<span class="agent-dot"></span>Компьютер ещё не подключён — нажмите «Настроить компьютер» и выполните команды по шагам';
-    const version = agent?.online && info.version ? (info.version === agent.agentVersion ? `версия агента ${esc(info.version)} — актуальная` : `версия агента ${esc(info.version)} — обновится сама`) : '';
-    agentCard.innerHTML = `
-      <h3>Компьютер <span class="muted tiny">агент на ПК: сборка видео «Мой ПК», вход в аккаунты, публикация и прогрев в браузере ПК</span></h3>
-      <p class="agent-status">${status}</p>
-      ${version ? `<p class="muted tiny">${version}</p>` : ''}
-      ${known() ? `<div class="agent-quick"><span class="muted tiny">Запуск после перезагрузки (всё уже установлено): Win+R → cmd → вставьте команду:</span>${code(quickCmd())}</div>` : ''}
+    const info = agent?.info || {}, deps = info.deps, online = !!agent?.online, installed = known();
+    const nav = window.SettingsNav;
+    if (nav && agent) {
+      if (online) nav.status('computer', `в сети · ${info.name || 'ПК'}`, 'ok');
+      else if (installed) nav.status('computer', 'не в сети — запустите агента', 'warn');
+      else nav.status('computer', 'не подключён');
+    }
+    const fresh = online && !!info.version && info.version === agent.agentVersion;
+    const bits = [info.os, info.workers ? `${info.workers} ${plural(info.workers, 'поток', 'потока', 'потоков')} рендера` : '', info.gpu, agent?.busy ? 'сейчас собирает видео' : ''].filter(Boolean);
+    // Шаги подключения по порядку: что уже сделано и что делать дальше.
+    const steps = !agent ? [['wait', 'Проверяем компьютер…', '']] : [
+      [installed ? 'done' : 'todo', installed ? 'Агент установлен' : 'Установите агента',
+        installed ? `Папка на ПК: ${folderOf()}. Команды установки и запуска — кнопка «Настроить компьютер» ниже.` : 'Кнопка «Настроить компьютер» ниже покажет команды по шагам: Python и FFmpeg, скачивание агента, зависимости. Это делается один раз.'],
+      [online ? 'done' : installed ? 'warn' : 'todo', online ? `Агент запущен — ПК «${info.name || 'ПК'}» в сети` : 'Запустите агента',
+        online ? bits.join(' · ') : installed ? 'ПК не в сети. Выполните на нём команду быстрого запуска (ниже) и не закрывайте окно агента.' : 'После установки запустите start-agent.bat и не закрывайте его окно.'],
+      [fresh ? 'done' : online ? 'wait' : 'todo', fresh ? 'Версия агента актуальная' : online ? 'Агент обновляется до версии сервера' : 'Агент обновляется сам',
+        fresh ? `Версия ${info.version}. Обновления агент скачивает сам.` : online ? `На ПК версия ${info.version || '—'}, на сервере ${agent.agentVersion}. Обычно это меньше минуты; задания агент возьмёт после обновления. Если строка не меняется несколько минут — посмотрите окно агента на ПК.` : 'Новую версию он скачивает с сервера при запуске — переустанавливать не нужно.'],
+      [online && deps?.ok ? 'done' : online && deps && deps.status === 'error' ? 'warn' : online ? 'wait' : 'todo',
+        online && deps?.ok ? 'Браузер на ПК готов' : online && deps && deps.status === 'error' ? 'Браузер на ПК не готов' : 'Браузер на ПК',
+        online && deps?.ok ? `Playwright ${deps.playwright || ''}, ${deps.chrome ? 'Google Chrome' : 'Chromium'} — для сборки видео, входа, публикации и прогрева.`
+          : online && deps && deps.status === 'error' ? `${deps.message || 'Причина — в карточке «Браузер на ПК» ниже.'}` : 'Агент проверяет и доустанавливает его сам при запуске и перед каждым заданием.'],
+    ];
+    const mark = { done: '✓', warn: '!', wait: '…', todo: '' };
+    const html = `
+      <h3>Агент на ПК <span class="muted tiny">сборка видео «Мой ПК», вход в аккаунты, публикация и прогрев в браузере ПК</span></h3>
+      <ol class="setup-check">${steps.map(([state, title, text], index) => `<li data-state="${state}"><i aria-hidden="true">${mark[state] || index + 1}</i><span><b>${esc(title)}</b>${text ? `<small>${esc(text)}</small>` : ''}</span></li>`).join('')}</ol>
+      ${installed && !online ? `<div class="agent-quick"><span class="muted tiny">Быстрый запуск (всё уже установлено, например после перезагрузки): Win+R → cmd → вставьте команду:</span>${code(quickCmd())}</div>` : ''}
       <div class="row-btns">
-        <button type="button" class="btn ${known() ? 'btn-ghost' : 'btn-primary'} btn-sm" data-agent-setup>${known() ? 'Установка и команды' : 'Настроить компьютер'}</button>
+        <button type="button" class="btn ${installed ? 'btn-ghost' : 'btn-primary'} btn-sm" data-agent-setup>Настроить компьютер</button>
         ${agent?.tokenSet ? '<button type="button" class="btn btn-ghost btn-sm" data-agent-regenerate>Создать новый ключ</button>' : ''}
       </div>
-      <p class="muted tiny">Агент — небольшая программа на Python для Windows. Он сам забирает задания с сервера, обновляется сам и проверяет свой браузер перед каждым заданием. Папка агента: ${esc(folderOf())}. Новый ключ отключит старый: агент нужно будет скачать заново.</p>`;
+      <p class="muted tiny">Агент сам забирает задания с сервера — порты дома открывать не нужно. За раз он выполняет одно задание: сборку, публикацию или прогрев. Новый ключ отключит старый: агента нужно будет скачать заново (шаг 2 установки).</p>`;
+    // Опрос идёт каждые 5 секунд: без изменений карточку не трогаем, чтобы не сбрасывать выделенный текст команды.
+    if (agentCardHtml !== html) { agentCard.innerHTML = html; agentCardHtml = html; }
   }
   agentCard?.addEventListener('click', async e => {
     if (e.target.closest('[data-agent-setup]')) return setup(false);

@@ -28,12 +28,22 @@ const S = {
   audioUrl: new Map(),
   busy: false,
   step: 1,
-  settingsDirty: false,
   settingsFilled: false,   // форма настроек хотя бы раз заполнена данными сервера
   viewedAnimId: null,
   models: [],
   operations: new Map(),
 };
+// Несохранённые изменения «Сервиса» и «Озвучки». Класс на вкладке показывает панель «Сохранить настройки»
+// и в разделах, где сохранять нечего («Компьютер», «Аккаунты»), пока изменения не сохранены или не отменены.
+let settingsDirty = false;
+Object.defineProperty(S, 'settingsDirty', {
+  enumerable: true,
+  get: () => settingsDirty,
+  set(value) {
+    settingsDirty = !!value;
+    document.querySelector('.tab[data-tab="settings"]')?.classList.toggle('is-dirty', settingsDirty);
+  },
+});
 
 /* ---------------- Сеть ---------------- */
 let apiTaskSeq = 0;
@@ -246,9 +256,13 @@ async function loadSettings() {
   $('#setClodexKey').placeholder = s.clodexKeySet ? 'ключ сохранён на сервере' : 'не задан';
   $('#setFishKey').placeholder = s.fishKeySet ? 'ключ сохранён на сервере' : 'не задан';
   $('#setFreesoundKey').placeholder = s.freesoundKeySet ? 'ключ сохранён на сервере' : 'не задан';
-  $('#keysHint').textContent = s.clodexKeySet && s.fishKeySet
-    ? 'Оба ключа заданы на сервере и не отправляются в браузер.'
-    : 'Задайте ключи — они сохранятся только на сервере.';
+  $('#keysHint').textContent = s.clodexKeySet
+    ? 'Ключ CLODEX задан. Чтобы заменить его, введите новый и сохраните настройки.'
+    : 'Ключ CLODEX не задан — без него не работают идеи, сценарий, стиль и анимация.';
+  $('#fishKeyHint').textContent = s.fishKeySet
+    ? 'Ключ Fish Audio задан. Чтобы заменить его, введите новый и сохраните настройки.'
+    : 'Ключ Fish Audio не задан — без него не работает озвучка. Его можно задать и переменной окружения API_FISH.';
+  updateSettingsNav();
   updatePromptPreview();
   updateScriptPromptPreview();
 }
@@ -275,6 +289,15 @@ function pickLanguage(story = S.story) {
 async function loadVoices() {
   S.voices = await api('/api/voices');
   renderVoiceEditor();
+  updateSettingsNav();
+}
+
+/** Строки состояния разделов «Сервис» и «Озвучка» в меню настроек: сразу видно, чего не хватает. */
+function updateSettingsNav() {
+  const s = S.settings, nav = window.SettingsNav;
+  if (!nav || !('clodexKeySet' in s)) return;
+  nav.status('service', s.clodexKeySet ? 'ключ CLODEX задан' : 'нужен ключ CLODEX', s.clodexKeySet ? 'ok' : 'warn');
+  nav.status('voice', s.fishKeySet ? `ключ задан · голосов: ${S.voices.length}` : 'нужен ключ Fish Audio', s.fishKeySet ? 'ok' : 'warn');
 }
 
 async function loadStories() {
@@ -1637,6 +1660,11 @@ function updateRatioHint() {
 }
 $('#setCW').oninput = $('#setCH').oninput = updateRatioHint;
 
+// Ошибка в поле другого раздела настроек: открываем раздел (и его адрес), чтобы поле было видно.
+function openSettingsSection(name) {
+  if (window.SettingsNav?.show(name) === name) window.onNavigate?.(true);
+}
+
 // Поля свёрнутого блока «Анимация · ограничения и повторы»: при ошибке раскрываем блок и ставим курсор в поле.
 function checkSceneLimits() {
   for (const [id, lo, hi, label] of [['setSceneMaxDuration', 3, 120, 'Максимум секунд на сцену'], ['setSceneMinCount', 1, 100, 'Минимум сцен'],
@@ -1644,6 +1672,7 @@ function checkSceneLimits() {
     const input = $('#' + id), raw = input.value.trim(), value = Number(raw);
     if (raw && Number.isInteger(value) && value >= lo && value <= hi) continue;
     const box = input.closest('details'); if (box) box.open = true;
+    openSettingsSection('service');
     input.focus(); input.scrollIntoView({block: 'center'});
     throw Error(`«${label}» (блок «Анимация · ограничения и повторы»): нужно целое число от ${lo} до ${hi}${raw ? `, сейчас ${raw}` : ', поле пустое'}`);
   }
@@ -1702,8 +1731,8 @@ async function saveVoices() {
   const ids = new Set(S.voices.map(v => `${voiceLang(v)}:${v.ref || v.id}`));
   for (const r of rows.filter(row => row.dataset.draft === 'true')) {
     const input = $('[data-f=id]', r), id = input.value.trim();
-    if (!/^[A-Za-z0-9_-]+$/.test(id)) { input.focus(); throw Error('Введите корректный Fish Audio Voice ID: латинские буквы, цифры, дефис или подчёркивание'); }
-    if (ids.has(`${r.dataset.lang}:${id}`)) { input.focus(); throw Error('Голос с таким ID уже есть в этой категории'); }
+    if (!/^[A-Za-z0-9_-]+$/.test(id)) { openSettingsSection('voice'); input.focus(); throw Error('Введите корректный Fish Audio Voice ID: латинские буквы, цифры, дефис или подчёркивание'); }
+    if (ids.has(`${r.dataset.lang}:${id}`)) { openSettingsSection('voice'); input.focus(); throw Error('Голос с таким ID уже есть в этой категории'); }
     ids.add(`${r.dataset.lang}:${id}`);
   }
   for (const r of rows) {
@@ -1743,6 +1772,7 @@ function renderVoiceEditor() {
     return `<section class="voice-group" data-voice-lang="${lang}">
       <h4>${title} <span class="muted tiny">${list.length}</span></h4>
       <p class="muted tiny">${hint}</p>
+      ${list.length ? '<div class="voice-cols" aria-hidden="true"><span>Voice ID</span><span>Название</span><span>Пол</span><span>Роль</span><span></span></div>' : ''}
       <div class="voice-group-list">${list.map(voiceRow).join('') || '<p class="muted tiny voice-empty">Нет голосов — добавьте хотя бы один.</p>'}</div>
       <button type="button" class="btn btn-ghost btn-sm" data-add-voice="${lang}">＋ Добавить голос (${title})</button>
     </section>`;
@@ -1765,22 +1795,33 @@ function addVoiceRow(lang) {
   $('[data-f=id]', row).focus();
 }
 
-$('#btnTestKeys').onclick = async () => {
-  busy($('#btnTestKeys'), true, 'Проверяю…');
-  $('#keysStatus').textContent = 'Проверяю ключи…';
+// Проверка ключей: сервер проверяет сохранённые ключи обоих сервисов одним запросом;
+// кнопка раздела «Сервис» сообщает про CLODEX, кнопка раздела «Озвучка» — про Fish Audio.
+async function testKeys(button, which) {
+  const name = {clodex: 'CLODEX', fish: 'Fish Audio'};
+  const show = (key, text) => { $(key === 'clodex' ? '#keysStatus' : '#fishKeyStatus').textContent = text; };
+  if (S.settingsDirty) toast('Проверяются сохранённые ключи. Новый ключ сначала сохраните.', 'warn', 6000);
+  busy(button, true, 'Проверяю…');
+  show(which, `Проверяем ключ ${name[which]}…`);
   try {
     const r = await api('/api/settings/test', { method: 'POST' });
-    $('#keysStatus').textContent = `CLODEX: ${r.clodex}\nFISH: ${r.fish}`;
-    toast(r.clodex.startsWith('ok') && r.fish.startsWith('ok') ? 'Все ключи рабочие' : 'Есть проблемы с ключами', r.fish.startsWith('ok') ? 'ok' : 'warn', 7000);
-  } catch (e) { $('#keysStatus').textContent = e.message; }
-  busy($('#btnTestKeys'), false);
-};
+    for (const key of ['clodex', 'fish']) show(key, `${name[key]}: ${r[key] === 'ok' ? 'ключ работает' : r[key]}`);
+    toast(r[which] === 'ok' ? `Ключ ${name[which]} работает` : `Ключ ${name[which]}: ${r[which]}`, r[which] === 'ok' ? 'ok' : 'warn', 7000);
+  } catch (e) { show(which, e.message); }
+  busy(button, false);
+}
+$('#btnTestKeys').onclick = () => testKeys($('#btnTestKeys'), 'clodex');
+$('#btnTestFishKey').onclick = () => testKeys($('#btnTestFishKey'), 'fish');
 
 $('#btnResetSettings').onclick = async () => {
-  if (!(await uiConfirm('Сбросить все настройки и промпты к значениям по умолчанию?', {title: 'Сбросить настройки?', ok: 'Сбросить', danger: true}))) return;
-  await api('/api/settings/reset', { method: 'POST' });
-  await loadSettings();
-  toast('Настройки сброшены', 'ok');
+  if (!(await uiConfirm('Модели, параметры и промпты вернутся к значениям по умолчанию, а ключи, введённые на этой странице, будут стёрты (ключи из переменных окружения останутся). Проекты, голоса и аккаунты не затрагиваются.', {title: 'Сбросить настройки?', ok: 'Сбросить', danger: true}))) return;
+  try {
+    await api('/api/settings/reset', { method: 'POST' });
+    await loadSettings();
+    S.settingsDirty = false; fillSettings(); renderVoiceEditor();
+    $('#settingsStatus').textContent = 'Настройки сброшены';
+    toast('Настройки сброшены', 'ok');
+  } catch (e) { toast(e.message, 'err', 8000); }
 };
 
 /* ============================================================
@@ -1902,7 +1943,7 @@ async function loadModels() {
     $('#modelsStatus').textContent = `Получено моделей: ${r.models.length}. Выбор применяется после сохранения настроек.`;
   } catch (e) {
     fillModelSelects(true);
-    const message = /CLODEX/i.test(e.message) && !S.settings.clodexKeySet ? 'Список моделей не получен: введите CLODEX API ключ выше и сохраните настройки.' : `Список моделей не получен: ${e.message.replace(/[.\s]+$/, '')}.`;
+    const message = /CLODEX/i.test(e.message) && !S.settings.clodexKeySet ? 'Список моделей не получен: введите CLODEX API ключ в карточке «Ключи доступа» и сохраните настройки.' : `Список моделей не получен: ${e.message.replace(/[.\s]+$/, '')}.`;
     $('#modelsStatus').textContent = message + ' Пока доступны модели из текущих настроек.';
   } finally { busy($('#btnRefreshModels'), false); }
 }
@@ -2085,7 +2126,7 @@ $('#btnSaveAnimSource').onclick = async () => {
   } catch (e) { $('#animEditStatus').textContent = e.message; toast(e.message, 'err', 9000); }
   finally { busy($('#btnSaveAnimSource'), false); }
 };
-/* Ссылки «… — в «Настройках»»: после перехода прокручиваем к нужной карточке. */
+/* Ссылки «… — в «Настройках»» открывают нужный раздел (адрес /settings/<раздел>) и прокручивают к карточке. */
 document.addEventListener('click', (event) => {
   const link = event.target.closest('[data-scroll]');
   if (!link) return;
@@ -2094,7 +2135,7 @@ document.addEventListener('click', (event) => {
 });
 $('.tab[data-tab="settings"]').addEventListener('input', (event) => {
   if (event.target.id === 'promptFilter' || event.target.id === 'setAdvanced') return;
-  if (event.target.closest('#warmupCard')) return;   // прогрев TikTok сохраняется сам
+  if (event.target.closest('[data-autosave]')) return;   // «Компьютер», «Аккаунты», прогрев TikTok: всё применяется сразу
   if (!S.settingsFilled) return;   // автозаполнение до заполнения формы не считается изменением
   S.settingsDirty = true; $('#settingsStatus').textContent = 'Есть несохранённые изменения';
 });

@@ -254,6 +254,14 @@ def request_command(platform, kind, now=None, where='pc'):
         _atomic_write(accounts_path(), data)
 
 
+def waiting_command(where='pc', now=None):
+    """Есть ли команда (вход, проверка, перенос сессии), которая ждёт этот браузер: ПК или сервер."""
+    now = now or time.time()
+    with LOCK:
+        return any(c['status'] == 'waiting' and c['where'] == where and now - (c.get('createdAt') or now) <= COMMAND_WAIT
+                   for c in _accounts()['commands'])
+
+
 def command_report(cid, data, now=None):
     """Отчёт по команде: промежуточный (final=False) или итоговый с состоянием сессии.
     Перенос сессии: агент присылает cookies профиля ПК — сервер сохраняет их и сразу проверяет у себя."""

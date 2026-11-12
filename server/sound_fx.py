@@ -2057,7 +2057,7 @@ def engine_order(pref, k):
     if pref == 'freesound':
         if k.get(pref):
             return [pref, 'procedural'], pref, ''
-        return ['procedural'], pref, f'{ENGINE_TITLES[pref]}: не задан API-ключ (Настройки → Звуковые эффекты)'
+        return ['procedural'], pref, f'{ENGINE_TITLES[pref]}: не задан API-ключ («Настройки» → «Сервис» → «Ключи доступа»)'
     if pref == 'procedural':
         return ['procedural'], 'procedural', ''
     order = (['freesound'] if k.get('freesound') else []) + ['procedural']

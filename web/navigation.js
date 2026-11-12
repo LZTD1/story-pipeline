@@ -1,5 +1,5 @@
 'use strict';
-/* Навигация: адреса страниц (/projects, /settings, /p/12/voice?part=2), кнопки браузера «назад/вперёд»,
+/* Навигация: адреса страниц (/projects, /settings/accounts, /p/12/voice?part=2), кнопки браузера «назад/вперёд»,
    место в каждом проекте, сквозная нумерация шагов по их текущему порядку, кнопки «Перейти к …»,
    галочки готовности, плашки части и заголовок вкладки. Подключается последним. */
 (() => {
@@ -21,13 +21,15 @@
   /* ---------- адреса ---------- */
   function parseRoute(loc = location) {
     const path = loc.pathname.replace(/\/+$/, '') || '/';
-    if (path === '/settings') return {tab: 'settings'};
+    // /settings — раздел, открытый в прошлый раз; /settings/<раздел> — конкретный (service, voice, computer, accounts).
+    const settings = path.match(/^\/settings(?:\/([a-z-]+))?$/);
+    if (settings) return {tab: 'settings', section: window.SettingsNav?.valid(settings[1]) ? settings[1] : null};
     const m = path.match(/^\/p\/(\d+)(?:\/([a-z-]+))?$/);
     if (m) return {tab: 'content', id: +m[1], step: STEP[m[2]] || null, part: +new URLSearchParams(loc.search).get('part') || null};
     return {tab: 'library'};
   }
   function routeFor() {
-    if (S.tab === 'settings') return '/settings';
+    if (S.tab === 'settings') return '/settings/' + (window.SettingsNav?.current() || 'service');
     if (S.tab !== 'content' || !S.story) return '/projects';
     const step = SLUG[S.step] ? S.step : 2;
     return `/p/${S.story.id}/${SLUG[step]}` + (PART_STEPS.has(step) && part() > 1 ? `?part=${part()}` : '');
@@ -78,6 +80,11 @@
     return true;
   }
   async function apply(route) {
+    if (route.tab === 'settings') {
+      if (route.section) window.SettingsNav?.show(route.section);
+      // Уже в настройках — меняется только раздел: форму не перезаполняем, раскрытые блоки не сворачиваем.
+      return S.tab === 'settings' ? undefined : showTab('settings');
+    }
     if (route.tab !== 'content') return showTab(route.tab);
     if (!S.stories.some(s => s.id === route.id)) {
       toast('Проект не найден — возможно, он удалён', 'warn');
@@ -110,6 +117,7 @@
           if (saved?.step) S.step = saved.step;
           await openStory(last);
         }
+        if (route.tab === 'settings' && route.section) window.SettingsNav?.show(route.section);
         showTab(route.tab === 'settings' ? 'settings' : 'library');
         if (route.tab === 'content') toast('Проект не найден — возможно, он удалён', 'warn');
       }
@@ -267,7 +275,7 @@
     $('#btnProjects').classList.toggle('is-current', S.tab === 'library');
     $('#partToolbar').hidden = !inProject || !PART_STEPS.has(S.step);
     marks(); chips(); nextButtons(); edge();
-    const where = S.tab === 'settings' ? 'Настройки'
+    const where = S.tab === 'settings' ? `Настройки · ${window.SettingsNav?.title() || ''}`.replace(/ · $/, '')
       : inProject ? `${story.title || 'Без названия'} · ${NAME[S.step] || ''}${PART_STEPS.has(S.step) && partCount() > 1 ? ' ч.' + part() : ''}`
       : 'Проекты';
     TaskStatus.setBase(`${where} — Story Studio`);
