@@ -188,6 +188,7 @@ body{margin:0} article{height:100vh;display:flex;align-items:center;gap:10px} vi
 <button data-e2e="comment-post">Post</button><ul id="list"></ul></div>
 <script>
 const send = (kind, value) => fetch('/event', {method: 'POST', body: JSON.stringify({kind, value})});
+if (location.search.includes('cookies')) send('cookie', document.cookie);
 document.querySelectorAll('[data-e2e="like-icon"]').forEach(b => b.onclick = () => {
   const on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', String(on));
   send(on ? 'like' : 'unlike', b.closest('article').querySelector('a').getAttribute('href')); });

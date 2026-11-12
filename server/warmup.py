@@ -40,7 +40,7 @@ STAT_KEYS = ('videos', 'skip', 'half', 'full', 'halfPlus', 'likes', 'comments', 
 
 
 def defaults():
-    return {'enabled': False, 'duration': 30, 'timezone': 'UTC',
+    return {'enabled': False, 'duration': 30, 'timezone': 'UTC', 'where': 'pc',
             'schedule': {'enabled': False, 'times': ['10:00', '19:00'], 'duration': 20},
             'rules': dict(DEFAULT_RULES)}
 
@@ -91,6 +91,11 @@ def normalize(patch, base):
         raise ValueError('Некорректные настройки прогрева')
     if 'enabled' in patch:
         out['enabled'] = bool(patch['enabled'])
+    if 'where' in patch:
+        # Где листать ленту: браузер ПК (агент) или браузер сервера (сессия перенесена с ПК).
+        if patch['where'] not in ('pc', 'server'):
+            raise ValueError('Выберите, где прогревать: ПК или сервер')
+        out['where'] = patch['where']
     if 'duration' in patch:
         out['duration'] = _minutes(patch['duration'], 'Автоотключение')
     if 'timezone' in patch:
@@ -168,8 +173,10 @@ def _stop(data, channel, reason):
 
 
 def _create(data, channel, trigger, minutes, now, slot=None):
+    where = data['accounts'][channel].get('where') or 'pc'
     session = {'id': secrets.token_hex(12), 'channel': channel, 'trigger': trigger, 'slot': slot, 'status': 'queued',
-               'createdAt': now, 'duration': minutes * 60, 'message': 'Ждём компьютер…',
+               'where': where, 'createdAt': now, 'duration': minutes * 60,
+               'message': 'Ждём браузер сервера…' if where == 'server' else 'Ждём компьютер…',
                'stats': {k: 0 for k in STAT_KEYS}, 'stopRequested': False}
     data['sessions'].append(session)
     return session
@@ -185,13 +192,24 @@ def start(channel, now=None):
         config = data['accounts'][channel]
         if not config['enabled']:
             raise ValueError(f'{NAMES[channel]}: сначала включите автопрогрев')
-        if publish.account(channel)['state'] != 'ok':
-            raise ValueError(f'Сначала войдите в {NAMES[channel]} на шаге «Публикация» — прогрев идёт в том же профиле браузера')
         if active(data, channel):
             raise ValueError(f'{NAMES[channel]}: прогрев уже идёт')
+        if not logged_in(config, channel):
+            raise ValueError(login_hint(config, channel))
         session = _create(data, channel, 'manual', config['duration'], now)
         _save(data)
         return session
+
+
+def logged_in(config, channel):
+    return publish.account(channel, config.get('where') or 'pc')['state'] == 'ok'
+
+
+def login_hint(config, channel):
+    if (config.get('where') or 'pc') == 'server':
+        return (f'{NAMES[channel]}: на сервере нет рабочей сессии — нажмите «Перенести на сервер» '
+                '(здесь или на шаге «Публикация»; ПК должен быть включён один раз)')
+    return f'Сначала войдите в {NAMES[channel]} на шаге «Публикация» — прогрев идёт в том же профиле браузера'
 
 
 def stop(channel):
@@ -233,7 +251,9 @@ def tick(now=None):
         changed = False
         for session in data['sessions']:
             if session['status'] == 'queued' and now - session['createdAt'] > QUEUE_WAIT:
-                session.update(status='missed', finishedAt=now, message='Компьютер так и не взял прогрев — он был не в сети или занят')
+                session.update(status='missed', finishedAt=now,
+                               message='Сервер так и не взял прогрев — проверьте «Браузер на сервере» в настройках'
+                               if session.get('where') == 'server' else 'Компьютер так и не взял прогрев — он был не в сети или занят')
                 changed = True
             elif session['status'] == 'running' and now - (session.get('leaseAt') or now) > LEASE:
                 session.update(status='error', finishedAt=now, message='Компьютер перестал отвечать во время прогрева')
@@ -248,9 +268,9 @@ def tick(now=None):
             done = {s.get('slot') for s in data['sessions'] if s['channel'] == channel and s.get('slot')}
             for key, moment in slots(config, now):
                 if moment <= now < moment + SLOT_WINDOW and key not in done:
-                    if publish.account(channel)['state'] != 'ok':
+                    if not logged_in(config, channel):
                         session = _create(data, channel, 'schedule', config['schedule']['duration'], now, key)
-                        session.update(status='missed', finishedAt=now, message=f'Не выполнен вход в {NAMES[channel]}')
+                        session.update(status='missed', finishedAt=now, message=login_hint(config, channel))
                     else:
                         created.append(_create(data, channel, 'schedule', config['schedule']['duration'], now, key))
                     changed = True
@@ -260,12 +280,12 @@ def tick(now=None):
     return created
 
 
-def claim(agent_name='ПК', now=None):
-    """Сеанс для свободного агента (после команд входа и публикаций)."""
+def claim(agent_name='ПК', now=None, where='pc'):
+    """Сеанс для свободного агента на ПК или браузера сервера (после команд входа и публикаций)."""
     now = now or time.time()
     with LOCK:
         data = _load()
-        session = next((s for s in data['sessions'] if s['status'] == 'queued'), None)
+        session = next((s for s in data['sessions'] if s['status'] == 'queued' and (s.get('where') or 'pc') == where), None)
         if not session:
             return None
         config = data['accounts'][session['channel']]
@@ -274,11 +294,11 @@ def claim(agent_name='ПК', now=None):
             _save(data)
             return None
         session.update(status='running', startedAt=now, leaseAt=now, until=now + session['duration'], agent=agent_name,
-                       message=f'Компьютер «{agent_name}» открывает ленту TikTok')
+                       message='Сервер открывает ленту TikTok' if where == 'server' else f'Компьютер «{agent_name}» открывает ленту TikTok')
         _save(data)
-        return {'kind': 'warmup', 'id': session['id'], 'platform': 'tiktok', 'channel': session['channel'],
+        return {'kind': 'warmup', 'id': session['id'], 'platform': 'tiktok', 'channel': session['channel'], 'where': where,
                 'seconds': session['duration'], 'rules': dict(config['rules']), 'limits': dict(LIMITS),
-                'account': publish.account(session['channel']).get('account') or ''}
+                'account': publish.account(session['channel'], where).get('account') or ''}
 
 
 def _running(sid):
@@ -344,8 +364,11 @@ def finish(sid, data, failed=False, now=None):
         if failed:
             session.update(status='error', message=message or 'Прогрев прервался')
             if data.get('reason') == 'login':
-                session['message'] = f'{NAMES[session["channel"]]}: сессия истекла — войдите заново на шаге «Публикация»'
-                publish.set_account(session['channel'], state='expired', checkedAt=now, message='Сессия истекла — войдите заново')
+                where = session.get('where') or 'pc'
+                session['message'] = (f'{NAMES[session["channel"]]}: сессия на сервере истекла — войдите на ПК и нажмите «Перенести на сервер»'
+                                      if where == 'server' else f'{NAMES[session["channel"]]}: сессия истекла — войдите заново на шаге «Публикация»')
+                publish.set_account(session['channel'], where, state='expired', checkedAt=now,
+                                    message='Сессия истекла — ' + ('перенесите её с ПК заново' if where == 'server' else 'войдите заново'))
         elif session.get('stopRequested'):
             session.update(status='stopped', message=f'{session.get("stopReason") or "Остановлено"}. {summary}')
         else:
@@ -368,6 +391,8 @@ def status(agent=None, now=None):
         sessions = [s for s in data['sessions'] if s['channel'] == channel]
         out['accounts'][channel] = {
             'name': NAMES[channel], 'login': {k: accounts[channel].get(k) for k in ('state', 'account', 'message')},
+            'serverLogin': {k: accounts[channel]['server'].get(k) for k in ('state', 'account', 'message', 'command')},
+            'pcCommand': accounts[channel].get('command'),
             'config': config, 'active': active(data, channel), 'sessions': sessions[-6:][::-1],
             'nextRun': next_run(config, now)}
     return out

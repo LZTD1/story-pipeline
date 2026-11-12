@@ -229,7 +229,7 @@ class AgentHubTests(AgentCase):
             requirements = archive.read('requirements-agent.txt').decode()
             readme = archive.read('README.txt').decode()
         self.assertTrue({'render_agent.py', 'video_export.py', 'shorts.py', 'publish_agent.py', 'README.txt'} <= names)
-        self.assertEqual(set(agent_hub.AGENT_FILES), {'render_agent.py', 'video_export.py', 'shorts.py', 'publish_agent.py'})
+        self.assertEqual(set(agent_hub.AGENT_FILES), {'render_agent.py', 'video_export.py', 'shorts.py', 'publish_agent.py', 'browser_runtime.py'})
         self.assertIn(agent_hub.QUICK_START, readme)
         self.assertIn('\r\n', readme)
         self.assertNotIn('загружаются в приложение', readme)

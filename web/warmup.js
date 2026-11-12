@@ -28,7 +28,7 @@
       <span class="warm-agent" id="warmAgent"></span>
     </div>
     <div id="warmBody"></div>
-    <p class="muted tiny warm-risk">Прогрев идёт на ПК в профиле браузера этого аккаунта (тот же, что для публикации) — ПК и агент должны быть включены. Публикация важнее: если она ждёт, прогрев уступает ей компьютер. Автоматизация может противоречить правилам TikTok — держите умеренные настройки и длительность.</p>`;
+    <p class="muted tiny warm-risk">Прогрев идёт в профиле браузера этого аккаунта — на ПК (агент должен быть включён) или на сервере (сессию один раз переносят с ПК, дальше ПК не нужен). Публикация важнее: если она ждёт, прогрев уступает ей компьютер. Автоматизация может противоречить правилам TikTok — держите умеренные настройки и длительность.</p>`;
   const body = card.querySelector('#warmBody');
 
   function rulesHtml(rules) {
@@ -52,7 +52,7 @@
     const share = left === null ? 0 : Math.min(100, Math.round((1 - left / Math.max(1, session.duration)) * 100));
     const link = session.current ? ` · <a href="${esc(session.current)}" target="_blank" rel="noopener">текущий ролик</a>` : '';
     return `<div class="warm-active" data-state="${esc(session.status)}">
-      <div class="warm-active-top"><b>${session.status === 'running' ? 'Идёт прогрев' : 'Прогрев ждёт компьютер'}</b>
+      <div class="warm-active-top"><b>${session.status === 'running' ? `Идёт прогрев${session.where === 'server' ? ' на сервере' : ''}` : session.where === 'server' ? 'Прогрев ждёт браузер сервера' : 'Прогрев ждёт компьютер'}</b>
         <span class="muted tiny">${session.trigger === 'schedule' ? `по расписанию (${esc(session.slot || '')})` : 'запущен вручную'}${left !== null ? ` · до автоотключения ${clock(left)}` : ` · ${Math.round(session.duration / 60)} мин`}</span></div>
       ${left !== null ? `<span class="pub-bar warm-bar"><i style="width:${share}%"></i></span>` : ''}
       <span class="tiny">Роликов: <b>${s.videos || 0}</b> (пропущено ${s.skip || 0}, до середины ${s.half || 0}, целиком ${s.full || 0}, дальше середины ${s.halfPlus || 0}) · лайков: <b>${s.likes || 0}</b> · комментариев: <b>${s.comments || 0}</b>${link}</span>
@@ -83,10 +83,25 @@
       if (box) box.innerHTML = activeHtml(active, config);
       return;
     }
-    const loggedIn = login.state === 'ok';
+    const where = config.where === 'server' ? 'server' : 'pc', remote = item.serverLogin || {};
+    const loggedIn = (where === 'server' ? remote.state : login.state) === 'ok';
+    const n = st.channel === 'tiktok2' ? 2 : 1, agentOnline = !!st.data?.agent?.online;
+    const transferring = item.pcCommand?.type === 'transfer' || remote.command;
+    const pcLine = login.state === 'ok' ? `<span class="pub-dot ok"></span> ПК: <b>${esc(login.account || 'вход выполнен')}</b>`
+      : `<span class="pub-chip ${esc(login.state || 'none')}">ПК: вход не выполнен</span> <span class="muted tiny">Войдите в TikTok ${n} на шаге «Публикация» проекта.</span>`;
+    const serverLine = remote.state === 'ok' ? `<span class="pub-dot ok"></span> Сервер: <b>${esc(remote.account || 'сессия есть')}</b>`
+      : `<span class="pub-chip ${esc(remote.state || 'none')}">Сервер: ${remote.state === 'expired' ? 'сессия истекла' : 'сессии нет'}</span>`;
+    const transfer = `<button type="button" class="btn ${remote.state === 'ok' ? 'btn-ghost' : 'btn-primary'} btn-sm" data-warm-transfer${agentOnline && login.state === 'ok' && !transferring ? '' : ' disabled'}
+      title="Сессия профиля ПК переносится в браузер сервера: дальше прогрев идёт на сервере, даже когда ПК выключен">${transferring ? 'Переносим…' : remote.state === 'ok' ? 'Перенести заново' : 'Перенести на сервер'}</button>`;
     body.innerHTML = `
-      <div class="warm-account">${loggedIn ? `<span class="pub-dot ok"></span> Аккаунт: <b>${esc(login.account || 'вход выполнен')}</b>`
-        : `<span class="pub-chip ${esc(login.state || 'none')}">вход не выполнен</span> <span class="muted tiny">Войдите в TikTok ${st.channel === 'tiktok2' ? 2 : 1} на шаге «Публикация» проекта — прогрев идёт в том же профиле браузера.</span>`}</div>
+      <div class="warm-line">
+        <label class="field warm-where"><span>Где прогревать</span><select data-warm="where">
+          <option value="pc"${where === 'pc' ? ' selected' : ''}>На ПК — браузер компьютера</option>
+          <option value="server"${where === 'server' ? ' selected' : ''}>На сервере — ПК может быть выключен</option></select></label>
+      </div>
+      <div class="warm-account">${where === 'pc' ? pcLine : `${serverLine} ${transfer}`}</div>
+      ${where === 'server' ? `<p class="muted tiny">${remote.command ? esc(remote.command.message || 'Сервер проверяет сессию…') : esc(remote.message ? remote.message.replace(/\.?$/, '.') : '')}
+        ${remote.state !== 'ok' ? `Чтобы прогревать на сервере, один раз перенесите сессию: войдите в TikTok ${n} на ПК (шаг «Публикация»), ПК и агент должны быть включены. ${login.state === 'ok' ? '' : 'Сейчас на ПК нет входа.'}` : ''}</p>` : ''}
       <label class="warm-switch"><input type="checkbox" data-warm="enabled"${config.enabled ? ' checked' : ''}><b>Автопрогрев включён</b>
         <small class="muted tiny">выключатель останавливает идущий сеанс и отключает расписание</small></label>
       <div class="warm-section${config.enabled ? '' : ' is-off'}">
@@ -139,9 +154,21 @@
   async function action(kind) {
     try {
       st.data = await api(`/api/warmup/${st.channel}/${kind}`, { method: 'POST', body: {} });
-      toast(kind === 'start' ? (st.data.agent?.online ? 'Прогрев передан компьютеру — на ПК откроется лента TikTok' : 'Прогрев ждёт компьютер: запустите агента') : 'Прогрев останавливается — агент досмотрит ролик и закроет браузер', 'ok', 7000);
+      const onServer = info()?.config?.where === 'server';
+      toast(kind === 'start' ? (onServer ? 'Прогрев запущен в браузере сервера — ПК для него не нужен'
+        : st.data.agent?.online ? 'Прогрев передан компьютеру — на ПК откроется лента TikTok' : 'Прогрев ждёт компьютер: запустите агента')
+        : 'Прогрев останавливается — досмотрим ролик и закроем браузер', 'ok', 7000);
     } catch (e) { toast(e.message, 'err', 8000); }
     render(); poll();
+  }
+
+  /** Перенос сессии ПК → сервер (та же команда, что на шаге «Публикация»). */
+  async function transfer() {
+    try {
+      await api(`/api/publish/${st.channel}/transfer`, { method: 'POST', body: { where: 'pc' } });
+      toast(`TikTok ${st.channel === 'tiktok2' ? 2 : 1}: ПК передаёт сессию на сервер, затем сервер проверит вход — около минуты`, 'ok', 8000);
+    } catch (e) { toast(e.message, 'err', 9000); }
+    await load(); poll();
   }
 
   function times() { return [...body.querySelectorAll('[data-time]')].map(input => input.value).filter(Boolean); }
@@ -151,6 +178,7 @@
     if (!b || b.disabled) return;
     if (b.dataset.warmChannel) { st.channel = b.dataset.warmChannel; localStorage.setItem('warmup-channel', st.channel); render(); return; }
     if (b.dataset.warmAction) return action(b.dataset.warmAction);
+    if (b.dataset.warmTransfer !== undefined) return transfer();
     const config = info()?.config;
     if (!config) return;
     if (b.dataset.timeAdd !== undefined) {
@@ -163,6 +191,7 @@
     const t = e.target, config = info()?.config;
     if (!config) return;
     if (t.dataset.warm === 'enabled') return save({ enabled: t.checked });
+    if (t.dataset.warm === 'where') return save({ where: t.value });
     if (t.dataset.warm === 'schedule.enabled') return save({ schedule: { enabled: t.checked } });
     if (t.dataset.warm === 'duration') return save({ duration: +t.value });
     if (t.dataset.warm === 'schedule.duration') return save({ schedule: { duration: +t.value } });
@@ -174,7 +203,7 @@
   function poll() {
     clearTimeout(st.timer);
     const visible = S.tab === 'settings';
-    const busy = Object.values(st.data?.accounts || {}).some(a => a.active);
+    const busy = Object.values(st.data?.accounts || {}).some(a => a.active || a.pcCommand || a.serverLogin?.command);
     st.timer = setTimeout(async () => { if (S.tab === 'settings') await load(); poll(); }, visible && busy ? 3000 : 15000);
   }
   window.addEventListener('popstate', () => { if (S.tab === 'settings') load(); });

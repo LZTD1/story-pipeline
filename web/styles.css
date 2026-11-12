@@ -841,3 +841,25 @@ b.sfx-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .warm-saved[data-kind="err"]{color:var(--danger)}
 .warm-risk{margin:0}
 @media (max-width:760px){.warm-row{grid-template-columns:1fr 1fr}}
+
+/* Публикация и прогрев: браузер ПК или сервера */
+.pub-acc-server{display:flex;flex-direction:column;gap:6px;margin-top:4px;padding-top:8px;border-top:1px dashed var(--line)}
+.pub-acc-who small:first-child{color:var(--muted);font-size:11px}
+.pub-card-line{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.pub-card-line .pub-lang[hidden]{display:none}
+
+/* «Настройки» → браузер на сервере и ПК (runtime.js) */
+#runtimeCard{display:flex;flex-direction:column;gap:12px}
+#runtimeCard h3{margin:0}
+.rt-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px}
+.rt-box{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--line);border-radius:var(--r-md)}
+.rt-box header{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.rt-box p{margin:0}
+.rt-flags{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px}
+.rt-flag.ok{color:var(--ok)}
+.rt-flag.no{color:var(--muted)}
+.rt-err{color:var(--danger)}
+.rt-fix{display:flex;flex-direction:column;gap:4px}
+.rt-hint{margin:8px 0 0;color:var(--warn)}
+.rt-hint[hidden]{display:none}
+.warm-where{min-width:280px}
