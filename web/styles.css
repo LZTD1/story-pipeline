@@ -757,9 +757,9 @@ b.sfx-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .style-pick-text small{color:var(--muted);font-size:10.5px;line-height:1.45}
 .style-pick-change{flex:none;padding:6px 10px;border:1px solid var(--line);border-radius:7px;color:var(--muted);font-size:11px}
 .detail-pick .segmented{align-self:flex-start}
-.style-modal{width:min(1080px,100%)}
+.style-modal{width:min(1200px,100%)}
 .style-modal .modal-body{display:grid;gap:14px}
-.style-modal-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+.style-modal-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px}
 .style-tile{position:relative;display:flex;flex-direction:column;min-width:0;padding:0;overflow:hidden;border:1px solid var(--line-strong);border-radius:var(--r-lg);background:var(--soft);color:var(--text);text-align:left;transition:border-color .18s var(--ease),transform .18s var(--ease)}
 .style-tile:hover{border-color:var(--active);transform:translateY(-2px)}
 .style-tile.is-selected{border-color:var(--ok);box-shadow:0 0 0 2px var(--ok) inset}

@@ -1,4 +1,42 @@
 {
+ "flat": {
+  "duration": 4,
+  "palette": {
+   "bg": "#58bfe8",
+   "surface": "#ead5a6",
+   "primary": "#f4eee2",
+   "secondary": "#e0453a",
+   "accent": "#f6b73c",
+   "ink": "#2b2438",
+   "shadow": "#2f5f8f",
+   "highlight": "#fff8e4"
+  },
+  "cast": [
+   {
+    "id": "hero",
+    "name": "Новичок",
+    "look": {
+     "build": "average",
+     "skin": "#f2c7a0",
+     "hair": {
+      "style": "spiky",
+      "color": "#5b3a29"
+     },
+     "eyes": "#6b4226",
+     "top": {
+      "type": "rags",
+      "color": "#f4eee2"
+     },
+     "bottom": {
+      "type": "pants",
+      "color": "#8a8790"
+     },
+     "shoes": "#2e2a33",
+     "accent": "#c9703a"
+    }
+   }
+  ]
+ },
  "vector": {
   "duration": 4,
   "palette": {

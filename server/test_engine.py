@@ -38,6 +38,52 @@ class EngineTests(unittest.TestCase):
                 self.assertIn(f"story-engine-2/{style}", html)
                 self.assertEqual('THREE' in html and 'WebGLRenderer' in html, style == '3d')
 
+    def test_flat_technique_draws_lineless_puppets_and_soft_helpers(self):
+        plan = plan_for('flat')
+        runtime = pipeline.scene_runtime(plan, 0, {})                 # без выбора автора — стиль по умолчанию
+        self.assertEqual(runtime['style'], 'flat')
+        scene = """function(g,t,p,env){
+          const L = env.lib, pal = env.pal;
+          L.sky(g, [pal.bg, pal.highlight]);
+          env.extra(1).draw(g, {x: 400, y: 640, h: 180, pose: 'walk', travel: t * 20});
+          L.defocus(g, .5);
+          const stroke = g.stroke;
+          let outlines = 0; g.stroke = function () { if (g.strokeStyle === pal.ink) outlines++; return stroke.call(this); };
+          const a = env.actor('hero').draw(g, {x: 200, y: 900, h: 520, pose: ['stand', 'sit', .5], emotion: 'laugh', arm2: [330, 480], tint: t > 3 ? pal.shadow : undefined});
+          g.stroke = stroke;
+          if (outlines) throw new Error('у куклы появился контур');
+          L.icon(g, 'coin', a.hand2.x, a.hand2.y, 40, pal.accent); L.icon(g, 'shield', 60, 60, 30, pal.highlight, pal.ink);
+          L.fx.sparkle(g, t, a.hand2.x, a.hand2.y, {n: 5, r: 50});
+        }"""
+        code, errors = pipeline.extract_code(scene, runtime)
+        self.assertEqual(errors, [])
+        self.assertEqual(pipeline.scene_notes(code, runtime), [])
+        # Неизвестный значок не роняет сцену: рисуется круг, а модель получает список доступных имён.
+        notes = ' '.join(pipeline.scene_notes(scene.replace("'coin'", "'ufo'"), runtime))
+        self.assertIn('Неизвестный значок «ufo»', notes)
+        self.assertIn('heart, star, coin', notes)
+        # Та же сцена в векторном стиле обводит героя цветом pal.ink — проверка контура действительно что-то ловит.
+        self.assertTrue(any('появился контур' in error for error in pipeline.extract_code(scene, pipeline.scene_runtime(plan, 0, {'motionStyle': 'vector'}))[1]))
+        html = pipeline.assemble(plan, [code], [{'key': 'c1', 'start': 0, 'end': 4, 'text': 'Реплика'}], 4, {})
+        for marker in ('story-engine-2/flat', 'SE.renderers.flat', 'lib.defocus = defocus', "cfg.style === 'flat' && SE.finish"):
+            self.assertIn(marker, html)
+
+    def test_cast_hair_style_reaches_the_renderers_and_easing_ends_exactly(self):
+        # Причёска из cast приходит как {style, color}: раньше она терялась, и у всех героев была одна и та же стрижка.
+        # Плавность на краях равна ровно 0 и 1: иначе «if (k > 0)» с outBack срабатывало с первого кадра сцены.
+        scene = """function(g,t,p,env){
+          const L = env.lib; L.sky(g, ['#123456', '#456789']);
+          const look = env.actor('hero').look, text = env.actor({id: 'x', look: {hair: 'long #ffffff'}}).look;
+          if (look.hair.style !== '%s' || text.hair.style !== 'long' || !text.female) throw new Error('причёска потеряна: ' + look.hair.style + ', ' + text.hair.style);
+          for (const name of ['outBack', 'outElastic', 'outBounce', 'inBack', 'inOut']) if (L.between(1, 1, 2, name) !== 0 || L.between(2, 1, 2, name) !== 1 || L.key(0, [[0, 0], [1, 5, name]]) !== 0) throw new Error('плавность на краю: ' + name);
+          env.actor('hero').draw(g, {x: 270, y: 800, h: 400}); L.circle(g, 100, 100, 30, '#ffffff');
+        }"""
+        for style in ('flat', 'vector', 'anime', 'pixel', 'stickman'):
+            with self.subTest(style=style):
+                plan = plan_for(style)
+                hair = CONFIG[style]['cast'][0]['look']['hair']['style']
+                self.assertEqual(pipeline.extract_code(scene % hair, pipeline.scene_runtime(plan, 0, {'motionStyle': style}))[1], [])
+
     def test_trial_run_reports_runtime_defects_with_actionable_text(self):
         plan = plan_for('vector')
         runtime = pipeline.scene_runtime(plan, 0, {})

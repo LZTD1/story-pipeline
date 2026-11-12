@@ -39,7 +39,7 @@ if (out.errors.length || input.run === false) finish();
 
 /* 3. Пробный прогон */
 const ENGINE = path.join(__dirname, 'engine');
-const style = ['vector', 'pixel', 'anime', '3d', 'stickman'].includes(input.style) ? input.style : 'vector';
+const style = ['flat', 'vector', 'pixel', 'anime', '3d', 'stickman'].includes(input.style) ? input.style : 'vector';
 const duration = Math.max(.1, Number(input.duration) || 8);
 const stats = {draws: 0, bad: null, time: 0};
 const DRAW = new Set(['fill', 'stroke', 'fillRect', 'strokeRect', 'fillText', 'strokeText', 'drawImage', 'putImageData']);
@@ -80,7 +80,7 @@ sandbox.window = sandbox; sandbox.globalThis = sandbox; sandbox.self = sandbox;
 sandbox.document = {createElement: () => fakeCanvas(300, 150), fonts: {addEventListener() {}}};
 vm.createContext(sandbox);
 try {
-  const files = ['lib.js', 'actors-core.js', 'actors-vector.js', 'actors-head.js', 'actors-simple.js', 'runtime.js'];
+  const files = ['lib.js', 'actors-core.js', 'actors-vector.js', 'actors-head.js', 'actors-flat.js', 'actors-simple.js', 'soft.js', 'runtime.js'];
   if (style === '3d') {
     sandbox.THREE = require(path.join(ENGINE, 'vendor', 'three.min.js'));
     files.push('stage3d.js');

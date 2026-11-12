@@ -1,14 +1,15 @@
-/* Story Engine · actors-head — голова, лицо, причёски и головные уборы (вектор и аниме).
-   Рисуется в локальных координатах головы: +x — куда смотрит персонаж, единица = радиус головы. */
+/* Story Engine · actors-head — голова, лицо, причёски и головные уборы (вектор, аниме и моушн-дизайн).
+   Рисуется в локальных координатах головы: +x — куда смотрит персонаж, единица = радиус головы.
+   opt.flat — моушн-дизайн: формы без контура, круглые глаза с бликом и румянец; opt.ink в этом режиме — цвет черт лица. */
 (() => {
   'use strict';
   const {lib, state, num} = SE, {clamp, shade, mix, rgba} = lib, RAD = Math.PI / 180, TAU = Math.PI * 2;
 
   SE.drawHead = function drawHead(g, look, s, opt) {
-    const {anime, ink, ol, C} = opt, r = s.d.head * s.h, E = s.E, tinted = !!s.tint, t = s.time;
+    const {anime, ink, ol, C} = opt, flat = !!opt.flat, r = s.d.head * s.h, E = s.E, tinted = !!s.tint, t = s.time;
     const hair = C(look.hair.color), hairDark = C(shade(look.hair.color, -.22)), skin = C(look.skin), sway = Math.sin(t * 1.8 + look.seed) * .06;
     const P = (x, y) => [x * r, y * r];
-    const fillStroke = (fill, w) => { if (fill) { g.fillStyle = fill; g.fill(); } if (ink && w !== 0) { g.strokeStyle = ink; g.lineWidth = w || ol; g.lineJoin = 'round'; g.lineCap = 'round'; g.stroke(); } };
+    const fillStroke = (fill, w) => { if (fill) { g.fillStyle = fill; g.fill(); } if (ink && w !== 0 && !flat) { g.strokeStyle = ink; g.lineWidth = w || ol; g.lineJoin = 'round'; g.lineCap = 'round'; g.stroke(); } };
     const blob = (pts, fill, w) => { lib.blob(g, pts.map(p => P(p[0], p[1])), null, null); fillStroke(fill, w); };
     const poly = (pts, fill, w) => { g.beginPath(); pts.forEach((p, i) => (i ? g.lineTo(p[0] * r, p[1] * r) : g.moveTo(p[0] * r, p[1] * r))); g.closePath(); fillStroke(fill, w); };
     const stroke = (pts, color, w, curveIt) => {
@@ -31,7 +32,7 @@
       else if (style === 'bob') blob([[-1.02, -.4], [-1.2, .5], [-.95, 1.2], [-.3, 1.2], [-.1, .4]], hairDark);
       else if (style === 'afro') disc(-.12, -.32, 1.5, hair);
       else if (style === 'curly') for (let i = 0; i < 7; i++) disc(-1.0 + .16 * Math.sin(i * 2), -.75 + i * .27, .36, hairDark);
-      else if (style === 'ponytail') { SE.limb(g, [P(-.85, -.2), P(-1.4, .15), P(-1.35 + sway * 2, 1.15)], r * .36, hairDark, ink, ol); }
+      else if (style === 'ponytail') { SE.limb(g, [P(-.85, -.2), P(-1.4, .15), P(-1.35 + sway * 2, 1.15)], r * .36, hairDark, flat ? null : ink, ol); }
       else if (style === 'braid') for (let i = 0; i < 6; i++) oval(-.92 + sway * i * .4, .2 + i * .36, .2, .23, hairDark);
     } else if (['long', 'bob', 'braid', 'ponytail'].includes(style)) blob([[-1.0, -.2], [-1.15, .6], [-.9 + sway, 1.5], [-.3, 1.4], [-.2, .3]], hairDark);
 
@@ -59,7 +60,10 @@
       }
       const h2 = ry * Math.min(open, 1.45), px = cx + s.look2[0] * rx * .34, py = cy + s.look2[1] * h2 * .3;
       g.save(); g.beginPath(); g.ellipse(cx * r, cy * r, rx * r, h2 * r, 0, 0, TAU); g.fillStyle = '#ffffff'; g.fill(); g.clip();
-      if (anime) {
+      if (flat) {
+        const iris = look.eyes === '#2b2330' ? mix(look.hair.color, '#7a4a2a', .65) : look.eyes, ir = Math.min(rx, h2) * .78;
+        disc(px, py, ir, iris, 0); disc(px, py, ir * .56 * E.pupil, '#1d1420', 0); disc(px - ir * .42, py - ir * .44, ir * .3, '#ffffff', 0);
+      } else if (anime) {
         const iris = look.eyes === '#2b2330' ? mix(look.hair.color, '#3d6fd6', .55) : look.eyes;
         oval(px, py + h2 * .06, rx * .8, h2 * .9, iris, 0); oval(px, py + h2 * .12, rx * .42 * E.pupil, h2 * .5 * E.pupil, shade(iris, -.7), 0);
         g.fillStyle = rgba(shade(iris, -.6), .55); g.fillRect((cx - rx) * r, (cy - h2) * r, rx * 2 * r, h2 * .5 * r);
@@ -69,34 +73,37 @@
       }
       if (E.lid) { g.fillStyle = shade(look.skin, -.1); g.fillRect((cx - rx) * r, (cy - h2) * r, rx * 2 * r, h2 * 2 * E.lid * .9 * r); }
       g.restore();
-      if (anime) { stroke([[cx - rx * 1.08, cy - h2 * .45], [cx - rx * .1, cy - h2 * 1.3], [cx + rx * 1.1, cy - h2 * .5]], ink, Math.max(1.2, r * .075), true); }
+      if (flat) { stroke([[cx - rx * 1.04, cy - h2 * .4], [cx, cy - h2 * 1.42], [cx + rx * 1.04, cy - h2 * .4]], ink, Math.max(1, r * .05), true); }
+      else if (anime) { stroke([[cx - rx * 1.08, cy - h2 * .45], [cx - rx * .1, cy - h2 * 1.3], [cx + rx * 1.1, cy - h2 * .5]], ink, Math.max(1.2, r * .075), true); }
       else { g.beginPath(); g.ellipse(cx * r, cy * r, rx * r, h2 * r, 0, 0, TAU); g.strokeStyle = ink; g.lineWidth = Math.max(1, ol * .7); g.stroke(); }
       if (E.lid) stroke([[cx - rx, cy - h2 + h2 * 2 * E.lid * .9], [cx + rx, cy - h2 + h2 * 2 * E.lid * .9]], ink, lw);
     }
     function face() {
-      const blush = num(E.blush);
-      if (blush) { g.fillStyle = rgba('#ff6b6b', .3 * blush); g.beginPath(); g.ellipse(.12 * r, .34 * r, .2 * r, .11 * r, 0, 0, TAU); g.fill(); g.beginPath(); g.ellipse(.66 * r, .32 * r, .13 * r, .1 * r, 0, 0, TAU); g.fill(); }
+      const blush = flat ? .62 + .38 * num(E.blush) : num(E.blush);
+      if (flat) { g.fillStyle = rgba(mix(look.skin, '#ff5a5a', .55), .5 * blush); for (const [x, y, rad] of [[.02, .36, .2], [.7, .34, .15]]) { g.beginPath(); g.arc(x * r, y * r, rad * r, 0, TAU); g.fill(); } }
+      else if (blush) { g.fillStyle = rgba('#ff6b6b', .3 * blush); g.beginPath(); g.ellipse(.12 * r, .34 * r, .2 * r, .11 * r, 0, 0, TAU); g.fill(); g.beginPath(); g.ellipse(.66 * r, .32 * r, .13 * r, .1 * r, 0, 0, TAU); g.fill(); }
       if (anime) { g.fillStyle = rgba(shade(look.skin, -.45), .22); g.beginPath(); g.ellipse(.15 * r, -.62 * r, .8 * r, .26 * r, 0, 0, TAU); g.fill(); }
-      const ey = anime ? .02 : -.06;
-      eye(.6, ey, anime ? .15 : .135, anime ? .27 : .225, false);
-      eye(.1, ey, anime ? .21 : .185, anime ? .29 : .245, true);
+      const ey = anime ? .02 : flat ? -.03 : -.06;
+      eye(.6, ey, anime ? .15 : flat ? .185 : .135, anime ? .27 : flat ? .25 : .225, false);
+      eye(.1, ey, anime ? .21 : flat ? .235 : .185, anime ? .29 : flat ? .28 : .245, true);
       /* брови: внутренний конец у переносицы поднимается (грусть) или опускается (злость) */
-      const browColor = shade(look.hair.color === '#3a2f3c' ? '#2a2230' : look.hair.color, -.35), by = (anime ? -.42 : -.44) - num(E.browY) * .13, bw = Math.max(1.4, r * (anime ? .055 : .095));
+      const browColor = shade(look.hair.color === '#3a2f3c' ? '#2a2230' : look.hair.color, -.35), by = (anime ? -.42 : -.44) - num(E.browY) * .13, bw = Math.max(1.4, r * (anime ? .055 : flat ? .07 : .095));
       const a = num(E.brow) * RAD;
       for (const [cx, half, sign, extra] of [[.1, .22, -1, E.asym ? -.1 : 0], [.6, .16, 1, 0]]) {
         const dx = Math.cos(a * sign) * half, dy = Math.sin(a * sign) * half;
         stroke([[cx - dx, by + extra - dy], [cx + dx, by + extra + dy]], browColor, bw);
       }
-      if (anime) stroke([[.41, .2], [.44, .27]], shade(look.skin, -.4), Math.max(1, ol * .8));
+      if (flat) stroke([[.4, .17], [.45, .25]], shade(look.skin, -.24), Math.max(1, r * .06));
+      else if (anime) stroke([[.41, .2], [.44, .27]], shade(look.skin, -.4), Math.max(1, ol * .8));
       else stroke([[.37, .0], [.48, .2], [.37, .25]], ink, Math.max(1, ol * .8));
       /* рот */
-      const mw = num(E.mw, 1) * (anime ? .2 : .3), mx = anime ? .3 : .32, my = anime ? .56 : .54, cv = num(E.curve) * .14, op = num(E.open), tilt = E.asym ? -.07 : 0;
+      const mw = num(E.mw, 1) * (anime ? .2 : flat ? .24 : .3), mx = anime ? .3 : .32, my = anime ? .56 : .54, cv = num(E.curve) * .14, op = num(E.open), tilt = E.asym ? -.07 : 0;
       if (op > .1) {
         g.beginPath(); g.moveTo((mx - mw) * r, (my - cv * .3) * r); g.quadraticCurveTo(mx * r, (my + cv * .5 - op * .04) * r, (mx + mw) * r, (my - cv * .3 + tilt) * r);
         g.quadraticCurveTo(mx * r, (my + op * .5 + cv) * r, (mx - mw) * r, (my - cv * .3) * r); g.closePath();
         g.fillStyle = '#4a1a26'; g.fill();
         if (op > .42) { g.save(); g.clip(); g.fillStyle = '#e0707a'; g.beginPath(); g.ellipse(mx * r, (my + op * .36 + cv * .6) * r, mw * .7 * r, op * .16 * r, 0, 0, TAU); g.fill(); g.restore(); }
-        g.strokeStyle = ink; g.lineWidth = Math.max(1, ol * .85); g.lineJoin = 'round'; g.stroke();
+        if (!flat) { g.strokeStyle = ink; g.lineWidth = Math.max(1, ol * .85); g.lineJoin = 'round'; g.stroke(); }
       } else stroke([[mx - mw, my - cv * .45], [mx, my + cv], [mx + mw, my - cv * .45 + tilt]], ink, Math.max(1, ol * (anime ? .9 : 1.05)), true);
       if (E.sweat) { g.fillStyle = rgba('#9fd8ff', .9 * E.sweat); g.beginPath(); g.moveTo(-.5 * r, -.62 * r); g.quadraticCurveTo(-.72 * r, -.2 * r, -.5 * r, -.16 * r); g.quadraticCurveTo(-.3 * r, -.2 * r, -.5 * r, -.62 * r); g.fill(); }
       if (E.tears) for (const x of [.1, .6]) stroke([[x, .16], [x - .02, .42 + .1 * Math.sin(t * 5 + x * 9)]], rgba('#9fd8ff', .9), Math.max(1.5, r * .07));
@@ -122,7 +129,7 @@
         return;
       }
       /* контур: от лба через макушку к затылку, затем линия роста волос обратно */
-      const spike = hat ? 0 : style === 'spiky' ? .46 : style === 'messy' ? .2 : anime ? .1 : 0, pts = [], n = 13, a0 = -26, a1 = -219;
+      const spike = hat ? 0 : style === 'spiky' ? (flat ? .3 : .46) : style === 'messy' ? (flat ? .14 : .2) : anime ? .1 : 0, pts = [], n = 13, a0 = -26, a1 = -219;
       for (let i = 0; i <= n; i++) {
         const ang = (a0 + (a1 - a0) * i / n) * RAD, k = 1.05 + (spike && i % 2 && i < n - 1 ? spike : 0);
         pts.push([Math.cos(ang + (i % 2 ? .12 : 0)) * .97 * k, Math.sin(ang) * 1.07 * k - .02]);
@@ -149,7 +156,7 @@
       else if (wear === 'crown') { poly([[-.74, -.72], [-.84, -1.36], [-.44, -1.04], [-.08, -1.5], [.3, -1.06], [.72, -1.4], [.72, -.78]], C(look.accent)); disc(-.08, -1.0, .1, '#e23b5a', 0); }
       else if (wear === 'kerchief') { blob([[-1.08, .2], [-1.0, -.9], [0, -1.3], [.94, -.92], [1.04, -.34], [.5, -.56], [-.1, -.5], [-.46, .56]], wearColor); stroke([[-.44, .5], [.1, 1.02], [.34, .92]], dark, Math.max(1.5, r * .09)); disc(.14, 1.04, .12, wearColor); }
       else if (wear === 'headband') stroke([[-.94, -.42], [.0, -.66], [.92, -.5]], C(look.accent), Math.max(2, r * .14), true);
-      else if (wear === 'hood') { g.beginPath(); g.ellipse(.06 * r, -.04 * r, 1.12 * r, 1.22 * r, 0, -8 * RAD, 150 * RAD, true); g.strokeStyle = wearColor; g.lineWidth = r * .34; g.lineCap = 'round'; g.stroke(); if (ink) { g.beginPath(); g.ellipse(.06 * r, -.04 * r, 1.3 * r, 1.4 * r, 0, -8 * RAD, 150 * RAD, true); g.strokeStyle = ink; g.lineWidth = ol; g.stroke(); } }
+      else if (wear === 'hood') { g.beginPath(); g.ellipse(.06 * r, -.04 * r, 1.12 * r, 1.22 * r, 0, -8 * RAD, 150 * RAD, true); g.strokeStyle = wearColor; g.lineWidth = r * .34; g.lineCap = 'round'; g.stroke(); if (ink && !flat) { g.beginPath(); g.ellipse(.06 * r, -.04 * r, 1.3 * r, 1.4 * r, 0, -8 * RAD, 150 * RAD, true); g.strokeStyle = ink; g.lineWidth = ol; g.stroke(); } }
     }
   };
 })();

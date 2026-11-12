@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 
 ENGINE_DIR = Path(__file__).resolve().parent / 'engine'
-CORE_FILES = ('lib.js', 'actors-core.js', 'actors-vector.js', 'actors-head.js', 'actors-simple.js', 'runtime.js')
+CORE_FILES = ('lib.js', 'actors-core.js', 'actors-vector.js', 'actors-head.js', 'actors-flat.js', 'actors-simple.js', 'soft.js', 'runtime.js')
 STAGE3D_FILES = ('vendor/three.min.js', 'stage3d.js')
 ROLES = ('bg', 'surface', 'primary', 'secondary', 'accent', 'ink', 'shadow', 'highlight')
 HEX = re.compile(r'#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b')

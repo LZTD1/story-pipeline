@@ -3,10 +3,10 @@
    • шаг «Стиль» — три варианта от ИИ карточками с палитрой, один становится стилем истории;
    • шаг «Анимация» — модальное окно техник отрисовки с анимированным превью и уровень анимации. */
 (() => {
-  let styles = [], details = [], chosen = 'vector', level = 'medium', pending = null, saving = 0;
+  let styles = [], details = [], fallback = 'flat', chosen = fallback, level = 'medium', pending = null, saving = 0;   // fallback — стиль по умолчанию из каталога сервера
   const ROLE_HINT = {bg: 'фон', surface: 'поверхности', primary: 'основной', secondary: 'дополнительный', accent: 'акцент', ink: 'контур', shadow: 'тень', highlight: 'свет'};
   const VALUE = {light: 'светлый ключ', mid: 'средний ключ', dark: 'тёмный ключ'};
-  const styleOf = id => styles.find(s => s.id === id) || styles[0] || {id: 'vector', name: 'Векторный 2D', tagline: ''};
+  const styleOf = id => styles.find(s => s.id === id) || styles.find(s => s.id === fallback) || styles[0] || {id: 'flat', name: 'Моушн-дизайн', tagline: ''};
 
   /* ---------- шаг «Анимация»: техника и уровень ---------- */
   function paintChoice() {
@@ -145,9 +145,9 @@
   }
 
   window.stylePicker = {
-    catalog(data) { styles = data.styles || []; details = data.details || []; renderLevels(); paintChoice(); },
+    catalog(data) { styles = data.styles || []; details = data.details || []; if (styles.some(s => s.id === data.defaultStyle)) fallback = data.defaultStyle; renderLevels(); paintChoice(); },
     restore() {
-      chosen = styles.some(s => s.id === S.story?.motionStyle) ? S.story.motionStyle : (styles[0]?.id || 'vector');
+      chosen = styles.some(s => s.id === S.story?.motionStyle) ? S.story.motionStyle : styleOf(fallback).id;
       level = details.some(d => d.id === S.story?.detailLevel) ? S.story.detailLevel : 'medium';
       paintChoice(); renderOptions();
     },

@@ -127,5 +127,5 @@
   }
   SE.renderers.vector = (g, look, s) => body(g, look, s, false);
   SE.renderers.anime = (g, look, s) => body(g, look, s, true);
-  Object.assign(SE, {roundPoly, shape, limb});
+  Object.assign(SE, {roundPoly, shape, limb, SKIRT});
 })();

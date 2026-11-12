@@ -7,6 +7,9 @@ import prompts
 
 # (id, название, ключ промпта техники, короткое описание для карточки выбора)
 STYLES = [
+    ('flat', 'Моушн-дизайн', 'motionStyleFlat',
+     'Плоские формы без контура, мягкий свет и лёгкое зерно. Герои-куклы на живом фоне, крупные планы рук, предметов '
+     'и интерфейсов.'),
     ('vector', 'Векторный 2D', 'motionStyleVector',
      'Плоская иллюстрация с чётким контуром, слоями глубины и мягким светом. Универсальный стиль для любых историй.'),
     ('pixel', 'Пиксель-арт', 'motionStylePixel',
@@ -19,8 +22,9 @@ STYLES = [
      'Минимализм: фигурки из линий, чистый фон, юмор и ясность через позы.'),
 ]
 STYLE_IDS = [row[0] for row in STYLES]
-DEFAULT_STYLE = 'vector'
-# Старые значения из сохранённых задач и браузеров сводятся к векторному стилю.
+DEFAULT_STYLE = 'flat'
+# Старые значения из сохранённых задач и браузеров сводятся к векторному стилю: такие ролики рисовались с контуром.
+LEGACY_STYLE = 'vector'
 LEGACY_STYLES = {'vector-cinematic', 'cinematic', 'custom', 'paper', 'type', 'comic', 'neon', 'ink', 'premium'}
 # (id, название, ключ промпта, пояснение для интерфейса)
 DETAILS = [
@@ -37,7 +41,9 @@ def style_id(value):
     """Привести любое сохранённое значение стиля к действующему идентификатору."""
     if value in STYLE_IDS:
         return value
-    if value in (None, '') or value in LEGACY_STYLES:
+    if value in LEGACY_STYLES:
+        return LEGACY_STYLE
+    if value in (None, ''):
         return DEFAULT_STYLE
     raise ValueError(f'Неизвестный стиль motion-сцены: {value!r}')
 
@@ -114,6 +120,15 @@ def job_options(job):
     except ValueError:
         detail = DEFAULT_DETAIL
     return {'motionStyle': style, 'motionDepth': DEPTH, 'detailLevel': detail}
+
+
+def story_options(settings, has_animations=False):
+    """Стиль и уровень истории. Если ролики уже есть, а стиль не записан, история создана до появления стилей:
+    она остаётся векторной, а не переходит на новый стиль по умолчанию посреди серии."""
+    settings = settings or {}
+    if has_animations and settings.get('motionStyle') in (None, ''):
+        settings = dict(settings, motionStyle=LEGACY_STYLE)
+    return job_options(settings)
 
 
 def style_brief(options):

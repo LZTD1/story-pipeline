@@ -81,7 +81,7 @@ class AnimationDetailsTests(unittest.TestCase):
                 patch.object(app, 'call_terra', return_value=answer) as model:
             handler.api_post('/api/stories/1/anim/style')
         prompt = model.call_args.args[0][0]['content']
-        for marker in ('Герой в красной куртке', 'не готовый стиль', 'Старый стиль', 'Утверждённый сценарий', 'Векторный 2D'):
+        for marker in ('Герой в красной куртке', 'не готовый стиль', 'Старый стиль', 'Утверждённый сценарий', 'Моушн-дизайн'):
             self.assertIn(marker, prompt)
         self.assertNotIn('субтитров', prompt.split('Субтитры и шрифты не описывай')[0])
         result = handler.ok.call_args.args[0]['options']

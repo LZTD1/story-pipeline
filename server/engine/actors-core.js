@@ -140,7 +140,7 @@
   const TOPS = ['shirt', 'tshirt', 'tunic', 'coat', 'jacket', 'dress', 'robe', 'armor', 'hoodie', 'suit', 'cloak', 'vest', 'sweater', 'uniform', 'rags'];
   function colorIn(value, fallback) { const m = String(value || '').match(/#[0-9a-fA-F]{3,8}\b/); return m ? m[0].slice(0, 7) : fallback; }
   function part(value, types, defType, defColor) {
-    if (value && typeof value === 'object') return {type: types.includes(value.type) ? value.type : defType, color: colorIn(value.color, defColor)};
+    if (value && typeof value === 'object') { const key = value.type || value.style; return {type: types.includes(key) ? key : defType, color: colorIn(value.color, defColor)}; }   // причёска приходит как {style, color}
     const s = String(value || '').toLowerCase();
     return {type: types.find(t => s.includes(t)) || defType, color: colorIn(s, defColor)};
   }
@@ -160,7 +160,7 @@
     look = look && typeof look === 'object' ? look : {};
     const pal = state.pal || {}, seed = seedOf(id || look.name || 'actor');
     const build = BUILDS[look.build] ? look.build : 'average';
-    const hair = part(look.hair, HAIRS, 'short', '#3a2f3c');
+    const hair = part(look.hair, HAIRS, 'short', '#3a2f3c'); hair.style = hair.type;
     const top = part(look.top, TOPS, 'shirt', pal.primary || '#b9a6a2');
     const bottom = part(look.bottom, ['pants', 'skirt', 'shorts', 'none'], 'pants', '#3d3a52');
     const list = v => (Array.isArray(v) ? v : String(v || '').split(/[,;\s]+/)).map(s => String(s).toLowerCase()).filter(Boolean);
@@ -181,7 +181,9 @@
 
   /* ---------- решение скелета ---------- */
   function solve(look, o, time) {
-    const d = look.dims, W = state.W, Hh = state.H, face = num(o.face, 1) < 0 ? -1 : 1;
+    /* Моушн-дизайн: голова крупнее — лицо читается на общем плане без контура. */
+    const d = (o.style || state.style) === 'flat' ? (look.flatDims || (look.flatDims = Object.assign({}, look.dims, {head: look.dims.head * 1.14}))) : look.dims;
+    const W = state.W, Hh = state.H, face = num(o.face, 1) < 0 ? -1 : 1;
     const h = num(o.h, num(o.scale, 1) * Hh * .34) * look.height, seed = look.seed;
     const P = Object.assign({}, poseOf(o.pose, o.travel !== undefined ? num(o.travel) / (.36 * h || 1) : num(o.phase, time * 1.5)));
     const still = !!o.still, breath = still ? 0 : Math.sin(time * 1.7 + seed) * .5 + .5;

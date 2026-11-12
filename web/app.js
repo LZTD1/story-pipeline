@@ -1162,7 +1162,7 @@ $('#animationDetails').oninput = () => {
 };
 /* Визуальный стиль и уровень анимации выбираются в style-picker.js и сохраняются в проекте. */
 function motionOptions() {
-  return window.stylePicker?.options() || { motionStyle: 'vector', motionDepth: 'web-vector', detailLevel: 'medium' };
+  return window.stylePicker?.options() || { motionStyle: 'flat', motionDepth: 'web-vector', detailLevel: 'medium' };
 }
 function restoreMotionOptions() { window.stylePicker?.restore(); }
 async function loadMotionStyles() {

@@ -31,7 +31,8 @@ const SE = (() => {
     },
     smooth,
   };
-  const ease = (k, name) => (EASE[name] || EASE.inOut)(clamp(num(k)));
+  /* На краях — ровно 0 и 1: у outBack и outElastic там погрешность ~1e-16, из-за неё условие «k > 0» срабатывало с первого кадра. */
+  const ease = (k, name) => { k = clamp(num(k)); return k <= 0 ? 0 : k >= 1 ? 1 : (EASE[name] || EASE.inOut)(k); };
   /* Прогресс 0..1 между моментами a и b (с плавностью). */
   const between = (t, a, b, name) => (b <= a ? (t >= b ? 1 : 0) : ease((t - a) / (b - a), name || 'linear'));
   /* Ключевые кадры: key(t, [[время, значение, 'ease'?], ...]). Значение — число или массив чисел.

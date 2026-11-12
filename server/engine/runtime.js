@@ -1,4 +1,4 @@
-/* Story Engine · runtime — кадр ролика: выбор сцены, окружение env, пиксельный буфер, защита от сбоев сцены. */
+/* Story Engine · runtime — кадр ролика: выбор сцены, окружение env, пиксельный буфер, отделка кадра, защита от сбоев сцены. */
 (() => {
   'use strict';
   const {lib, state, num} = SE, {clamp, shade, rgb} = lib;
@@ -163,13 +163,15 @@
       quantize();
       main.save(); main.imageSmoothingEnabled = false; main.drawImage(buffer, 0, 0, 540, 960); main.restore();
     }
+    /* Моушн-дизайн: свечение и зерно поверх готового кадра. Пробный прогон (headless) считает только то, что нарисовала сцена. */
+    if (cfg.style === 'flat' && SE.finish && !SE.headless) SE.finish(main, t);
     window.STA_SCENE_ERRORS = Object.assign({}, errors);
   }
 
   /* start({canvas, duration, timings, scenes, style, detail, palette, cast}) */
   SE.start = function start(config) {
     cfg = Object.assign({style: 'vector', detail: 'medium', cast: []}, config);
-    if (!['vector', 'pixel', 'anime', '3d', 'stickman'].includes(cfg.style)) cfg.style = 'vector';
+    if (!['flat', 'vector', 'pixel', 'anime', '3d', 'stickman'].includes(cfg.style)) cfg.style = 'vector';
     canvas = cfg.canvas; main = track(canvas.getContext('2d'));
     state.pal = palette(cfg.palette); state.style = cfg.style;
     actors = new Map(); errors = {}; lut = null; textCache.clear();
