@@ -46,7 +46,18 @@
   const savePrefs = () => { try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* хранилище недоступно */ } };
   const draftKey = () => `publish-draft:${S.story?.id}:${part()}`;
   const readDraft = () => { try { return JSON.parse(localStorage.getItem(draftKey()) || '{}') || {}; } catch { return {}; } };
-  const confirmMode = () => (prefs.confirm === 'manual' ? 'manual' : 'auto');
+  /* Как публиковать — один выбор для всех аккаунтов:
+       server    — браузер сервера, ПК не нужен;
+       pc-auto   — браузер ПК, агент сам нажимает «Опубликовать»;
+       pc-manual — браузер ПК, агент заполняет форму, «Опубликовать» нажимает пользователь. */
+  const METHODS = ['server', 'pc-auto', 'pc-manual'];
+  const method = () => {
+    if (METHODS.includes(prefs.method)) return prefs.method;
+    // Прежние настройки: режим подтверждения и выбор «где» у аккаунтов.
+    if (Object.entries(prefs).some(([key, value]) => key.startsWith('where:') && value === 'server')) return 'server';
+    return prefs.confirm === 'manual' ? 'pc-manual' : 'pc-auto';
+  };
+  const confirmMode = () => (method() === 'pc-manual' ? 'manual' : 'auto');
   // Настройки аккаунтов запоминаются в браузере; первые аккаунты наследуют прежние галочки и доступ.
   const pref = (ch, name, fallback) => {
     const value = prefs[`${name}:${ch}`];
@@ -60,7 +71,7 @@
   };
   const enabled = ch => pref(ch, 'on', number(ch) === 1) !== false;
   /** Где публиковать: браузер ПК (агент) или браузер сервера (сессия перенесена с ПК, ПК может быть выключен). */
-  const whereOf = ch => (pref(ch, 'where', 'pc') === 'server' ? 'server' : 'pc');
+  const whereOf = () => (method() === 'server' ? 'server' : 'pc');
   /** Язык видео аккаунта: по умолчанию первый аккаунт — русское, второй — английское (если отмечены оба языка). */
   function channelLang(ch) {
     const langs = S.story ? storyLanguages() : ['ru'];
@@ -90,15 +101,15 @@
       <div class="pub-rule" id="pubRule"></div>
     </section>
     <div class="pub-grid" id="pubChannels">${CHANNELS.map(channelCard).join('')}</div>
-    <div class="pub-confirm">
-      <span id="pubConfirmLabel">Кнопку «Опубликовать» на сайте нажимает:</span>
-      <div class="segmented" id="pubConfirm" role="radiogroup" aria-label="Кто подтверждает публикацию">
-        <button type="button" role="radio" data-confirm="auto">Агент сам</button>
-        <button type="button" role="radio" data-confirm="manual">Я — в окне на ПК</button>
+    <section class="card pub-card pub-method">
+      <h3>Как публиковать?</h3>
+      <div class="pub-methods" id="pubMethod" role="radiogroup" aria-label="Как публиковать">
+        <label class="pub-radio"><input type="radio" name="pubMethod" value="server"><span><b>Сервер, без ПК</b><small>Сервер сам всё сделает в своём браузере. ПК может быть выключен.</small></span></label>
+        <label class="pub-radio"><input type="radio" name="pubMethod" value="pc-auto"><span><b>ПК, агент сам</b><small>Агент на ПК сам загрузит ролик и нажмёт «Опубликовать».</small></span></label>
+        <label class="pub-radio"><input type="radio" name="pubMethod" value="pc-manual"><span><b>ПК, вы сами</b><small>Агент заполнит форму, а «Опубликовать» нажмёте вы в окне на ПК.</small></span></label>
       </div>
-      <small class="muted tiny" id="pubConfirmHint"></small>
-      <small class="muted tiny" id="pubConfirmServer" hidden></small>
-    </div>
+      <p class="pub-method-note tiny" id="pubMethodNote"></p>
+    </section>
     <div class="pub-actions">
       <button class="btn btn-primary" type="button" id="pubStart">Опубликовать</button>
       <span class="muted tiny" id="pubHint"></span>
@@ -120,14 +131,9 @@
          <label class="pub-check"><input type="checkbox" data-opt="aigc"> Метка «Создано ИИ»</label>`;
     return `<section class="card pub-card pub-platform" data-channel="${ch}" data-platform="${platformOf(ch)}">
       <header class="pub-platform-head"><label class="pub-check pub-check-lg"><input type="checkbox" data-opt="on"><b>${channelLabel(ch)}</b></label><span class="pub-account" data-badge></span></header>
-      <div class="pub-card-line">
-        <label class="field pub-where"><span>Где публиковать</span><select data-opt="where"><option value="pc">На ПК (браузер компьютера)</option><option value="server">На сервере (ПК может быть выключен)</option></select></label>
-        <label class="field pub-lang"><span>Видео</span><select data-opt="lang"><option value="ru">Русское (RU)</option><option value="en">Английское (EN)</option></select></label>
-      </div>
+      <label class="field pub-lang"><span>Видео</span><select data-opt="lang"><option value="ru">Русское (RU)</option><option value="en">Английское (EN)</option></select></label>
       <div data-trim></div>
-      <div class="pub-options" data-options>${texts}${options}
-        ${yt ? '' : '<p class="muted tiny">Перед публикацией агент включает все проверки TikTok и ждёт их окончания — обычно до 10 минут. Если TikTok найдёт замечания, агент оставит решение вам в окне на ПК. Загрузка в высоком качестве (HD).</p>'}
-      </div>
+      <div class="pub-options" data-options>${texts}${options}</div>
     </section>`;
   }
 
@@ -146,7 +152,6 @@
     for (const ch of CHANNELS) {
       const box = card(ch), yt = platformOf(ch) === 'youtube';
       box.querySelector('[data-opt="on"]').checked = enabled(ch);
-      box.querySelector('[data-opt="where"]').value = whereOf(ch);
       // По умолчанию ролик видят все: YouTube «Открытый», TikTok «Все». Другой выбор запоминается в браузере.
       const privacy = pref(ch, 'privacy', yt ? 'public' : 'everyone');
       box.querySelector('[data-opt="privacy"]').value = (yt ? YT_PRIVACY : TT_PRIVACY).includes(privacy) ? privacy : (yt ? 'public' : 'everyone');
@@ -357,7 +362,7 @@
 
   function routeText(ch, src) {
     if (!src) return st.source === 'build' ? `нет сборки ${channelLang(ch) === 'en' ? 'EN' : 'RU'}` : 'выберите файл';
-    if (platformOf(ch) === 'tiktok') return `${clock(src.duration)} — целиком`;
+    if (platformOf(ch) === 'tiktok') return `${clock(src.duration)}`;
     const p = plan(src.duration);
     return p.over ? (st.trim[ch] ? `${clock(p.youtube)} — без последних ${cutText(p.cut)}` : 'длиннее 3:00 — нужна обрезка') : `${clock(src.duration)} — целиком`;
   }
@@ -368,7 +373,7 @@
     el('pubRule').innerHTML = on.map(ch => {
       const src = sourceFor(ch), text = routeText(ch, src);
       const warn = !src || (platformOf(ch) === 'youtube' && plan(src.duration).over && !st.trim[ch]);
-      return `<div class="pub-route"><span>${channelLabel(ch)}${two ? ` · ${channelLang(ch) === 'en' ? 'EN' : 'RU'}` : ''} · ${whereOf(ch) === 'server' ? 'сервер' : 'ПК'}</span><b class="${warn ? 'warn' : ''}">${text}</b></div>`;
+      return `<div class="pub-route"><span>${channelLabel(ch)}${two ? ` · ${channelLang(ch) === 'en' ? 'EN' : 'RU'}` : ''}</span><b class="${warn ? 'warn' : ''}">${text}</b></div>`;
     }).join('');
   }
 
@@ -397,27 +402,22 @@
       </div>`;
   }
 
-  /* Кто нажимает «Опубликовать». Выбор относится только к аккаунтам «на ПК»: у браузера сервера
-     никого нет, там публикация всегда автоматическая. */
-  function renderConfirm() {
-    const mode = confirmMode();
-    const on = CHANNELS.filter(enabled);
-    const pc = on.filter(ch => whereOf(ch) === 'pc'), server = on.filter(ch => whereOf(ch) === 'server');
-    const names = list => list.map(channelName).join(', ');
-    const onlyServer = server.length > 0 && !pc.length;
-    el('pubConfirm').hidden = onlyServer;
-    el('pubConfirm').querySelectorAll('button').forEach(b => b.setAttribute('aria-checked', String(b.dataset.confirm === mode)));
-    el('pubConfirmLabel').textContent = onlyServer ? 'Кнопку «Опубликовать» на сайте нажимает браузер сервера.'
-      : server.length ? `Кнопку «Опубликовать» для аккаунтов на ПК (${names(pc)}) нажимает:` : 'Кнопку «Опубликовать» на сайте нажимает:';
-    el('pubConfirmHint').hidden = onlyServer;
-    el('pubConfirmHint').textContent = mode === 'manual'
-      ? 'Агент на ПК загрузит ролик и заполнит форму, а последнюю кнопку нажмёте вы в окне браузера на ПК (ждём до 30 минут).'
-      : 'Агент на ПК сам загрузит ролик, заполнит форму и нажмёт «Опубликовать». Окно браузера на ПК при этом будет видно.';
-    const note = el('pubConfirmServer');
-    note.hidden = !server.length;
-    note.textContent = server.length
-      ? `${onlyServer ? 'Все отмеченные аккаунты' : names(server)} — на сервере: браузер сервера сам загрузит ролик, заполнит форму и нажмёт «Опубликовать», без окна и без вашего участия; ПК для этого не нужен. Режима «Я — в окне» на сервере нет; если сайт покажет капчу или TikTok найдёт замечания, публикация остановится с подсказкой опубликовать с ПК.`
-      : '';
+  /** «Как публиковать?» — один выбор внизу для всех аккаунтов; под ним — чего не хватает для выбранного способа. */
+  function renderMethod() {
+    const chosen = method(), on = CHANNELS.filter(enabled);
+    panel.querySelectorAll('input[name="pubMethod"]').forEach(input => { input.checked = input.value === chosen; });
+    const note = el('pubMethodNote');
+    let text = '', bad = false;
+    if (chosen === 'server') {
+      const missing = on.filter(ch => st.status && !loggedIn(ch));
+      if (missing.length) { text = `На сервере нет сессии: ${missing.map(channelName).join(', ')}. Перенесите её с ПК: «Настройки» → «Аккаунты YouTube и TikTok» → «Перенести на сервер».`; bad = true; }
+      else text = 'Капча или замечания проверок TikTok остановят публикацию — тогда выберите «ПК».';
+    } else if (st.status && !agentReady()) {
+      text = 'ПК сейчас не в сети — публикация начнётся, когда запустится агент («Настройки» → «Компьютер»).'; bad = true;
+    } else if (chosen === 'pc-manual') text = 'Окно браузера откроется на ПК; ждём ваше нажатие до 30 минут.';
+    note.textContent = text;
+    note.classList.toggle('warn', bad);
+    note.hidden = !text;
   }
 
   function blockers() {
@@ -427,7 +427,7 @@
     for (const ch of on) {
       const src = sourceFor(ch), name = channelName(ch);
       if (st.source === 'build' && !src) out.push(`${name}: нет готовой сборки ${channelLang(ch) === 'en' ? 'английского' : 'русского'} видео`);
-      if (st.status && !loggedIn(ch)) out.push(whereOf(ch) === 'server' ? `${name}: перенесите сессию на сервер («Настройки» → «Аккаунты»)` : `войдите в ${name}`);
+      if (st.status && !loggedIn(ch)) out.push(whereOf(ch) === 'server' ? `${name}: нет сессии на сервере` : `войдите в ${name}`);
       if (whereOf(ch) === 'server' && src && src.where === 'pc') out.push(`${name}: сборка лежит только на ПК — для публикации с сервера соберите видео на сервере или выберите файл`);
       if (platformOf(ch) === 'youtube') {
         if (!field(ch, 'title').value.trim()) out.push(`${name}: укажите название`);
@@ -446,9 +446,6 @@
     let hint = out.length ? 'Чтобы опубликовать: ' + out.join(', ') + '.' : '';
     if (!out.length) {
       hint = 'Уйдёт: ' + CHANNELS.filter(enabled).map(ch => `${channelName(ch)} — ${routeText(ch, sourceFor(ch))}`).join(' · ') + '.';
-      const pcTargets = CHANNELS.filter(ch => enabled(ch) && whereOf(ch) === 'pc');
-      if (st.status && !agentReady() && pcTargets.length) hint += ' ПК сейчас не в сети — публикация на ПК начнётся, когда агент запустится.';
-      if (CHANNELS.some(ch => enabled(ch) && whereOf(ch) === 'server')) hint += ' Аккаунты «на сервере» публикуются браузером сервера — ПК для них не нужен.';
     }
     el('pubHint').textContent = hint;
   }
@@ -521,7 +518,7 @@
     renderSource();
     renderRule();
     CHANNELS.forEach(renderChannel);
-    renderConfirm();
+    renderMethod();
     renderHint();
   }
 
@@ -677,6 +674,7 @@
   panel.addEventListener('change', event => {
     const t = event.target;
     if (t.id === 'pubFile') { const file = t.files?.[0]; t.value = ''; pickFile(file); return; }
+    if (t.name === 'pubMethod') { prefs.method = t.value; savePrefs(); st.trim = {}; }
     if (t.name === 'pubSource') { st.source = t.value; st.picked = true; st.trim = {}; if (t.value === 'file' && !st.file) el('pubFile').click(); }
     if (t.dataset.trimCheck) st.trim[t.dataset.trimCheck] = t.checked;
     const ch = t.closest('.pub-platform')?.dataset.channel, opt = t.dataset.opt;
@@ -696,7 +694,6 @@
     if (b.id === 'pubPick') el('pubFile').click();
     else if (b.id === 'pubStart') startPublish();
     else if (b.dataset.cmd) runCommand(b.dataset.channel, b.dataset.cmd, b.dataset.where || 'pc');
-    else if (b.dataset.confirm) { prefs.confirm = b.dataset.confirm; savePrefs(); render(); }
     else if (b.dataset.retry) jobAction(b.dataset.retry, 'retry');
     else if (b.dataset.cancel) jobAction(b.dataset.cancel, 'cancel');
   });
