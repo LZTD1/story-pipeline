@@ -37,6 +37,21 @@ class Base(unittest.TestCase):
 
 
 class ConfigTests(Base):
+    def test_session_keeps_applied_rules_and_reports_action_warnings(self):
+        self.login()
+        warmup.set_config('tiktok', {'enabled': True, 'rules': {'like': 60, 'comment': 35}})
+        session = warmup.start('tiktok', now=1000)
+        task = warmup.claim('PC', now=1001)
+        warmup.set_config('tiktok', {'rules': {'like': 0, 'comment': 0}})
+        warning = 'Лайк не поставлен: не найдена кнопка у текущего ролика'
+        warmup.progress(session['id'], {'warnings': [warning, warning], 'stats': {'videos': 2}}, now=1002)
+        done = warmup.finish(session['id'], {'reason': 'Время вышло', 'stats': {'videos': 3}}, now=1003)
+        self.assertEqual(done['rules'], task['rules'])
+        self.assertEqual(done['rules']['like'], 60)
+        self.assertEqual(done['warnings'], [warning])
+        self.assertIn('Роликов: 3', done['message'])
+        self.assertIn('Не все действия выполнены: ' + warning, done['message'])
+
     def test_defaults_and_validation(self):
         config = warmup.account_config('tiktok')
         self.assertFalse(config['enabled'])
@@ -320,6 +335,63 @@ class FeedTests(unittest.TestCase):
         return {'kind': 'warmup', 'id': 'a' * 24, 'platform': 'tiktok', 'channel': 'tiktok2', 'seconds': seconds,
                 'rules': {'skip': 0, 'half': 0, 'full': 0, 'halfPlus': 100, 'like': 50, 'comment': 50, **rules},
                 'limits': {'likes': 60, 'comments': 10, 'maxWatch': 240}}
+
+    def test_reactions_and_link_outside_the_inner_feed_video(self):
+        # Реальная лента TikTok: feed-video — вложенный плеер, автор и реакции — его соседи.
+        # В cinema layout видео и панель реакций находятся в anchoring-player-column.
+        for layout in ('article', 'anchored'):
+            with self.subTest(layout=layout), agent.Browser('tiktok', self.config) as browser:
+                item = ITEM.format(n=1, id=7300000000000000001)
+                item = item.replace('<video ', '<section data-e2e="feed-video"><video ').replace('</video>', '</video></section>')
+                if layout == 'anchored':
+                    item = item.replace('<article>', '<article data-e2e="anchoring-player-column">')
+                browser.page.route(self.base + '/nested-feed', lambda route: route.fulfill(
+                    body=FEED.replace('%ITEMS%', item), content_type='text/html'))
+                browser.page.goto(self.base + '/nested-feed')
+                run = agent.Run(browser, 'tiktok')
+                current = agent.current_video(run)
+                self.assertEqual(current['url'], self.base + '/@author1/video/7300000000000000001')
+                self.assertEqual(browser.page.locator('[data-warmup-item]').evaluate('el => el.tagName'), 'ARTICLE')
+                self.assertTrue(agent.warmup_like(run))
+                self.assertFalse(agent.warmup_like(run))  # не снимаем уже поставленный лайк
+                self.assertTrue(agent.warmup_comment(run, current['url']))
+                self.assertEqual(getattr(run, 'warmup_warnings', []), [])
+
+    def test_missing_reactions_are_reported_instead_of_silently_ignored(self):
+        with agent.Browser('tiktok', self.config) as browser:
+            browser.page.set_content('<article><video style="width:200px;height:300px"></video></article>')
+            run = agent.Run(browser, 'tiktok')
+            self.assertFalse(agent.warmup_like(run))
+            self.assertFalse(agent.warmup_comment(run, 'https://www.tiktok.com/@author/video/7300000000000000001'))
+            self.assertEqual(len(run.warmup_warnings), 2)
+            self.assertIn('не найдена кнопка', run.warmup_warnings[0])
+            self.assertFalse(agent.warmup_like(run))
+            self.assertEqual(len(run.warmup_warnings), 2)  # одинаковая ошибка не раздувает отчёт
+
+    def test_anchored_controls_use_current_video_identity_not_preloaded_live_author(self):
+        with agent.Browser('tiktok', self.config) as browser:
+            browser.page.goto(self.base + '/empty')
+            browser.page.set_content('''<div data-e2e="anchoring-player-column">
+              <article style="position:absolute;left:-3000px"><video id="preload" style="width:200px;height:300px"></video></article>
+              <article><section data-e2e="feed-video"><div id="xgwrapper-0-7300000000000000001">
+                <video id="active" style="width:200px;height:300px"></video></div></section></article>
+              <a href="/@wrong/live">Next live stream</a>
+              <div data-e2e="anchoring-chrome-host"><a href="/@right">Right author</a>
+                <button data-more-menu-item-id="7300000000000000001">More</button>
+                <button data-e2e="like-icon" aria-pressed="false">Like</button>
+                <button data-e2e="comment-icon">Comments</button></div></div>''')
+            browser.page.evaluate('''() => document.querySelectorAll('video').forEach(v => {
+              Object.defineProperty(v, 'duration', {value:20}); v.play = () => { window.played = v.id; return Promise.resolve(); };
+            })''')
+            run = agent.Run(browser, 'tiktok')
+            current = agent.current_video(run)
+            self.assertEqual(current['url'], self.base + '/@right/video/7300000000000000001')
+            self.assertTrue(run.find('warmupLike'))
+            self.assertTrue(run.find('warmupCommentOpen'))
+            browser.page.evaluate(agent.PLAY_JS)
+            self.assertEqual(browser.page.evaluate('window.played'), 'active')
+            browser.page.locator('[data-more-menu-item-id]').evaluate("el => el.setAttribute('data-more-menu-item-id', '7300000000000000002')")
+            self.assertIsNone(agent.current_video(run, wait=0))  # панель от другого ролика: реакции запрещены
 
     def test_scrolls_watches_likes_and_comments_with_video_link(self):
         api = Api()

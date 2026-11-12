@@ -837,6 +837,7 @@ b.sfx-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .warm-history{display:flex;flex-direction:column;gap:4px}
 .warm-row{display:grid;grid-template-columns:150px 110px 90px minmax(0,1fr);gap:10px;font-size:12px}
 .warm-row[data-state="done"] .warm-state{color:var(--ok)}
+.warm-row[data-state="warning"] .warm-state{color:var(--danger)}
 .warm-row[data-state="error"] .warm-state,.warm-row[data-state="missed"] .warm-state{color:var(--danger)}
 .warm-saved{margin:0;min-height:14px}
 .warm-saved[data-kind="err"]{color:var(--danger)}

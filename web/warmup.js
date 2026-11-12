@@ -58,15 +58,16 @@
       ${left !== null ? `<span class="pub-bar warm-bar"><i style="width:${share}%"></i></span>` : ''}
       <span class="tiny">Роликов: <b>${s.videos || 0}</b> (пропущено ${s.skip || 0}, до середины ${s.half || 0}, целиком ${s.full || 0}, дальше середины ${s.halfPlus || 0}) · лайков: <b>${s.likes || 0}</b> · комментариев: <b>${s.comments || 0}</b>${link}</span>
       <span class="muted tiny">${esc(session.message || '')}</span>
+      ${(session.warnings || []).length ? `<span class="muted tiny">Не все действия выполнены: ${session.warnings.map(esc).join('; ')}</span>` : ''}
     </div>`;
   }
 
   function historyHtml(sessions) {
     const done = sessions.filter(s => !['queued', 'running'].includes(s.status));
     if (!done.length) return '';
-    return `<div class="warm-history"><b class="tiny">Последние сеансы</b>${done.map(s => `<div class="warm-row" data-state="${esc(s.status)}">
+    return `<div class="warm-history"><b class="tiny">Последние сеансы</b>${done.map(s => `<div class="warm-row" data-state="${s.status === 'done' && s.warnings?.length ? 'warning' : esc(s.status)}">
       <span>${when(s.startedAt || s.createdAt)}</span><span>${s.trigger === 'schedule' ? 'по расписанию' : 'вручную'}</span>
-      <span class="warm-state">${STATUS[s.status] || esc(s.status)}</span><span class="muted">${esc(s.message || '')}</span></div>`).join('')}</div>`;
+      <span class="warm-state">${s.status === 'done' && s.warnings?.length ? 'с предупреждениями' : STATUS[s.status] || esc(s.status)}</span><span class="muted">${esc(s.message || '')}</span></div>`).join('')}</div>`;
   }
 
   /** Кто выполняет прогрев этого аккаунта и готов ли он: агент на ПК или браузер сервера. */

@@ -149,7 +149,7 @@ SELECTORS = {
                                'div[contenteditable="true"][role="textbox"]', '.public-DraftEditor-content[contenteditable="true"]'],
         'warmupCommentPost': ['[data-e2e="comment-post"]', 'div[role="button"][data-e2e="comment-post"]',
                               'button:has-text("Post")', 'button:has-text("Опубликовать")'],
-        'warmupNext': ['[data-e2e="arrow-right"]', 'button[aria-label*="next video" i]', 'button[aria-label*="следующ" i]'],
+        'warmupNext': ['[data-e2e="feed-navigation-next"]', '[data-e2e="arrow-right"]', 'button[aria-label*="next video" i]', 'button[aria-label*="следующ" i]'],
     },
 }
 YT_PRIVACY = {'private': 'PRIVATE', 'unlisted': 'UNLISTED', 'public': 'PUBLIC'}
@@ -1608,31 +1608,44 @@ CURRENT_JS = r"""() => {
     if (a > area) { best = v; area = a; }
   }
   document.querySelectorAll('[data-warmup-item]').forEach(el => el.removeAttribute('data-warmup-item'));
+  document.querySelectorAll('[data-warmup-video]').forEach(el => el.removeAttribute('data-warmup-video'));
   if (!best) return null;
-  const card = best.closest('article, [data-e2e="recommend-list-item-container"], [data-e2e="feed-video"], [class*="DivItemContainer"]')
+  best.setAttribute('data-warmup-video', '');
+  // feed-video — только плеер, реакции и автор находятся рядом с ним. closest со всеми
+  // вариантами сразу выбирал внутренний плеер и терял кнопки и ссылку на ролик.
+  // В полноэкранной ленте плеер и общая панель реакций живут в anchoring-player-column.
+  const anchored = best.closest('[data-e2e="anchoring-player-column"]');
+  const article = best.closest('article, [data-e2e="recommend-list-item-container"]');
+  const card = anchored || article
+    || best.closest('[class*="DivItemContainer"]') || best.closest('[data-e2e="feed-video"]')
     || best.parentElement?.parentElement?.parentElement || best.parentElement;
   card.setAttribute('data-warmup-item', '');
+  const wrap = best.closest('[id^="xgwrapper-"]') || card.querySelector('[id^="xgwrapper-"]');
+  const id = wrap && (wrap.id.match(/(\d{8,})$/) || [])[1];
+  const meta = anchored?.querySelector('[data-e2e="anchoring-chrome-host"]') || article || card;
+  const shownId = meta.querySelector('[data-more-menu-item-id]')?.getAttribute('data-more-menu-item-id');
+  if (id && shownId && id !== shownId) return null; // общая панель ещё относится к предыдущему ролику
   const clean = h => { const u = new URL(h, location.href); return u.origin + u.pathname; };
   let url = /^\/@[^/]+\/video\/\d+/.test(location.pathname) ? clean(location.href) : '';
   if (!url) {
-    const link = card.querySelector('a[href*="/video/"]');
+    const links = [...card.querySelectorAll('a[href*="/video/"]')];
+    const link = id ? links.find(a => (a.getAttribute('href') || '').split('?')[0].endsWith('/video/' + id)) : links[0];
     if (link) url = clean(link.getAttribute('href'));
   }
   if (!url) {
     // Плеер TikTok: id="xgwrapper-<n>-<id ролика>", автор — ссылка на профиль /@ник.
-    const wrap = card.querySelector('[id^="xgwrapper-"]');
-    const id = wrap && (wrap.id.match(/(\d{8,})$/) || [])[1];
-    const author = card.querySelector('[data-e2e="video-author-uniqueid"], a[href^="/@"]');
+    // Не берём автора из всей колонки: там есть предварительно загруженные ролики и LIVE.
+    const author = meta.querySelector('[data-e2e="video-author-uniqueid"], a[href^="/@"]:not([href*="/live"]):not([href*="/video/"])');
     const name = author && ((author.getAttribute('href') || '').match(/^\/@([^/?]+)/) || [null, (author.textContent || '').trim()])[1];
     if (id && name) url = location.origin + '/@' + name.replace(/^@/, '') + '/video/' + id;
   }
   return {url, key: url || best.currentSrc || best.src || '', duration: isFinite(best.duration) ? best.duration : 0,
           ready: best.readyState, paused: best.paused, time: best.currentTime};
 }"""
-PLAY_JS = """() => { const v = [...document.querySelectorAll('[data-warmup-item] video')][0]; if (!v || !v.paused) return;
+PLAY_JS = """() => { const v = document.querySelector('video[data-warmup-video]'); if (!v || !v.paused) return;
   v.play().catch(() => { v.muted = true; v.play().catch(() => {}); }); }"""
 SCROLL_NEXT_JS = """() => { const cards = [...document.querySelectorAll('video')];
-  const current = document.querySelector('[data-warmup-item] video'); const i = cards.indexOf(current);
+  const current = document.querySelector('video[data-warmup-video]'); const i = cards.indexOf(current);
   const next = cards[i + 1]; if (!next) return false; next.scrollIntoView({behavior: 'smooth', block: 'center'}); return true; }"""
 LIKED_JS = """el => { const b = el.closest('button, [role="button"]') || el;
   const v = b.getAttribute('aria-pressed') ?? el.getAttribute('aria-pressed'); return v === null ? null : v === 'true'; }"""
@@ -1653,19 +1666,38 @@ def current_video(run, wait=4.0):
         time.sleep(0.3)
 
 
+def warmup_issue(run, message):
+    """Неудачная реакция видна в журнале и итогах, а не превращается молча в нулевой счётчик."""
+    warnings = getattr(run, 'warmup_warnings', None)
+    if warnings is None:
+        warnings = run.warmup_warnings = []
+    if message not in warnings and len(warnings) < 5:
+        warnings.append(message)
+        run.say(message)
+        if run.reporter:
+            run.reporter.update(warnings=list(warnings))
+    return False
+
+
 def warmup_like(run):
     """Лайк ролику на экране. Уже лайкнутый не трогаем — повторный клик снял бы лайк."""
     item = run.find('warmupLike')
     if not item:
-        return False
+        return warmup_issue(run, 'Лайк не поставлен: не найдена кнопка у текущего ролика')
     try:
         if item.evaluate(LIKED_JS) is True:
             return False
         run.tap(item)
-        time.sleep(0.4)
-        return item.evaluate(LIKED_JS) is not False
+        end = time.time() + 3
+        while time.time() < end:
+            run.sleep(0.3)
+            if item.evaluate(LIKED_JS) is True:
+                return True
+        return warmup_issue(run, 'Лайк не подтверждён TikTok после нажатия кнопки')
+    except Cancelled:
+        raise
     except Exception:  # noqa: BLE001
-        return False
+        return warmup_issue(run, 'Лайк не поставлен: кнопка недоступна или страница изменилась')
 
 
 def warmup_comment(run, text):
@@ -1674,7 +1706,7 @@ def warmup_comment(run, text):
     if not field:
         opener = run.find('warmupCommentOpen')
         if not opener:
-            return False
+            return warmup_issue(run, 'Комментарий не отправлен: не найдена кнопка комментариев у текущего ролика')
         run.tap(opener)
         end = time.time() + 8
         while not field and time.time() < end:
@@ -1682,7 +1714,7 @@ def warmup_comment(run, text):
             time.sleep(0.4)
             field = run.find('warmupCommentInput')
     if not field:
-        return False
+        return warmup_issue(run, 'Комментарий не отправлен: TikTok не открыл поле ввода')
     run.type_into(field, text)
     run.sleep(random.uniform(0.6, 1.4))
     post = run.find('warmupCommentPost')
@@ -1696,10 +1728,10 @@ def warmup_comment(run, text):
         try:
             if text not in (field.inner_text(timeout=1000) or ''):
                 return True
-        except Exception:  # noqa: BLE001 — поле исчезло: комментарий отправлен
-            return True
+        except Exception:  # noqa: BLE001 — исчезновение поля не подтверждает отправку
+            return warmup_issue(run, 'Комментарий не подтверждён: поле ввода исчезло после отправки')
         time.sleep(0.4)
-    return False
+    return warmup_issue(run, 'Комментарий не отправлен: текст остался в поле ввода')
 
 
 def next_video(run, key, seen=()):
@@ -1744,6 +1776,12 @@ def open_feed(run, config):
         run.guard()
         if time.time() > end:
             raise Fail('Лента TikTok не загрузилась за 30 с')
+        # В ленте встречаются фото без video. Переходим к следующей публикации,
+        # не выдавая время ожидания фотографии за просмотр видеоролика.
+        next_button = run.find('warmupNext')
+        if next_button and enabled(next_button):
+            run.tap(next_button)
+            run.sleep(1)
         time.sleep(0.5)
     return name
 
@@ -1756,6 +1794,8 @@ def watch(run, plan, stats, deadline, limits, url):
         actions.append((plan['likeAt'], 'like'))
     if plan['comment'] and url and stats['comments'] < limits.get('comments', 10):
         actions.append((plan['commentAt'], 'comment'))
+    elif plan['comment'] and not url:
+        warmup_issue(run, 'Комментарий пропущен: не удалось определить ссылку на текущий ролик')
     liked = False
     for moment, action in actions + [(plan['seconds'], 'end')]:
         wait = start + moment - time.time()
@@ -1786,12 +1826,14 @@ def warmup(api, task, config):
     deadline = time.time() + float(task.get('seconds') or 1800)
     stats = {'videos': 0, 'skip': 0, 'half': 0, 'full': 0, 'halfPlus': 0, 'likes': 0, 'comments': 0, 'watchedSeconds': 0.0}
     failure, reason = None, ''
+    warnings = []
     rng = random.Random()
     seen = set()  # ролики этого сеанса: к ним не возвращаемся
     say(f'{label}: прогрев на {round((deadline - time.time()) / 60)} мин')
     try:
         with Browser('tiktok', config, channel) as browser:
             run = Run(browser, 'tiktok', reporter)
+            run.warmup_warnings = warnings
             run.say(f'{label}: открываем ленту «Для вас»')
             open_feed(run, config)
             while True:
@@ -1800,7 +1842,9 @@ def warmup(api, task, config):
                     break
                 run.check()
                 run.guard()
-                info = current_video(run) or {}
+                info = current_video(run)
+                if not info or not info.get('key'):
+                    raise Fail('Не удалось определить текущий ролик TikTok — просмотр и реакции не засчитаны')
                 try:
                     run.page.evaluate(PLAY_JS)
                 except Exception:  # noqa: BLE001
@@ -1838,8 +1882,8 @@ def warmup(api, task, config):
     summary = f'роликов {stats["videos"]}, лайков {stats["likes"]}, комментариев {stats["comments"]}'
     if failure:
         say(f'{label}: прогрев прерван — {failure["message"]} ({summary})')
-        reporter.post(base + '/fail', {**failure, 'stats': stats})
+        reporter.post(base + '/fail', {**failure, 'stats': stats, 'warnings': warnings})
     else:
         say(f'{label}: прогрев закончен — {reason}; {summary}')
-        reporter.post(base + '/done', {'reason': reason, 'stats': stats})
+        reporter.post(base + '/done', {'reason': reason, 'stats': stats, 'warnings': warnings})
     return stats, failure

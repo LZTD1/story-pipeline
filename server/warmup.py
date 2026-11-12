@@ -296,6 +296,7 @@ def claim(agent_name='ПК', now=None, where='pc'):
             _save(data)
             return None
         session.update(status='running', startedAt=now, leaseAt=now, until=now + session['duration'], agent=agent_name,
+                       rules=dict(config['rules']), limits=dict(LIMITS),
                        message='Сервер открывает ленту TikTok' if where == 'server' else f'Компьютер «{agent_name}» открывает ленту TikTok')
         _save(data)
         return {'kind': 'warmup', 'id': session['id'], 'platform': 'tiktok', 'channel': session['channel'], 'where': where,
@@ -319,6 +320,8 @@ def _stats(session, data):
         value = stats.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 10 ** 7:
             session['stats'][key] = round(float(value), 1) if key == 'watchedSeconds' else int(value)
+    if isinstance(data.get('warnings'), list):
+        session['warnings'] = list(dict.fromkeys(str(w)[:200] for w in data['warnings'][:5] if isinstance(w, str) and w.strip()))
 
 
 def stop_reason(data, session, now):
@@ -386,6 +389,8 @@ def finish(sid, data, failed=False, now=None):
         else:
             reason = str(data.get('reason') or '').strip()[:200]
             session.update(status='done', message=f'{reason + ". " if reason else ""}{summary}')
+        if session.get('warnings'):
+            session['message'] += '. Не все действия выполнены: ' + '; '.join(session['warnings'])
         session['finishedAt'] = now
         _save(store)
         return session
