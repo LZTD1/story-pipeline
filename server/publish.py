@@ -542,7 +542,9 @@ def claim(agent_name='ПК', now=None):
                     job = update_target(job['id'], channel, status='running', leaseAt=now, agent=agent_name, cancel=False,
                                         progress=0, message=f'Компьютер «{agent_name}» начал публикацию')
                     return task_for(job, channel)
-    return None
+    # Прогрев TikTok-аккаунтов — только когда нет ни команд, ни публикаций.
+    import warmup
+    return warmup.claim(agent_name, now)
 
 
 def _running_target(jid, platform):

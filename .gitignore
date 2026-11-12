@@ -23,3 +23,6 @@ server.log
 
 # Локальное состояние Serena MCP
 .serena/
+
+# Прогрев TikTok: настройки и сеансы этого сервера
+server/publish/warmup.json
