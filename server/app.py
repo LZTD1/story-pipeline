@@ -43,6 +43,8 @@ import video_export
 import agent_hub
 import publish
 import warmup
+import browser_runtime
+import server_browser
 import content_profiles
 import runtime_dependencies
 import style_design
@@ -1567,6 +1569,21 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return not partial and not remaining
 
+    # --- браузер на сервере и на ПК: зависимости -------------------------------- #
+    @staticmethod
+    def safe_ensure():
+        try:
+            browser_runtime.ensure(force=True, want_chrome=True)
+        except browser_runtime.DependencyMissing:
+            pass
+
+    def runtime_state(self) -> dict:
+        agent = agent_hub.status()
+        return {'server': {**browser_runtime.summary(), 'ffmpeg': bool(shutil.which('ffmpeg') and shutil.which('ffprobe')),
+                           'runner': server_browser.status()},
+                'pc': {'online': agent['online'], 'name': (agent.get('info') or {}).get('name') or '',
+                       'deps': (agent.get('info') or {}).get('deps')}}
+
     # --- публикация (шаг 10, необязательный) -------------------------------- #
     def publish_agent_state(self) -> dict:
         state = agent_hub.status()
@@ -1627,14 +1644,17 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def publish_post(self, path: str, data: dict) -> bool:
-        command = re.fullmatch(r"/api/publish/(youtube2?|tiktok2?)/(login|check|logout)", path)
+        command = re.fullmatch(r"/api/publish/(youtube2?|tiktok2?)/(login|check|logout|transfer)", path)
         if command:
+            # where: «pc» — браузер на ПК (агент), «server» — браузер сервера (сессия перенесена с ПК).
+            where = data.get("where") if data.get("where") in publish.WHERE else "pc"
             agent = self.publish_agent_state()
-            if not agent["online"]:
-                self.fail(409, "Компьютер не в сети: запустите агента («Видео» → «Настроить компьютер»)")
+            if where == "pc" and not agent["online"]:
+                self.fail(409, "Компьютер не в сети: запустите агента («Видео» → «Настроить компьютер»)"
+                          + (" — сессия переносится с ПК на сервер один раз" if command[2] == "transfer" else ""))
                 return True
             try:
-                publish.request_command(command[1], command[2])
+                publish.request_command(command[1], command[2], where=where)
             except ValueError as error:
                 self.fail(409, str(error))
                 return True
@@ -1674,6 +1694,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == '/api/warmup':
             return self.ok(warmup.status(self.publish_agent_state()))
+        if path == '/api/runtime':
+            return self.ok(self.runtime_state())
         export_job = re.fullmatch(r'/api/stories/(\d+)/exports/([a-f0-9]{24})', path)
         if export_job:
             try:
@@ -1892,6 +1914,12 @@ class Handler(BaseHTTPRequestHandler):
         data = self.body_json()
         if publishing and self.publish_post(path, data):
             return
+        if path == '/api/runtime/browser':
+            # «Проверить и установить»: Playwright, Chromium (и Google Chrome для прогрева) на сервере — в фоне.
+            if browser_runtime.snapshot()['status'] not in ('checking', 'installing'):
+                threading.Thread(target=lambda: self.safe_ensure(), daemon=True).start()
+                time.sleep(0.3)
+            return self.ok(self.runtime_state())
         heat = re.fullmatch(r'/api/warmup/(tiktok2?)(?:/(start|stop))?', path)
         if heat:
             # Прогрев TikTok («Настройки»): сохранить настройки аккаунта, запустить или остановить сеанс.
@@ -2788,6 +2816,10 @@ def main():
     publish.restore()   # незавершённые публикации → «Повторить», старые файлы удаляются
     publish.start_pruner()
     warmup.start_scheduler()   # прогрев TikTok по расписанию
+    # Браузер для экспорта, публикации и прогрева на сервере: проверка и установка в фоне,
+    # затем поток, который выполняет задания «на сервере» (ПК может быть выключен).
+    browser_runtime.prepare_async(want_chrome=True)
+    server_browser.start()
     load_settings()   # прогрев кеша и создание settings.json
 
     pwd = auth.get_password()

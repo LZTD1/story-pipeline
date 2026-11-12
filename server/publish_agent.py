@@ -324,11 +324,14 @@ class Browser:
         profile.mkdir(parents=True, exist_ok=True)
         executable = browser_path(self.config)
         self.pw = sync_playwright().start()
+        options = {}
+        if self.config.get('browserEnv'):
+            options['env'] = {**os.environ, **self.config['browserEnv']}  # браузер сервера: виртуальный экран Xvfb
         try:
             self.ctx = self.pw.chromium.launch_persistent_context(
                 str(profile), executable_path=executable, headless=bool(self.config.get('publishHeadless')),
                 no_viewport=True, ignore_default_args=['--enable-automation'],
-                args=['--disable-blink-features=AutomationControlled', *COMMON_ARGS, *extra_args(self.config)])
+                args=['--disable-blink-features=AutomationControlled', *COMMON_ARGS, *extra_args(self.config)], **options)
         except Exception as error:
             self.pw.stop()
             text = str(error)
@@ -337,7 +340,28 @@ class Browser:
             raise
         self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
         self.page.set_default_timeout(30000)
+        self.import_session()
         return self
+
+    def import_session(self):
+        """Сервер: сессия, перенесённая с ПК (cookies + localStorage), попадает в профиль браузера сервера
+        при первом запуске; файл после импорта удаляется — дальше сессия живёт в профиле."""
+        source = (self.config.get('importStates') or {}).get(self.profile)
+        if not source or not Path(source).is_file():
+            return
+        state = json.loads(Path(source).read_text(encoding='utf-8'))
+        cookies = [c for c in state.get('cookies') or [] if isinstance(c, dict) and c.get('name') and c.get('domain')]
+        if cookies:
+            self.ctx.add_cookies(cookies)
+        for origin in state.get('origins') or []:
+            items = {i['name']: i['value'] for i in origin.get('localStorage') or [] if isinstance(i, dict) and 'name' in i}
+            if items and str(origin.get('origin', '')).startswith('https://'):
+                # localStorage заполняется при первом открытии сайта этого адреса (если значения ещё нет).
+                self.ctx.add_init_script(script='''(() => { const data = %s; if (location.origin !== %s) return;
+                  for (const [k, v] of Object.entries(data)) if (localStorage.getItem(k) === null) localStorage.setItem(k, v); })();'''
+                                         % (json.dumps(items), json.dumps(origin['origin'])))
+        Path(source).unlink(missing_ok=True)
+        say(f'{NAMES[self.platform]}: сессия с ПК импортирована в браузер сервера ({len(cookies)} cookies)')
 
     def screenshot(self):
         try:
@@ -477,6 +501,9 @@ class Run:
                 pass
         self.dismiss()
         if 'captcha' in self.S and self.find('captcha'):
+            if self.browser.config.get('unattended'):
+                raise Fail(f'{NAMES[self.platform]} показал проверку «я не робот» в браузере сервера — её некому пройти. '
+                           'Выполните это действие на ПК (там капчу можно решить) или перенесите сессию на сервер заново')
             self.say(f'{NAMES[self.platform]} показал проверку «я не робот» — пройдите её в окне браузера на ПК')
             end = time.time() + CAPTCHA_TIMEOUT
             while self.find('captcha'):
@@ -624,7 +651,8 @@ def probe_session(run, timeout=45):
 
 
 def check(platform, config, reporter=None, profile=None):
-    if not profile_dir(profile or platform, config).exists():
+    pending = (config.get('importStates') or {}).get(profile or platform)  # сервер: сессия с ПК ждёт импорта
+    if not profile_dir(profile or platform, config).exists() and not (pending and Path(pending).is_file()):
         return {'state': 'none', 'message': 'На этом ПК ещё не входили — нажмите «Войти»'}
     try:
         with Browser(platform, config, profile) as browser:
@@ -1374,6 +1402,10 @@ def tiktok(run, task, path):
     if posted:
         run.say('TikTok уже подтвердил публикацию', 0.98)
         manual = True
+    elif warns and not manual and run.browser.config.get('unattended'):
+        # На сервере некому решить, публиковать ли ролик с замечаниями TikTok.
+        raise Fail(f'TikTok нашёл замечания при проверке ({"; ".join(warns)}). На сервере такие ролики агент не публикует — '
+                   'опубликуйте его с ПК, чтобы посмотреть замечания в окне браузера')
     elif manual or warns:
         lead = ('Всё заполнено, проверки TikTok закончены' if results else 'Всё заполнено') \
             + ' — проверьте и нажмите «Опубликовать» в окне на ПК.'
@@ -1444,13 +1476,17 @@ def command(api, task, config):
     platform, kind = task['platform'], task['kind']
     channel = task.get('channel') if task.get('channel') in (platform, platform + '2') else platform
     label = NAMES[platform] + (' 2' if channel.endswith('2') else '')
-    say(f'{label}: {"вход" if kind == "login" else "проверка сессии" if kind == "check" else "выход"}')
+    server = task.get('where') == 'server'
+    say(f'{label}: ' + {'login': 'вход', 'check': 'проверка сессии', 'logout': 'выход', 'transfer': 'перенос сессии на сервер'}.get(kind, kind)
+        + (' (браузер сервера)' if server else ''))
     try:
         if kind == 'login':
             result = login(platform, config, reporter, channel)
         elif kind == 'check':
-            reporter.set('Проверяем сессию в браузере на ПК…')
+            reporter.set('Проверяем сессию в браузере сервера…' if server else 'Проверяем сессию в браузере на ПК…')
             result = check(platform, config, reporter, channel)
+        elif kind == 'transfer':
+            result = transfer(platform, config, reporter, channel)
         else:
             result = logout(platform, config, channel)
     except Exception as error:  # noqa: BLE001
@@ -1460,7 +1496,47 @@ def command(api, task, config):
         reporter.close()
     say(f'{label}: {result.get("message") or ("вход выполнен " + (result.get("account") or "")).strip()}')
     reporter.post(path, {**result, 'final': True})
-    return result
+    return {k: v for k, v in result.items() if k != 'storage'}
+
+
+def transfer(platform, config, reporter, profile=None):
+    """Перенос сессии на сервер: открываем профиль ПК без окна, проверяем вход и отдаём cookies и
+    localStorage сайта. Дальше сервер публикует и прогревает в своём браузере, даже когда ПК выключен."""
+    channel = profile or platform
+    if not profile_dir(channel, config).exists():
+        return {'state': 'none', 'message': 'На этом ПК ещё не входили — сначала нажмите «Войти»'}
+    reporter.set('Готовим сессию для сервера: проверяем вход в профиле ПК…')
+    try:
+        with Browser(platform, {**config, 'publishHeadless': True}, channel) as browser:
+            name = probe_session(Run(browser, platform, reporter))
+            storage = browser.ctx.storage_state()
+    except LoginNeeded as error:
+        return {'state': 'expired', 'message': str(error)}
+    except Fail as error:
+        return {'state': 'error', 'message': str(error)}
+    origins = [o for o in storage.get('origins') or [] if any(part in o.get('origin', '') for part in ('tiktok', 'youtube', 'google'))]
+    return {'state': 'ok', 'account': name, 'message': 'Сессия передана на сервер',
+            'storage': {'cookies': storage.get('cookies') or [], 'origins': origins}}
+
+
+def refuse(api, task, message):
+    """Задачу нельзя выполнить (например, не готов браузер): понятная ошибка вместо падения посреди работы."""
+    kind = task.get('kind')
+    platform = task.get('platform') if task.get('platform') in NAMES else 'tiktok'
+    channel = task.get('channel') if task.get('channel') in (platform, platform + '2') else platform
+    if kind == 'publish':
+        path, body = f'/api/agent/publish/{task["jid"]}/{channel}/fail', {'reason': '', 'message': message}
+    elif kind == 'warmup':
+        path, body = f'/api/agent/warmup/{task["id"]}/fail', {'reason': '', 'message': message}
+    elif kind in ('login', 'check', 'logout', 'transfer'):
+        path, body = f'/api/agent/publish/command/{task["id"]}', {'final': True, 'state': 'error', 'message': message[:400]}
+    else:
+        return
+    say(message)
+    try:
+        api.json('POST', path, body, timeout=60)
+    except Exception as error:  # noqa: BLE001
+        say(f'Не удалось сообщить об ошибке серверу: {error}')
 
 
 def handle(api, task, config):
@@ -1469,7 +1545,7 @@ def handle(api, task, config):
         return publish(api, task, config)
     if task.get('kind') == 'warmup':
         return warmup(api, task, config)
-    if task.get('kind') in ('login', 'check', 'logout') and task.get('platform') in NAMES:
+    if task.get('kind') in ('login', 'check', 'logout', 'transfer') and task.get('platform') in NAMES:
         return command(api, task, config)
     say(f'Неизвестная задача публикации: {task.get("kind")}')
     return None

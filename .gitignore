@@ -26,3 +26,13 @@ server.log
 
 # Прогрев TikTok: настройки и сеансы этого сервера
 server/publish/warmup.json
+
+# Браузер на сервере: Playwright без pip/root, перенесённые сессии и профили, временные файлы публикаций
+server/.pydeps/
+server/.pip.pyz
+server/publish/server-sessions/
+server/publish/server-profiles/
+server/publish/jobs/
+server/publish/uploads/
+server/publish-work/
+server/publish-debug/

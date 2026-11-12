@@ -110,6 +110,18 @@ def accounts_path():
     return FOLDER / 'accounts.json'
 
 
+WHERE = ('pc', 'server')
+WHERE_NAMES = {'pc': 'ПК', 'server': 'сервер'}
+SESSION_LIMIT = 8 * 1024 * 1024  # cookies + localStorage перенесённой сессии
+
+
+def _item(value):
+    item = value if isinstance(value, dict) else {}
+    return {'state': item.get('state') if item.get('state') in ACCOUNT_STATES else 'none',
+            'account': str(item.get('account') or '')[:120], 'checkedAt': item.get('checkedAt') or 0,
+            'message': str(item.get('message') or '')[:400]}
+
+
 def _accounts():
     try:
         data = json.loads(accounts_path().read_text(encoding='utf-8'))
@@ -118,29 +130,78 @@ def _accounts():
     if not isinstance(data, dict):
         data = {}
     for channel in CHANNELS:
-        item = data.get(channel) if isinstance(data.get(channel), dict) else {}
-        data[channel] = {'state': item.get('state') if item.get('state') in ACCOUNT_STATES else 'none',
-                         'account': str(item.get('account') or '')[:120], 'checkedAt': item.get('checkedAt') or 0,
-                         'message': str(item.get('message') or '')[:400]}
+        data[channel] = _item(data.get(channel))
+    # Сессии, перенесённые с ПК на сервер: публикация и прогрев идут в браузере сервера.
+    server = data.get('server') if isinstance(data.get('server'), dict) else {}
+    data['server'] = {channel: _item(server.get(channel)) for channel in CHANNELS}
     # Поле platform команды хранит аккаунт (youtube2 и т. п.); старые команды — youtube / tiktok.
     data['commands'] = [c for c in data.get('commands') or [] if isinstance(c, dict) and c.get('platform') in CHANNELS]
+    for command in data['commands']:
+        command['where'] = command.get('where') if command.get('where') in WHERE else 'pc'
     return data
 
 
-def set_account(platform, **patch):
+def _slot(data, platform, where='pc'):
+    return data['server'][platform] if where == 'server' else data[platform]
+
+
+def set_account(platform, where='pc', **patch):
     with LOCK:
         data = _accounts()
-        data[platform].update(patch)
+        _slot(data, platform, where).update(patch)
         _atomic_write(accounts_path(), data)
-        return data[platform]
+        return _slot(data, platform, where)
 
 
-def account(platform):
+def account(platform, where='pc'):
     with LOCK:
-        return _accounts()[platform]
+        return _slot(_accounts(), platform, where)
 
 
-COMMAND_TEXT = {'login': 'вход', 'check': 'проверка сессии', 'logout': 'выход'}
+def server_sessions_dir():
+    return FOLDER / 'server-sessions'
+
+
+def server_profiles_dir():
+    return FOLDER / 'server-profiles'
+
+
+def server_session_file(platform):
+    return server_sessions_dir() / f'{platform}.json'
+
+
+def drop_server_session(platform):
+    """Сессия аккаунта на сервере удаляется целиком: профиль браузера и неимпортированный файл."""
+    server_session_file(platform).unlink(missing_ok=True)
+    shutil.rmtree(server_profiles_dir() / platform, ignore_errors=True)
+
+
+def save_server_session(platform, storage):
+    """Cookies и localStorage профиля ПК → сервер. Старый профиль сервера удаляется: при следующем запуске
+    браузер сервера импортирует эту сессию. Файл доступен только владельцу процесса (0600)."""
+    if not isinstance(storage, dict) or not isinstance(storage.get('cookies'), list) or not storage['cookies']:
+        raise ValueError('Агент не прислал cookies сессии')
+    if len(storage['cookies']) > 5000 or not isinstance(storage.get('origins') or [], list):
+        raise ValueError('Некорректная сессия')
+    body = json.dumps({'cookies': storage['cookies'], 'origins': storage.get('origins') or []}, ensure_ascii=False)
+    if len(body.encode('utf-8')) > SESSION_LIMIT:
+        raise ValueError('Сессия слишком большая')
+    drop_server_session(platform)
+    folder = server_sessions_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.chmod(0o700)
+    except OSError:
+        pass
+    target = server_session_file(platform)
+    descriptor = os.open(target.with_suffix('.tmp'), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, 'w', encoding='utf-8') as file:
+        file.write(body)
+    os.replace(target.with_suffix('.tmp'), target)
+
+
+COMMAND_TEXT = {'login': 'вход', 'check': 'проверка сессии', 'logout': 'выход', 'transfer': 'перенос сессии на сервер'}
+SERVER_COMMANDS = ('check', 'logout')
 
 
 def _expire_commands(data, now):
@@ -151,34 +212,51 @@ def _expire_commands(data, now):
         if stale:
             changed = True
             text = COMMAND_TEXT.get(command.get('type'), 'команда')
-            data[command['platform']]['message'] = (
-                f'Компьютер не взял команду «{text}» — запустите агент и нажмите ещё раз'
-                if command.get('status') == 'waiting' else f'Компьютер перестал отвечать ({text}) — попробуйте ещё раз')
+            who = 'Сервер' if command['where'] == 'server' else 'Компьютер'
+            _slot(data, command['platform'], command['where'])['message'] = (
+                f'{who} не взял команду «{text}» — {"запустите агент и " if who == "Компьютер" else ""}нажмите ещё раз'
+                if command.get('status') == 'waiting' else f'{who} перестал отвечать ({text}) — попробуйте ещё раз')
         else:
             keep.append(command)
     data['commands'] = keep
     return changed
 
 
-def request_command(platform, kind, now=None):
-    """platform — аккаунт: youtube, youtube2, tiktok или tiktok2."""
-    if platform not in CHANNELS or kind not in COMMANDS:
+def request_command(platform, kind, now=None, where='pc'):
+    """platform — аккаунт: youtube, youtube2, tiktok или tiktok2. where — чей браузер: ПК или сервер.
+
+    На ПК: вход, проверка, выход и перенос сессии на сервер. На сервере: проверка и выход (войти в браузере
+    сервера нельзя — сессию переносят с ПК)."""
+    if platform not in CHANNELS or kind not in COMMAND_TEXT or where not in WHERE or \
+            (where == 'server' and kind not in SERVER_COMMANDS):
         raise ValueError('Неизвестная команда')
     now = now or time.time()
     with LOCK:
         data = _accounts()
         _expire_commands(data, now)
-        busy = next((c for c in data['commands'] if c['platform'] == platform), None)
+        busy = next((c for c in data['commands'] if c['platform'] == platform and c['where'] == where), None)
         if busy:
             raise ValueError(f'{CHANNEL_NAMES[platform]}: уже выполняется {COMMAND_TEXT[busy["type"]]} — дождитесь окончания')
+        if kind == 'transfer' and data[platform]['state'] != 'ok':
+            raise ValueError(f'Сначала войдите в {CHANNEL_NAMES[platform]} на ПК — переносится сессия профиля ПК')
+        if where == 'server' and kind == 'logout':
+            # Выход на сервере — удаление его профиля: браузер для этого не нужен.
+            drop_server_session(platform)
+            data['server'][platform].update(state='none', account='', checkedAt=now, message='Сессия удалена с сервера')
+            _atomic_write(accounts_path(), data)
+            return
         data['commands'].append({'id': secrets.token_hex(8), 'platform': platform, 'type': kind, 'status': 'waiting',
-                                 'createdAt': now, 'message': 'Ждём компьютер…'})
-        data[platform]['message'] = ''
+                                 'where': where, 'createdAt': now,
+                                 'message': 'Ждём сервер…' if where == 'server' else 'Ждём компьютер…'})
+        _slot(data, platform, where)['message'] = ''
+        if kind == 'transfer':
+            data['server'][platform]['message'] = 'Переносим сессию с ПК…'
         _atomic_write(accounts_path(), data)
 
 
 def command_report(cid, data, now=None):
-    """Отчёт агента по команде: промежуточный (final=False) или итоговый с состоянием сессии."""
+    """Отчёт по команде: промежуточный (final=False) или итоговый с состоянием сессии.
+    Перенос сессии: агент присылает cookies профиля ПК — сервер сохраняет их и сразу проверяет у себя."""
     now = now or time.time()
     with LOCK:
         store = _accounts()
@@ -192,12 +270,29 @@ def command_report(cid, data, now=None):
             return {'ok': True}
         store['commands'] = [c for c in store['commands'] if c['id'] != command['id']]
         state = data.get('state') if data.get('state') in ACCOUNT_STATES else 'error'
-        item = store[command['platform']]
-        item.update(state=state, checkedAt=now, message=message)
+        platform, where = command['platform'], command['where']
+        if where == 'server' and state in ('expired', 'none'):
+            message = (message.split(' — ')[0] if message else f'{CHANNEL_NAMES[platform]}: сессия не работает') + \
+                ' — на сервере площадка её не приняла. Войдите на ПК и нажмите «Перенести на сервер» ещё раз'
+        item = _slot(store, platform, where)
+        item.update(state=state, checkedAt=now, message=message[:400])
         if state == 'ok':
             item['account'] = str(data.get('account') or item.get('account') or '')[:120]
         elif state == 'none':
             item['account'] = ''
+        if command['type'] == 'transfer':
+            server = store['server'][platform]
+            try:
+                if state != 'ok':
+                    raise ValueError(message or 'на ПК нет рабочей сессии')
+                save_server_session(platform, data.get('storage'))
+            except ValueError as error:
+                server.update(message=f'Сессию не перенесли: {error}')
+            else:
+                item['message'] = 'Сессия перенесена на сервер'
+                server.update(state='none', account=item['account'], checkedAt=now, message='Сессия получена — сервер проверяет вход…')
+                store['commands'].append({'id': secrets.token_hex(8), 'platform': platform, 'type': 'check', 'status': 'waiting',
+                                          'where': 'server', 'createdAt': now, 'message': 'Сервер проверяет перенесённую сессию…'})
         _atomic_write(accounts_path(), store)
         return {'ok': True}
 
@@ -212,11 +307,15 @@ def status(agent=None, now=None):
     out = {'shortsMaxSeconds': SHORTS_MAX,
            'agent': {'online': bool(agent.get('online')), 'name': agent.get('name') or '',
                      'supportsPublish': bool(agent.get('supportsPublish'))}}
+    def brief(command):
+        return {'type': command['type'], 'status': command['status'], 'message': command.get('message') or ''} if command else None
     for channel in CHANNELS:
-        command = next((c for c in data['commands'] if c['platform'] == channel), None)
+        command = next((c for c in data['commands'] if c['platform'] == channel and c['where'] == 'pc'), None)
+        remote = next((c for c in data['commands'] if c['platform'] == channel and c['where'] == 'server'), None)
         out[channel] = {**data[channel], 'platform': platform_of(channel), 'name': CHANNEL_NAMES[channel],
-                        'command': {'type': command['type'], 'status': command['status'],
-                                    'message': command.get('message') or ''} if command else None}
+                        'command': brief(command),
+                        # Сессия в браузере сервера (перенесена с ПК): публикация и прогрев без включённого ПК.
+                        'server': {**data['server'][channel], 'command': brief(remote)}}
     out['channels'] = list(CHANNELS)
     return out
 
@@ -372,7 +471,7 @@ def requested_targets(data):
     return {'youtube': youtube, 'tiktok': tiktok}
 
 
-def validate(data, meta):
+def validate(data, meta, source_kind=None):
     wanted = {key: value for key, value in requested_targets(data).items() if value.get('enabled')}
     if not wanted:
         raise ValueError('Выберите хотя бы один аккаунт')
@@ -383,14 +482,25 @@ def validate(data, meta):
     now = time.time()
     waiting = {'status': 'waiting', 'message': 'Ждём компьютер…', 'progress': 0, 'waitingSince': now}
     targets = {}
-    for channel in wanted:
-        if account(channel)['state'] != 'ok':
-            raise ValueError(f'Сначала войдите в {CHANNEL_NAMES[channel]}: кнопка «Войти» в блоке «Аккаунты»')
+    for channel, options in wanted.items():
+        where = options.get('where') or 'pc'
+        if where not in WHERE:
+            raise ValueError('Выберите, где публиковать: ПК или сервер')
+        if where == 'server' and source_kind == 'pc':
+            raise ValueError(f'{CHANNEL_NAMES[channel]}: сборка сохранена только на ПК — для публикации с сервера '
+                             'соберите видео на сервере или выберите файл')
+        if account(channel, where)['state'] != 'ok':
+            raise ValueError(f'Сначала войдите в {CHANNEL_NAMES[channel]}: кнопка «Войти» в блоке «Аккаунты»' if where == 'pc'
+                             else f'{CHANNEL_NAMES[channel]}: на сервере нет рабочей сессии — нажмите «Перенести на сервер» '
+                                  'в блоке «Аккаунты» (ПК должен быть включён один раз)')
     for channel in CHANNELS:
         options = wanted.get(channel)
         if not options:
             continue
         name = CHANNEL_NAMES[channel]
+        where = options.get('where') or 'pc'
+        # На сервере некому нажать кнопку в окне браузера: там публикация всегда автоматическая.
+        place = {'where': where, **({'confirm': 'auto', 'message': 'Ждём браузер сервера…'} if where == 'server' else {})}
         # У каждого аккаунта своя подпись: название и описание (YouTube) или подпись TikTok.
         title = re.sub(r'[<>]', '', str(options.get('title') or data.get('title') or '')).strip()
         description = str(options.get('description') if options.get('description') is not None else data.get('description') or '').strip()
@@ -409,7 +519,7 @@ def validate(data, meta):
             if not plan['fits'] and not options.get('trim'):
                 raise ValueError(f'Ролик длится {clock(meta["duration"])}, а YouTube Shorts принимает до {clock(SHORTS_MAX)}. '
                                  f'Согласитесь обрезать конец для {name} или снимите его галочку.')
-            targets[channel] = {**waiting, 'platform': 'youtube', 'title': title, 'description': description, 'privacy': privacy,
+            targets[channel] = {**waiting, **place, 'platform': 'youtube', 'title': title, 'description': description, 'privacy': privacy,
                                 'madeForKids': bool(options.get('madeForKids')),
                                 'trim': not plan['fits'], 'sendDuration': round(plan['youtube'], 3)}
         else:
@@ -417,7 +527,7 @@ def validate(data, meta):
             if privacy not in TT_PRIVACY:
                 raise ValueError(f'{name}: выберите, кто увидит ролик')
             caption = str(options.get('caption') or ' '.join(x for x in (title, description) if x)).strip()
-            targets[channel] = {**waiting, 'platform': 'tiktok', 'privacy': privacy, 'caption': caption[:TT_CAPTION_MAX],
+            targets[channel] = {**waiting, **place, 'platform': 'tiktok', 'privacy': privacy, 'caption': caption[:TT_CAPTION_MAX],
                                 'aigc': bool(options.get('aigc', True)),
                                 'trim': False, 'sendDuration': meta['duration']}  # TikTok: всегда целиком
     first = next((t for t in targets.values() if t.get('title')), {})
@@ -439,7 +549,7 @@ def start(sid, data):
             pc_path, path = path, None
     else:
         raise ValueError('Выберите ролик: сборку или файл с компьютера')
-    title, description, confirm, targets = validate(data, meta)
+    title, description, confirm, targets = validate(data, meta, kind)
     jid = secrets.token_hex(12)
     folder = job_dir(jid)
     folder.mkdir(parents=True)
@@ -485,7 +595,8 @@ def expire(now=None):
                                   message='Компьютер перестал отвечать во время публикации — проверьте профиль и нажмите «Повторить»')
                     changed = True
                 elif target['status'] == 'waiting' and now - (target.get('waitingSince') or now) > WAIT_KEEP:
-                    target.update(status='error', message='Компьютер так и не взял публикацию — запустите агент и нажмите «Повторить»')
+                    target.update(status='error', message='Сервер так и не взял публикацию — проверьте «Браузер на сервере» в настройках и нажмите «Повторить»'
+                                  if target.get('where') == 'server' else 'Компьютер так и не взял публикацию — запустите агент и нажмите «Повторить»')
                     changed = True
             if changed:
                 job['updatedAt'] = now
@@ -497,15 +608,20 @@ def task_for(job, channel):
     target = job['targets'][channel]
     platform = platform_of(channel)
     source = job['source']
-    if source['kind'] == 'pc':
+    if target.get('where') == 'server':
+        # Браузер сервера берёт ролик прямо с диска сервера.
+        src = {'kind': 'pc', 'path': str(job_dir(job['id']) / 'source.mp4'), 'name': source.get('name')}
+    elif source['kind'] == 'pc':
         src = {'kind': 'pc', 'path': source.get('path'), 'name': source.get('name')}
     else:
         src = {'kind': 'download', 'path': f'/api/agent/publish/{job["id"]}/{channel}/video',
                'size': job.get('size'), 'name': source.get('name')}
     # channel — профиль браузера на ПК (youtube2 → profiles/youtube2), platform — сайт.
-    task = {'kind': 'publish', 'jid': job['id'], 'platform': platform, 'channel': channel, 'confirm': job.get('confirm') or 'auto',
+    where = target.get('where') or 'pc'
+    task = {'kind': 'publish', 'jid': job['id'], 'platform': platform, 'channel': channel, 'where': where,
+            'confirm': target.get('confirm') or job.get('confirm') or 'auto',
             'duration': job['duration'], 'source': src, 'privacy': target.get('privacy'),
-            'shortsMax': SHORTS_MAX, 'trim': None, 'account': account(channel).get('account') or ''}
+            'shortsMax': SHORTS_MAX, 'trim': None, 'account': account(channel, where).get('account') or ''}
     if platform == 'youtube':
         title = target.get('title') or job['title']
         description = target['description'] if target.get('description') is not None else job['description']
@@ -518,18 +634,20 @@ def task_for(job, channel):
     return task
 
 
-def claim(agent_name='ПК', now=None):
-    """Задача для агента (вызывается из heartbeat): сначала команды входа/проверки, потом публикации."""
+def claim(agent_name='ПК', now=None, where='pc'):
+    """Задача для агента на ПК (heartbeat) или для браузера сервера (where='server'):
+    сначала команды входа/проверки, потом публикации, потом прогрев."""
     now = now or time.time()
     with LOCK:
         data = _accounts()
         changed = _expire_commands(data, now)
-        command = next((c for c in data['commands'] if c['status'] == 'waiting'), None)
+        command = next((c for c in data['commands'] if c['status'] == 'waiting' and c['where'] == where), None)
         if command:
-            command.update(status='running', leaseAt=now, agent=agent_name, message='Компьютер взял команду…')
+            command.update(status='running', leaseAt=now, agent=agent_name,
+                           message='Сервер выполняет команду…' if where == 'server' else 'Компьютер взял команду…')
             _atomic_write(accounts_path(), data)
             return {'kind': command['type'], 'id': command['id'], 'platform': platform_of(command['platform']),
-                    'channel': command['platform']}
+                    'channel': command['platform'], 'where': where}
         if changed:
             _atomic_write(accounts_path(), data)
         expire(now)
@@ -538,13 +656,14 @@ def claim(agent_name='ПК', now=None):
                 continue
             for channel in CHANNELS:
                 target = job['targets'].get(channel)
-                if target and target['status'] == 'waiting':
+                if target and target['status'] == 'waiting' and (target.get('where') or 'pc') == where:
+                    who = 'Сервер начал' if where == 'server' else f'Компьютер «{agent_name}» начал'
                     job = update_target(job['id'], channel, status='running', leaseAt=now, agent=agent_name, cancel=False,
-                                        progress=0, message=f'Компьютер «{agent_name}» начал публикацию')
+                                        progress=0, message=f'{who} публикацию')
                     return task_for(job, channel)
     # Прогрев TikTok-аккаунтов — только когда нет ни команд, ни публикаций.
     import warmup
-    return warmup.claim(agent_name, now)
+    return warmup.claim(agent_name, now, where)
 
 
 def _running_target(jid, platform):
@@ -605,7 +724,7 @@ def agent_done(jid, platform, data):
             message += ' ' + note
         url = _safe_url(data.get('url'))
         update_target(jid, platform, status='done', progress=1, url=url, cancel=False, message=message)
-        set_account(platform, state='ok', checkedAt=time.time(), message='',
+        set_account(platform, target.get('where') or 'pc', state='ok', checkedAt=time.time(), message='',
                     **({'account': name} if name else {}))
         return finish(jid)
 
@@ -621,8 +740,14 @@ def agent_fail(jid, platform, data):
         if reason == 'cancelled':
             patch.update(status='cancelled', message='Отменено')
         elif reason == 'login':
-            patch['message'] = f'{CHANNEL_NAMES[platform]}: сессия истекла — нажмите «Войти», затем «Повторить»'
-            set_account(platform, state='expired', checkedAt=time.time(), message='Сессия истекла — войдите заново')
+            if target.get('where') == 'server':
+                patch['message'] = (f'{CHANNEL_NAMES[platform]}: сессия на сервере истекла — войдите на ПК, нажмите '
+                                    '«Перенести на сервер», затем «Повторить»')
+                set_account(platform, 'server', state='expired', checkedAt=time.time(),
+                            message='Сессия на сервере истекла — перенесите её с ПК заново')
+            else:
+                patch['message'] = f'{CHANNEL_NAMES[platform]}: сессия истекла — нажмите «Войти», затем «Повторить»'
+                set_account(platform, state='expired', checkedAt=time.time(), message='Сессия истекла — войдите заново')
         else:
             site = NAMES[platform_of(platform)]
             patch['message'] = message if message.startswith(site) else f'{CHANNEL_NAMES[platform]}: {message}'
@@ -694,11 +819,14 @@ def retry(sid, jid):
         if job['source']['kind'] != 'pc' and (job.get('filesRemoved') or not (job_dir(jid) / 'source.mp4').is_file()):
             raise ValueError('Файл ролика уже удалён с сервера — выберите ролик заново')
         for platform in failed:
-            if account(platform)['state'] != 'ok':
-                raise ValueError(f'Сначала войдите в {CHANNEL_NAMES[platform]}, затем нажмите «Повторить»')
+            where = job['targets'][platform].get('where') or 'pc'
+            if account(platform, where)['state'] != 'ok':
+                raise ValueError(f'Сначала войдите в {CHANNEL_NAMES[platform]}, затем нажмите «Повторить»' if where == 'pc'
+                                 else f'{CHANNEL_NAMES[platform]}: перенесите сессию на сервер, затем нажмите «Повторить»')
         now = time.time()
         for platform in failed:
-            job['targets'][platform].update(status='waiting', message='Ждём компьютер…', progress=0,
+            job['targets'][platform].update(status='waiting', progress=0,
+                                            message='Ждём браузер сервера…' if job['targets'][platform].get('where') == 'server' else 'Ждём компьютер…',
                                             waitingSince=now, cancel=False, screenshot=False)
             (job_dir(jid) / f'{platform}.jpg').unlink(missing_ok=True)
         job['status'] = 'running'
