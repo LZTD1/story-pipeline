@@ -232,13 +232,35 @@ def self_update(api):
     raise SystemExit(UPDATE_EXIT)
 
 
-def run_publish(api, task, config):
-    """Вход / проверка / публикация через браузер. Любая ошибка не должна останавливать рендер."""
+def browser_ready(info=None):
+    """Playwright и Chromium перед каждым заданием: нет — ставим сами (в .venv агента), не получилось —
+    текст ошибки с командами (его увидят в приложении). Итог уходит на сервер в heartbeat."""
+    try:
+        import browser_runtime
+    except ImportError:
+        return None  # старый архив без модуля: обновится сам при следующем heartbeat
+    try:
+        browser_runtime.ensure(log=say)
+        error = None
+    except browser_runtime.DependencyMissing as failure:
+        error = 'На ПК не готов браузер: ' + failure.text()
+        say(error)
+    if info is not None:
+        info['deps'] = browser_runtime.summary()
+    return error
+
+
+def run_publish(api, task, config, info=None):
+    """Вход / проверка / публикация / прогрев через браузер. Любая ошибка не должна останавливать рендер."""
     try:
         import publish_agent
     except Exception as error:  # noqa: BLE001
         say(f'Модуль публикации недоступен: {error}')
         time.sleep(10)
+        return
+    error = browser_ready(info)
+    if error and task.get('kind') != 'logout':
+        publish_agent.refuse(api, task, error)
         return
     try:
         publish_agent.handle(api, task, config)
@@ -267,17 +289,16 @@ def main():
     if missing:
         say('Не найден FFmpeg. Выполните: winget install -e --id Gyan.FFmpeg и откройте новое окно cmd.')
         return 1
-    try:
-        import playwright.sync_api  # noqa: F401
-    except ImportError:
-        say('Не установлен Playwright. Выполните: .venv\\Scripts\\python -m pip install -r requirements-agent.txt')
-        return 1
     workers = int(config.get('workers') or 0) or max(1, min(8, (os.cpu_count() or 2) // 2))
     output_dir = Path(config.get('output') or Path.home() / 'Videos' / 'StoryStudio')
     api = Api(config['server'], config['token'])
     info = {'name': platform.node() or 'ПК', 'os': f'{platform.system()} {platform.release()}'.strip(), 'cpu': os.cpu_count() or 1,
             'workers': workers, 'gpu': gpu_name(), 'version': version(), 'protocol': PROTOCOL,
             'features': ['publish']}
+    # Браузер для сборки и публикации: проверяем сразу, недостающее ставим сами (Playwright в .venv, Chromium).
+    say('Проверяем Playwright и браузер…')
+    if browser_ready(info) is None and 'deps' in info:
+        say('Браузер готов: Playwright ' + (info['deps'].get('playwright') or '') + (', Chrome' if info['deps'].get('chrome') else ', Chromium'))
     cleanup_old_jobs()
     say(f'Агент рендера Story Studio {info["version"]} · сервер {api.server}')
     say(f'Потоков рендера: {workers} · готовые видео сохраняются сюда: {output_dir}')
@@ -296,9 +317,17 @@ def main():
             if reply.get('agentVersion') and reply['agentVersion'] != info['version']:
                 self_update(api)
             if reply.get('job'):
-                process(api, reply['job'], workers, output_dir)
+                error = browser_ready(info)
+                if error:
+                    try:
+                        api.json('POST', f'/api/agent/jobs/{reply["job"]["id"]}/fail', {'message': error[:1500]}, timeout=30)
+                    except (OSError, ValueError):
+                        pass
+                    time.sleep(10)
+                else:
+                    process(api, reply['job'], workers, output_dir)
             elif reply.get('publish'):
-                run_publish(api, reply['publish'], config)
+                run_publish(api, reply['publish'], config, info)
             else:
                 time.sleep(3)
         except urllib.error.HTTPError as error:

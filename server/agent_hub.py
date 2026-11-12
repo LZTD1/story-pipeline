@@ -22,7 +22,7 @@ import video_export as video
 PROTOCOL = 1
 SERVER_DIR = Path(__file__).resolve().parent
 TOKEN_PATH = SERVER_DIR / 'render_agent.json'
-AGENT_FILES = ('render_agent.py', 'video_export.py', 'shorts.py', 'publish_agent.py')
+AGENT_FILES = ('render_agent.py', 'video_export.py', 'shorts.py', 'publish_agent.py', 'browser_runtime.py')
 FEATURES = ('publish',)
 ONLINE_SECONDS = 20
 MAX_RESULT = 4 * 1024 ** 3
@@ -72,8 +72,10 @@ README = f'''Агент рендера Story Studio
 ------------------------------------
 В приложении: шаг «Публикация» → «Войти в YouTube» / «Войти в TikTok». На этом компьютере
 откроется обычное окно браузера со страницей входа самого сайта: войдите (пароль,
-код, капча — как обычно) и закройте окно. Сессия хранится только здесь, в папке
-profiles рядом с агентом (у каждой площадки свой профиль), и на сервер не передаётся.
+код, капча — как обычно) и закройте окно. Сессия хранится здесь, в папке profiles
+рядом с агентом (у каждого аккаунта свой профиль). На сервер она передаётся, только если
+вы нажмёте «Перенести на сервер» — тогда публикация и прогрев могут идти в браузере
+сервера, даже когда этот компьютер выключен.
 Перед каждой публикацией агент открывает этот профиль и проверяет, что вход ещё
 действует; если нет — приложение попросит войти заново. Пока идёт публикация,
 на экране будет окно YouTube Studio / TikTok Studio — не закрывайте его (в режиме
@@ -180,6 +182,16 @@ def status():
             'supportsPublish': 'publish' in (info.get('features') or [])}
 
 
+def _deps(value):
+    """Что агент сообщил о своём браузере (browser_runtime.summary): готов ли и как исправить."""
+    if not isinstance(value, dict):
+        return None
+    fix = value.get('fix') if isinstance(value.get('fix'), list) else []
+    return {'ok': bool(value.get('ok')), 'status': _text(value.get('status'), 20), 'message': _text(value.get('message'), 400),
+            'fix': [_text(item, 300) for item in fix[:4]], 'playwright': _text(value.get('playwright'), 20),
+            'chromium': bool(value.get('chromium')), 'chrome': bool(value.get('chrome'))}
+
+
 def _text(value, limit):
     return re.sub(r'[\x00-\x1f]', ' ', str(value or ''))[:limit]
 
@@ -209,7 +221,7 @@ def heartbeat(data):
     info = {'name': _text(data.get('name'), 80) or 'ПК', 'os': _text(data.get('os'), 80), 'gpu': _text(data.get('gpu'), 120),
             'version': _text(data.get('version'), 40), 'cpu': _int(data.get('cpu'), 1, 1024),
             'workers': _int(data.get('workers'), 1, 64), 'protocol': _int(data.get('protocol'), 0, 1000),
-            'features': _features(data.get('features'))}
+            'features': _features(data.get('features')), 'deps': _deps(data.get('deps'))}
     now = time.time()
     with LOCK:
         STATE.update(lastSeen=now, info=info)

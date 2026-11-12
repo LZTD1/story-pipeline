@@ -400,7 +400,9 @@ def run(jid, attempt=None):
             ACTIVE.add(jid)
         try:
             checked(jid)
-            update(jid, status='running', message='Готовим звук')
+            update(jid, status='running', message='Проверяем браузер для сборки…')
+            browser_ready(jid)
+            update(jid, message='Готовим звук')
             target = folder(jid)
             payload = json.loads((target / 'input.json').read_text(encoding='utf-8'))
             mix_audio(jid, payload)
@@ -423,6 +425,21 @@ def run(jid, attempt=None):
         finally:
             with LOCK:
                 ACTIVE.discard(jid)
+
+
+def browser_ready(jid):
+    """Playwright и Chromium перед сборкой на сервере: нет — ставим сами (сообщение видно в задаче),
+    не получилось — понятная ошибка с командами вместо «No module named 'playwright'»."""
+    import browser_runtime
+    state = browser_runtime.snapshot()
+    if state['status'] != 'ok':
+        update(jid, message='Проверяем и при необходимости устанавливаем Playwright и Chromium (один раз, до 5 минут)…')
+    try:
+        state = browser_runtime.ensure(log=lambda text: print(f'[export {jid}] {text}', flush=True))
+    except browser_runtime.DependencyMissing as error:
+        raise RuntimeError('На сервере не готов браузер для сборки: ' + error.text()
+                           + ' Или соберите видео на ПК («Где собирать: Мой ПК»).') from error
+    return state
 
 
 def prepare_pc(jid, attempt=None):
