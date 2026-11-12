@@ -4,7 +4,10 @@
 (() => {
   let watching = false, current = null, agent = null, agentTimer = 0;
   const activeSeen = new Set();
-  const key = () => S.story && `offline-export:${S.story.id}:${S.viewedAnimId}`;
+  // У каждого языка своя сборка: русская — под прежним ключом, английская — с суффиксом «:en».
+  const exportKey = (sid, aid, lang = S.lang) => `offline-export:${sid}:${aid}${lang === 'en' ? ':en' : ''}`;
+  const key = () => S.story && exportKey(S.story.id, S.viewedAnimId);
+  const LANG_NAME = {ru: 'русское', en: 'английское'};
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   const terminal = job => ['done', 'error', 'cancelled', 'interrupted'].includes(job.status);
   const stopped = job => ['error', 'cancelled', 'interrupted'].includes(job.status);
@@ -27,7 +30,8 @@
   $('.render-box').prepend(place);
   function label() {
     const pc = target() === 'pc';
-    $('#btnRender').textContent = pc ? 'Собрать видео на ПК' : 'Собрать видео на сервере';
+    const both = !!S.story && storyLanguages().length > 1;
+    $('#btnRender').textContent = (both ? 'Собрать 2 видео: RU + EN' : 'Собрать видео') + (pc ? ' на ПК' : ' на сервере');
     $$('[data-target]', place).forEach(b => b.setAttribute('aria-checked', String(b.dataset.target === target())));
     $('#btnSetupPc').hidden = !pc;
     renderAgent();
@@ -150,9 +154,69 @@
     }
   });
 
+  /* ---------- два видео: русское и английское ---------- */
+  const langBox = document.createElement('div');
+  langBox.className = 'export-langs'; langBox.hidden = true;
+  $('#exportDownload').after(langBox);
+  const builds = new Map();   // «sid:aid:lang» → последнее известное состояние сборки
+  let langTimer = 0;
+  const slot = (sid, aid, lang) => `${sid}:${aid}:${lang}`;
+  function remember(job) {
+    if (!job?.id) return;
+    builds.set(slot(job.storyId, job.animationId, job.lang === 'en' ? 'en' : 'ru'), job);
+    renderLangs();
+    window.dispatchEvent(new CustomEvent('export-status'));
+  }
+  function langRow(lang) {
+    const job = builds.get(slot(S.story.id, S.viewedAnimId, lang));
+    const title = `<b>${lang === 'en' ? 'EN' : 'RU'} · ${LANG_TITLE[lang]}</b>`;
+    if (!job) return `<div class="export-lang" data-state="none">${title}<span class="muted tiny">ещё не собрано</span></div>`;
+    const percent = job.status === 'done' ? 100 : Math.round(Math.min(95, (job.completedFrames || 0) / Math.max(1, job.totalFrames || 1) * 90));
+    let tail = `<span class="muted tiny">${esc(job.message || '')}</span>`;
+    if (job.status === 'done' && job.target === 'pc') tail = `<span class="muted tiny">на ПК: ${esc(job.savedPath || 'Видео\\StoryStudio')}</span>`;
+    else if (job.status === 'done' && job.url) tail = `<a class="btn btn-ghost btn-sm" href="${esc(job.url)}" download="${esc(job.filename || '')}" data-lang-download="${esc(job.id)}">Скачать ${esc(job.filename || '')}</a>`;
+    else if (job.status === 'done') tail = '<span class="muted tiny">готово, файл уже скачан</span>';
+    else if (!terminal(job)) tail = `<span class="pub-bar"><i style="width:${percent}%"></i></span><span class="muted tiny">${percent}% · ${esc(job.message || '')}</span>`;
+    return `<div class="export-lang" data-state="${esc(job.status)}">${title}${tail}</div>`;
+  }
+  function renderLangs() {
+    const show = !!S.story && !!S.viewedAnimId && storyLanguages().length > 1;
+    langBox.hidden = !show;
+    if (!show) return;
+    langBox.innerHTML = '<p class="muted tiny">Два видео — по одному на язык. Переключатель RU | EN открывает каждое в плеере.</p>' + storyLanguages().map(langRow).join('');
+  }
+  async function refreshLangs() {
+    clearTimeout(langTimer);
+    if (!S.story || !S.viewedAnimId) return renderLangs();
+    const sid = S.story.id, aid = S.viewedAnimId;
+    for (const lang of storyLanguages()) {
+      const jid = localStorage.getItem(exportKey(sid, aid, lang));
+      if (!jid) continue;
+      const job = await api(`/api/stories/${sid}/exports/${jid}`).catch(() => null);
+      if (job) remember(job); else localStorage.removeItem(exportKey(sid, aid, lang));
+    }
+    renderLangs();
+    const active = storyLanguages().some(lang => { const job = builds.get(slot(sid, aid, lang)); return job && !terminal(job); });
+    if (active && S.story?.id === sid) langTimer = setTimeout(refreshLangs, 3000);
+  }
+  langBox.addEventListener('click', e => {
+    const link = e.target.closest('[data-lang-download]');
+    if (!link) return;
+    // Ссылка одноразовая: после скачивания сервер удаляет файл.
+    setTimeout(() => { link.replaceWith(Object.assign(document.createElement('span'), {className: 'muted tiny', textContent: 'скачивание началось — файл удалится с сервера'})); }, 300);
+  });
+  /** Готовые сборки ролика по языкам — для шага «Публикация». */
+  window.exportStates = () => {
+    if (!S.story || !S.viewedAnimId) return {};
+    return Object.fromEntries(storyLanguages().map(lang => [lang, builds.get(slot(S.story.id, S.viewedAnimId, lang)) || null]));
+  };
+  window.addEventListener('speech-languages', () => { label(); refreshLangs(); });
+  window.addEventListener('speech-language-change', () => { label(); renderLangs(); });
+
   /* ---------- прогресс сборки ---------- */
   function show(job) {
     current = job;
+    remember(job);
     const percent = job.status === 'done' ? 100 : Math.min(95, (job.completedFrames || 0) / Math.max(1, job.totalFrames || 1) * 90);
     const active = !terminal(job);
     $('#renderStatus').textContent = job.message;
@@ -174,7 +238,7 @@
       // MP4 серверной сборки временный: одно скачивание — и файл удаляется с сервера.
       link.href = job.url; link.download = job.filename; link.hidden = false;
     }
-    const name = `Видео ч.${job.part || $('#animPart').value}`;
+    const name = `Видео ч.${job.part || $('#animPart').value}${storyLanguages().length > 1 ? ' ' + (job.lang === 'en' ? 'EN' : 'RU') : ''}`;
     if (active) {
       activeSeen.add(job.id);
       TaskStatus.progress('export', job.status === 'waiting' ? `${name} · ждёт ПК` : name, job.status === 'waiting' ? null : percent);
@@ -188,8 +252,9 @@
   async function watch(sid, aid, jid) {
     if (watching) return;
     watching = true;
+    const lang = S.lang;
     try {
-      while (S.story?.id === sid && S.viewedAnimId === aid) {
+      while (S.story?.id === sid && S.viewedAnimId === aid && S.lang === lang) {
         const job = await api(`/api/stories/${sid}/exports/${jid}`);
         // Сообщаем о готовности, только если сборка шла на наших глазах, а не при каждом открытии шага.
         const wasActive = activeSeen.has(job.id);
@@ -208,6 +273,45 @@
       $('#btnRender').disabled = false;
     } finally { watching = false; }
   }
+  const delay2 = ms => new Promise(resolve => setTimeout(resolve, ms));
+  /** Плеер открытого языка готов к сборке: анимация подогнана под его озвучку, субтитры его языка. */
+  async function settled(timeout = 180000) {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+      const w = previewWindow();
+      if (w?.STA_TIMELINE_ERROR) throw Error(w.STA_TIMELINE_ERROR_TEXT || 'Анимация не подстроилась под голос');
+      if (w && typeof w.STA_RENDER === 'function' && w.STA_TIMELINE_FINAL && !w.STA_TIMELINE_PENDING) { await delay2(400); return w; }
+      await delay2(200);
+    }
+    throw Error('Плеер не успел подготовить ролик — попробуйте ещё раз');
+  }
+  /** Запускает сборку ролика открытого языка: его озвучка, его тайминги и его субтитры. */
+  async function submit(w, sid, aid, where) {
+    const lang = S.lang;
+    const tracks = {}, voiceVolumes = {};
+    for (const cue of S.cues) {
+      const track = (S.story.voiceTracks || []).find(t => t.ok && t.animId === aid && trackLang(t) === lang && t.cueKey === cue.key && t.voiceId === S.assign[cue.key]);
+      if (track) tracks[cue.key] = track.id;
+      voiceVolumes[cue.key] = effectiveCueVolume(cue.key);
+    }
+    const audioProject = structuredClone(window.audioProject?.() || {});
+    audioProject.musicVolume = +$('#musicVolume').value;
+    audioProject.effectsVolume = +$('#effectsVolume').value;
+    const job = await api(`/api/stories/${sid}/exports`, {method: 'POST', body: {
+      animationId: aid, duration: +$('#seek').max, cues: S.cues, timeMap: w.STA_TIME_MAP || [],
+      subtitles: w.__subtitleLayer?.settings || {enabled: false}, tracks, voiceVolumes, audioProject, target: where, lang,
+    }});
+    localStorage.setItem(exportKey(sid, aid, lang), job.id);
+    activeSeen.add(job.id);
+    remember(job);
+    return job;
+  }
+  async function running(sid, aid, lang) {
+    const saved = localStorage.getItem(exportKey(sid, aid, lang));
+    if (!saved) return null;
+    const previous = await api(`/api/stories/${sid}/exports/${saved}`).catch(() => null);
+    return previous && !terminal(previous) ? previous : null;
+  }
   $('#btnRender').onclick = async () => {
     if (!S.story || !S.viewedAnimId || !S.animHtml) return toast('Откройте сохранённую анимацию', 'warn');
     const w = previewWindow();
@@ -216,10 +320,15 @@
     }
     if (watching) return;
     const sid = S.story.id, aid = S.viewedAnimId, where = target();
-    const voice = window.voiceReadiness?.() || {total: 0, ok: 0};
-    if (voice.total && voice.ok < voice.total) {
-      const text = voice.ok ? `Озвучено ${voice.ok} из ${voice.total} реплик — остальные прозвучат без голоса.` : 'В видео не будет голоса: реплики ещё не озвучены.';
-      if (!(await uiConfirm(text, {title: 'Собрать видео без озвучки?', ok: 'Собрать без голоса'}))) return;
+    // Отмечены оба языка — собираются два ролика: русский и английский, каждый со своей озвучкой и субтитрами.
+    const langs = storyLanguages(), original = S.lang, order = [original, ...langs.filter(l => l !== original)].filter(l => langs.includes(l));
+    for (const lang of order) {
+      const voice = window.voiceReadiness?.(lang) || {total: 0, ok: 0};
+      if (voice.total && voice.ok < voice.total) {
+        const title = langs.length > 1 ? `${LANG_TITLE[lang]}: ` : '';
+        const text = voice.ok ? `${title}озвучено ${voice.ok} из ${voice.total} реплик — остальные прозвучат без голоса.` : `${title}в видео не будет голоса: реплики ещё не озвучены.`;
+        if (!(await uiConfirm(text, {title: 'Собрать видео без озвучки?', ok: 'Собрать без голоса'}))) return;
+      }
     }
     if (where === 'pc') {
       agent = await api('/api/agent/status').catch(() => agent);
@@ -229,34 +338,33 @@
     playing = false; cancelAnimationFrame(rafId); stopPreviewAudio(); w.STA_AUDIO?.pause?.();
     $('#btnPlay').textContent = '▶';
     $('#btnRender').disabled = true;
+    let firstJob = null;
     try {
-      const saved = localStorage.getItem(key());
-      if (saved) {
-        const previous = await api(`/api/stories/${sid}/exports/${saved}`).catch(() => null);
-        if (previous && !terminal(previous)) { await watch(sid, aid, saved); return; }
+      for (const lang of order) {
+        if (S.lang !== lang) {
+          $('#renderStatus').textContent = `Готовим ${LANG_NAME[lang]} видео: озвучка и субтитры ${LANG_TITLE[lang]}…`;
+          await window.speechLanguage.open(lang);
+        }
+        if (S.story?.id !== sid || S.viewedAnimId !== aid || S.lang !== lang) throw Error('Ролик или язык сменился во время запуска сборки');
+        const active = await running(sid, aid, lang);
+        if (active) { firstJob ||= active; continue; }
+        const ready = await settled();
+        playing = false; cancelAnimationFrame(rafId); stopPreviewAudio(); ready.STA_AUDIO?.pause?.();
+        const job = await submit(ready, sid, aid, where);
+        firstJob ||= job;
       }
-      const tracks = {}, voiceVolumes = {};
-      for (const cue of S.cues) {
-        const track = (S.story.voiceTracks || []).find(t => t.ok && t.animId === aid && t.cueKey === cue.key && t.voiceId === S.assign[cue.key]);
-        if (track) tracks[cue.key] = track.id;
-        voiceVolumes[cue.key] = effectiveCueVolume(cue.key);
-      }
-      const audioProject = structuredClone(window.audioProject?.() || {});
-      audioProject.musicVolume = +$('#musicVolume').value;
-      audioProject.effectsVolume = +$('#effectsVolume').value;
-      const job = await api(`/api/stories/${sid}/exports`, {method: 'POST', body: {
-        animationId: aid, duration: +$('#seek').max, cues: S.cues, timeMap: w.STA_TIME_MAP || [],
-        subtitles: w.__subtitleLayer?.settings || {enabled: false}, tracks, voiceVolumes, audioProject, target: where,
-      }});
-      localStorage.setItem(`offline-export:${sid}:${aid}`, job.id);
-      activeSeen.add(job.id);
-      $('#exportDownload').hidden = true; $('#exportSaved').hidden = true;
-      await watch(sid, aid, job.id);
+      if (order.length > 1) toast(`Запущены две сборки: русское и английское видео${where === 'pc' ? ' — на ПК' : ''}. Переключатель RU | EN показывает каждую.`, 'ok', 9000);
     } catch (e) {
       $('#renderStatus').textContent = 'Сборка не запущена: ' + e.message;
       $('#btnRender').disabled = false;
       toast(e.message, 'err', 9000);
+    } finally {
+      if (S.story?.id === sid && S.viewedAnimId === aid && S.lang !== original && storyLanguages().includes(original)) await window.speechLanguage.open(original);
     }
+    if (!firstJob || S.story?.id !== sid || S.viewedAnimId !== aid) return;
+    const mine = localStorage.getItem(key());
+    $('#exportDownload').hidden = true; $('#exportSaved').hidden = true;
+    if (mine) await watch(sid, aid, mine);
   };
   $('#btnStopRender').onclick = async () => {
     if (!current) return;
@@ -292,6 +400,7 @@
     $('#btnStopRender').hidden = true; $('#btnResumeRender').hidden = true; $('#btnServerRender').hidden = true;
     $('#exportDownload').hidden = true; $('#exportSaved').hidden = true; $('#renderBar').style.width = '0%';
     while (watching) await delay(100);
+    refreshLangs();
     if (jid && S.story?.id === sid && S.viewedAnimId === aid) await watch(sid, aid, jid);
   });
   window.addEventListener('audio-timeline-ready', () => {

@@ -75,7 +75,9 @@ CREATE TABLE IF NOT EXISTS voices (
     gender   TEXT NOT NULL DEFAULT '',
     role     TEXT NOT NULL DEFAULT '',
     builtin  INTEGER NOT NULL DEFAULT 1,
-    pos      INTEGER NOT NULL DEFAULT 0
+    pos      INTEGER NOT NULL DEFAULT 0,
+    lang     TEXT NOT NULL DEFAULT 'ru',               -- категория голоса: ru | en
+    ref      TEXT NOT NULL DEFAULT ''                  -- reference_id Fish Audio, если отличается от id
 );
 
 CREATE TABLE IF NOT EXISTS voicetracks (
@@ -92,6 +94,7 @@ CREATE TABLE IF NOT EXISTS voicetracks (
     ok         INTEGER NOT NULL DEFAULT 0,
     error      TEXT    NOT NULL DEFAULT '',
     created_at TEXT    NOT NULL,
+    lang       TEXT    NOT NULL DEFAULT 'ru',          -- язык реплики: ru | en
     UNIQUE(story_id, part, anim_id, cue_key, voice_id)
 );
 CREATE INDEX IF NOT EXISTS idx_vt_story ON voicetracks(story_id, part);

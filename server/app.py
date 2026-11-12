@@ -76,6 +76,34 @@ DEFAULT_VOICES = [
     ("b8eb94494a8f4f698201f5d14f70f535", "Женский 2", "женский", "второй"),
 ]
 
+# Категория «English»: те же голоса Fish Audio (модели S1/S2 многоязычные) под своими ID, чтобы
+# английские и русские реплики можно было озвучивать разными голосами. Свой голос — кнопкой «Добавить голос».
+LANGUAGES = ('ru', 'en')
+LANGUAGE_NAMES = {'ru': 'Русский', 'en': 'English'}
+DEFAULT_VOICES_EN = [
+    ("en_cc4f2b3b8e2e4ceca4ac7ce19859a1f7", "Narrator — neutral", "мужской", "диктор"),
+    ("en_af5a794626ce47988446235baed3b0af", "Male hero", "мужской", "герой"),
+    ("en_9b9bf923f0824c8ba6f92553f33d2169", "Female hero", "женский", "герой"),
+    ("en_be241b39602049c4bea976fb6a353e9a", "Male narrator", "мужской", "диктор"),
+    ("en_d47c1d717ae94a5297f1a8dc9c2631aa", "Male 2", "мужской", "второй"),
+    ("en_b8eb94494a8f4f698201f5d14f70f535", "Female 2", "женский", "второй"),
+]
+
+
+def voice_lang(value) -> str:
+    """Язык из запроса: 'ru' (по умолчанию) или 'en'."""
+    if value in (None, ''):
+        return 'ru'
+    if value not in LANGUAGES:
+        raise ValueError('Неизвестный язык: ожидается ru или en')
+    return value
+
+
+def lang_key(item, lang: str) -> str:
+    """Ключ словарей настроек истории (cueTexts, voiceAssignments, speechDrafts…): русский — как раньше, английский — «id:en»."""
+    return str(item) if lang == 'ru' else f'{item}:{lang}'
+
+
 # Все промпты моделей живут в server/prompts.py и редактируются из вкладки «Настройки».
 
 
@@ -217,9 +245,36 @@ class Store:
         is_new = self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='voices'").fetchone() is None
         self._repair_versioned_rows()
         self.conn.executescript(SCHEMA_PATH.read_text("utf-8"))
+        self._migrate()
         self.conn.commit()
         if is_new:
             self._seed()
+        self._seed_languages()
+
+    def _migrate(self) -> None:
+        """Колонки, добавленные после первой версии схемы: старая база дополняется без потери данных."""
+        added = {
+            'voices': (('lang', "TEXT NOT NULL DEFAULT 'ru'"), ('ref', "TEXT NOT NULL DEFAULT ''")),
+            'voicetracks': (('lang', "TEXT NOT NULL DEFAULT 'ru'"),),
+        }
+        for table, columns in added.items():
+            have = {row['name'] for row in self.conn.execute(f"PRAGMA table_info({table})")}
+            for name, decl in columns:
+                if name not in have:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+
+    def _seed_languages(self) -> None:
+        """Категория «English» появляется один раз; удалённые пользователем голоса не возвращаются."""
+        if self.conn.execute("SELECT 1 FROM settings WHERE key='voicesEnSeeded'").fetchone():
+            return
+        start = self.conn.execute("SELECT COALESCE(MAX(pos),0)+1 AS p FROM voices").fetchone()['p']
+        for pos, (vid, name, gender, role) in enumerate(DEFAULT_VOICES_EN, start):
+            self.conn.execute(
+                "INSERT OR IGNORE INTO voices(id,name,gender,role,builtin,pos,lang,ref) VALUES (?,?,?,?,1,?,'en',?)",
+                (vid, name, gender, role, pos, vid.removeprefix('en_')),
+            )
+        self.conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('voicesEnSeeded','1')")
+        self.conn.commit()
 
     def _repair_versioned_rows(self) -> None:
         """Normalize rows written before version/final uniqueness was enforced."""
@@ -523,12 +578,23 @@ def call_sonnet(messages: list[dict], *, max_tokens: int, system: str = "", mode
     return anthropic_text(data, model, max_tokens)
 
 
+def voice_reference(voice_id: str) -> str:
+    """Fish Audio reference_id голоса: у английских копий встроенных голосов он задан в колонке ref."""
+    if store is None:
+        return voice_id
+    try:
+        row = store.one("SELECT ref FROM voices WHERE id=?", (voice_id,))
+    except sqlite3.Error:
+        return voice_id
+    return (row['ref'] or voice_id) if row else voice_id
+
+
 def call_fish_tts(text: str, voice_id: str, model: str) -> bytes:
     s = get_settings()
     key = s["fishApiKey"]
     if not key:
         raise UpstreamError(401, "Не задан API_FISH (вкладка «Настройки» или переменная окружения)")
-    body = {"text": text, "reference_id": voice_id, "format": "mp3"}
+    body = {"text": text, "reference_id": voice_reference(voice_id), "format": "mp3"}
     headers = {
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
@@ -852,6 +918,8 @@ def story_payload(row: sqlite3.Row) -> dict:
         "voiceAssignments": settings.get('voiceAssignments', {}),
         "cueTexts": settings.get('cueTexts', {}),
         "workflowMode": settings.get('workflowMode', 'animation-first'),
+        # Языки озвучки и субтитров: галочки «Русский» / «English» на шаге «Озвучка».
+        "speechLanguages": voice_first.languages(settings),
         "speechDrafts": settings.get('speechDrafts', {}),
         "voiceSpeeds": settings.get('voiceSpeeds', {}),
         "speechSnapshots": settings.get('speechSnapshots', {}),
@@ -863,6 +931,12 @@ def story_payload(row: sqlite3.Row) -> dict:
                            if settings.get('speechSnapshots', {}).get(str(a['id'])) and
                            settings['speechSnapshots'][str(a['id'])] != voice_first.fingerprint(
                                settings.get('speechDrafts', {}).get(str(a['part']), {}))],
+        # То же для английской озвучки: {"en": [id ролика, …]}.
+        "speechOutdatedByLang": {lang: [a['id'] for a in anim_full
+                                        if settings.get('speechSnapshots', {}).get(lang_key(a['id'], lang)) and
+                                        settings['speechSnapshots'][lang_key(a['id'], lang)] != voice_first.fingerprint(
+                                            settings.get('speechDrafts', {}).get(lang_key(a['part'], lang), {}))]
+                                 for lang in LANGUAGES if lang != 'ru'},
         "interactiveFeedback": settings.get('interactiveFeedback', [])[-50:],
         "status": row["status"],
         "createdAt": row["created_at"],
@@ -882,6 +956,7 @@ def story_payload(row: sqlite3.Row) -> dict:
                 "bytes": t["bytes"],
                 "ok": bool(t["ok"]),
                 "error": t["error"],
+                "lang": t["lang"],
             }
             for t in vt
         ],
@@ -1113,6 +1188,45 @@ def build_voice_director_prompt(s: dict, script: str, voices: list[sqlite3.Row],
     )
 
 
+def plain_stress(text: str) -> str:
+    """«прЫгал кАк» → «прыгал как»: ударения прописными нужны голосу, но не переводчику и не субтитрам."""
+    return re.sub(r'\b[А-Яа-яЁё]+\b', lambda m: m[0][0] + m[0][1:].lower() if any(ch.islower() for ch in m[0]) else m[0], text)
+
+
+def parse_translation(txt: str, count: int) -> list[str]:
+    match = re.search(r"\[[\s\S]*\]", txt or '')
+    if not match:
+        raise UpstreamError(502, 'Модель не вернула перевод реплик. Повторите перевод.')
+    try:
+        items = json.loads(match.group(0))
+    except json.JSONDecodeError as error:
+        raise UpstreamError(502, f'Перевод реплик не разобран: {error}. Повторите перевод.') from error
+    out: list[str | None] = [None] * count
+    for index, item in enumerate(items if isinstance(items, list) else []):
+        if isinstance(item, str) and len(items) == count:
+            out[index] = item
+        elif isinstance(item, dict) and isinstance(item.get('text'), str):
+            n = item.get('n', index + 1)
+            if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= count:
+                out[n - 1] = item['text']
+    if any(not (text or '').strip() for text in out):
+        raise UpstreamError(502, 'Модель перевела не все реплики. Повторите перевод.')
+    return [re.sub(r'\s+', ' ', text).strip() for text in out]
+
+
+def translate_cues(texts: list[str], *, title: str = '', model: str = '', settings: dict | None = None) -> list[str]:
+    """Перевод реплик с русского на английский для озвучки и субтитров: одна реплика — один перевод."""
+    s = settings or get_settings()
+    out: list[str] = []
+    for start in range(0, len(texts), 40):
+        chunk = texts[start:start + 40]
+        payload = json.dumps([{'n': i, 'text': plain_stress(t)} for i, t in enumerate(chunk, 1)], ensure_ascii=False)
+        txt = call_terra([{"role": "user", "content": prompts.render('translateCuesPrompt', s, title=title, cues=payload)}],
+                         temperature=0.3, max_tokens=8000, model=model or s['chatModel'])
+        out.extend(parse_translation(txt, len(chunk)))
+    return out
+
+
 def auto_assign_voices(script: str, voices: list[sqlite3.Row]) -> list[dict]:
     """Распределить реплики по голосам без участия модели."""
     if not voices:
@@ -1246,7 +1360,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self.agent_allowed():
             return self.fail(401, "Нужен ключ компьютера")
-        clip = re.fullmatch(r"/api/agent/publish/([a-f0-9]{24})/(youtube|tiktok)/video", path)
+        clip = re.fullmatch(r"/api/agent/publish/([a-f0-9]{24})/(youtube2?|tiktok2?)/video", path)
         if clip:
             agent_hub.touch()
             try:
@@ -1272,7 +1386,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if command:
                 return self.ok(publish.command_report(command[1], data))
-            action = re.fullmatch(r"/api/agent/publish/([a-f0-9]{24})/(youtube|tiktok)/(progress|done|fail)", path)
+            action = re.fullmatch(r"/api/agent/publish/([a-f0-9]{24})/(youtube2?|tiktok2?)/(progress|done|fail)", path)
             if not action:
                 return self.fail(404, "Неизвестный маршрут")
             jid, platform, name = action.groups()
@@ -1362,7 +1476,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.denied(path)
             return self.api_post(path)
         except UpstreamError as e:
-            self.fail(e.status, e.message)
+            # 401 провайдера (нет или неверный ключ) — не выход из приложения: браузер на 401 уводит на страницу входа.
+            self.fail(400 if e.status == 401 else e.status, e.message)
         except Exception as e:  # noqa: BLE001
             self.fail(500, f"{type(e).__name__}: {e}")
 
@@ -1451,7 +1566,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/publish/status":
             self.ok(publish.status(self.publish_agent_state()))
             return True
-        shot = re.fullmatch(r"/api/stories/(\d+)/publish/([a-f0-9]{24})/(youtube|tiktok)/screenshot", path)
+        shot = re.fullmatch(r"/api/stories/(\d+)/publish/([a-f0-9]{24})/(youtube2?|tiktok2?)/screenshot", path)
         if shot:
             try:
                 self.send_publish_file(publish.screenshot_path(int(shot[1]), shot[2], shot[3]), "image/jpeg")
@@ -1500,7 +1615,7 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def publish_post(self, path: str, data: dict) -> bool:
-        command = re.fullmatch(r"/api/publish/(youtube|tiktok)/(login|check|logout)", path)
+        command = re.fullmatch(r"/api/publish/(youtube2?|tiktok2?)/(login|check|logout)", path)
         if command:
             agent = self.publish_agent_state()
             if not agent["online"]:
@@ -1657,7 +1772,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.ok(s)
         if path == "/api/voices":
             rows = store.q("SELECT * FROM voices ORDER BY pos, name")
-            return self.ok([dict(r) for r in rows])
+            lang = parse_qs(urlparse(self.path).query).get('lang', [''])[0]
+            return self.ok([dict(r) for r in rows if not lang or r['lang'] == lang])
 
         if path == "/api/stories":
             rows = store.q("SELECT id,title,status,settings_json,created_at,updated_at FROM stories ORDER BY updated_at DESC")
@@ -1798,7 +1914,7 @@ class Handler(BaseHTTPRequestHandler):
                 settings.setdefault('animationDetails', {})[str(part)] = details
                 store.x('UPDATE stories SET settings_json=?,updated_at=? WHERE id=?', (json.dumps(settings, ensure_ascii=False), now(), sid))
             return self.ok({'details': details})
-        speech_match = re.fullmatch(r'/api/stories/(\d+)/speech/(workflow|prepare|save|tts|split|reload|reset|sync)', path)
+        speech_match = re.fullmatch(r'/api/stories/(\d+)/speech/(workflow|languages|prepare|save|tts|split|reload|reset|sync|translate)', path)
         if speech_match:
             try:
                 return voice_first.post(sys.modules[__name__], self, int(speech_match[1]), speech_match[2], data)
@@ -1810,16 +1926,31 @@ class Handler(BaseHTTPRequestHandler):
                 state, applied = speech_speed.change(sys.modules[__name__], int(speed_match[1]), data, voice_first.duration)
             except (ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
                 return self.fail(400, str(error))
-            draft = state.get('speechDrafts', {}).get(str(data.get('part')), {}) if data.get('animationId') is None else None
+            lang = voice_first.check_lang(data.get('lang'))
+            draft = state.get('speechDrafts', {}).get(lang_key(data.get('part'), lang), {}) if data.get('animationId') is None else None
             synced = None
             if draft is not None and applied:
                 # Скорость озвучки части изменилась: собранные под неё ролики подстраиваются сами.
                 try:
-                    synced = voice_first.sync(sys.modules[__name__], int(speed_match[1]), int(data['part']))
+                    synced = voice_first.sync(sys.modules[__name__], int(speed_match[1]), int(data['part']), lang=lang)
                 except (ValueError, TypeError, KeyError) as error:
                     synced = {'synced': [], 'errors': {}, 'outdated': [], 'error': str(error)}
             return self.ok({'applied': applied, 'voiceSpeeds': state.get('voiceSpeeds', {}), 'draft': draft,
                             'fingerprint': voice_first.fingerprint(draft) if draft is not None else None, 'sync': synced})
+        translate_match = re.fullmatch(r'/api/stories/(\d+)/translate', path)
+        if translate_match:
+            # Перевод реплик ролика (порядок «Сначала анимация»): {cues: [{key, text}]} → {texts: {key: english}}
+            sid = int(translate_match[1])
+            row = story_row(sid)
+            if not row:
+                return self.fail(404, 'История не найдена')
+            cues = data.get('cues')
+            if (not isinstance(cues, list) or not 1 <= len(cues) <= 1000 or
+                    any(not isinstance(c, dict) or not isinstance(c.get('key'), str) or not isinstance(c.get('text'), str)
+                        or not c['text'].strip() or len(c['text']) > 12000 for c in cues)):
+                return self.fail(400, 'Некорректные реплики для перевода')
+            texts = translate_cues([c['text'] for c in cues], title=row['title'] or '', model=str(data.get('model') or ''), settings=s)
+            return self.ok({'texts': {c['key']: text for c, text in zip(cues, texts)}})
         assignments_match = re.fullmatch(r'/api/stories/(\d+)/voice-assignments/(\d+)', path)
         if assignments_match:
             sid, aid = map(int, assignments_match.groups())
@@ -1831,20 +1962,25 @@ class Handler(BaseHTTPRequestHandler):
             for value in (texts, speech):
                 if value is not None and (not isinstance(value, dict) or len(value) > 1000 or any(not isinstance(k,str) or not isinstance(v,str) or len(v)>12000 for k,v in value.items())):
                     return self.fail(400, 'Некорректные тексты реплик')
-            known = {v['id'] for v in store.q('SELECT id FROM voices')}
+            try:
+                lang = voice_lang(data.get('lang'))
+            except ValueError as error:
+                return self.fail(400, str(error))
+            known = {v['id'] for v in store.q('SELECT id FROM voices WHERE lang=?', (lang,))}
             if not isinstance(assignment, dict) or len(assignment) > 1000 or any(not isinstance(k, str) or v not in known for k, v in assignment.items()):
                 return self.fail(400, 'Некорректные назначения голосов')
+            key = lang_key(aid, lang)  # английские реплики ролика хранятся рядом с русскими: «id:en»
             with store.lock:
                 settings = json.loads(story_row(sid)['settings_json'])
-                settings.setdefault('voiceAssignments', {})[str(aid)] = assignment
+                settings.setdefault('voiceAssignments', {})[key] = assignment
                 if texts is not None:
-                    settings.setdefault('cueTexts', {})[str(aid)] = texts
+                    settings.setdefault('cueTexts', {})[key] = texts
                 if speech is not None:
                     clean = {k: v.strip() for k, v in speech.items() if v.strip() and v.strip() != (texts or {}).get(k, '').strip()}
                     if clean:
-                        settings.setdefault('cueSpeech', {})[str(aid)] = clean
+                        settings.setdefault('cueSpeech', {})[key] = clean
                     else:
-                        settings.get('cueSpeech', {}).pop(str(aid), None)
+                        settings.get('cueSpeech', {}).pop(key, None)
                 store.x('UPDATE stories SET settings_json=?,updated_at=? WHERE id=?', (json.dumps(settings, ensure_ascii=False), now(), sid))
             return self.ok({'ok': True})
         audio_sfx = re.fullmatch(r'/api/stories/(\d+)/audio-sfx/(\d+)/(plan|export|import|render)', path)
@@ -1920,7 +2056,14 @@ class Handler(BaseHTTPRequestHandler):
             return studio.post_route(sys.modules[__name__], self, path, data)
         m = re.fullmatch(r"/api/voices/([A-Za-z0-9_-]+)", path)
         if m:
-            patch = {k: data[k] for k in ("name", "gender", "role") if k in data}
+            patch = {k: str(data[k]) for k in ("name", "gender", "role", "ref") if k in data}
+            if 'ref' in patch and patch['ref'] and not re.fullmatch(r'[A-Za-z0-9_-]{1,120}', patch['ref']):
+                return self.fail(400, 'Некорректный Fish Audio Voice ID')
+            if 'lang' in data:
+                try:
+                    patch['lang'] = voice_lang(data['lang'])
+                except ValueError as error:
+                    return self.fail(400, str(error))
             if patch:
                 sets = ", ".join(f"{k}=?" for k in patch)
                 store.x(f"UPDATE voices SET {sets} WHERE id=?", (*patch.values(), m.group(1)))
@@ -2102,12 +2245,24 @@ class Handler(BaseHTTPRequestHandler):
 
         # ---- голоса
         if path == "/api/voices" and data.get("id"):
+            try:
+                lang = voice_lang(data.get("lang"))
+            except ValueError as error:
+                return self.fail(400, str(error))
+            vid, ref = str(data["id"]).strip(), str(data.get("ref") or "").strip()
+            if not re.fullmatch(r'[A-Za-z0-9_-]{1,120}', vid) or (ref and not re.fullmatch(r'[A-Za-z0-9_-]{1,120}', ref)):
+                return self.fail(400, 'Некорректный Fish Audio Voice ID')
+            existing = store.one("SELECT lang FROM voices WHERE id=?", (vid,))
+            if existing and existing['lang'] != lang:
+                # Один и тот же голос Fish Audio в двух категориях: английская копия получает свой ID.
+                ref, vid = ref or vid, f"{lang}_{vid}"
             store.x(
-                "INSERT INTO voices(id,name,gender,role,builtin,pos) VALUES (?,?,?,?,0,999)"
-                " ON CONFLICT(id) DO UPDATE SET name=excluded.name, gender=excluded.gender, role=excluded.role",
-                (data["id"], data.get("name") or "Голос", data.get("gender") or "", data.get("role") or ""),
+                "INSERT INTO voices(id,name,gender,role,builtin,pos,lang,ref) VALUES (?,?,?,?,0,999,?,?)"
+                " ON CONFLICT(id) DO UPDATE SET name=excluded.name, gender=excluded.gender, role=excluded.role,"
+                " lang=excluded.lang, ref=excluded.ref",
+                (vid, data.get("name") or "Голос", data.get("gender") or "", data.get("role") or "", lang, ref),
             )
-            return self.ok({"ok": True})
+            return self.ok({"ok": True, "id": vid})
 
         if path == "/api/settings/reset":
             SETTINGS_PATH.write_text(json.dumps(stored_settings(DEFAULT_SETTINGS), ensure_ascii=False, indent=2), "utf-8")
@@ -2385,7 +2540,14 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/stories/(\d+)/voices/assign", path)
         if m:
             sid = int(m.group(1))
-            voices = store.q("SELECT * FROM voices ORDER BY pos")
+            try:
+                lang = voice_lang(data.get("lang"))
+            except ValueError as error:
+                return self.fail(400, str(error))
+            # Только голоса категории языка реплик: русские — русскими, английские — английскими.
+            voices = store.q("SELECT * FROM voices WHERE lang=? ORDER BY pos", (lang,))
+            if not voices:
+                return self.fail(400, f'Нет голосов категории «{LANGUAGE_NAMES[lang]}» — добавьте их в «Настройках»')
             cues = data.get("cues") or []          # [{key, text}] из анимации
             if not cues:
                 return self.fail(400, "Сначала сгенерируйте анимацию — она даёт реплики")
@@ -2429,8 +2591,13 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             sid = int(m.group(1))
             aid = data.get("animationId")
+            try:
+                lang = voice_lang(data.get("lang"))
+            except ValueError as error:
+                return self.fail(400, str(error))
             cues = data.get("cues") or []
             mapping = {str(k): v for k, v in (data.get("assign") or {}).items()}
+            allowed = {v['id'] for v in store.q('SELECT id FROM voices WHERE lang=?', (lang,))}
             model = data.get("model") or s["fishModel"]
             if not cues:
                 return self.fail(400, "Нет реплик для озвучки")
@@ -2440,7 +2607,7 @@ class Handler(BaseHTTPRequestHandler):
             part = int(anim["part"]) if anim else int(data.get("part") or 1)
             existing = {
                 (t["cue_key"], t["voice_id"]): t
-                for t in store.q("SELECT * FROM voicetracks WHERE story_id=? AND part=? AND anim_id=? AND ok=1", (sid, part, aid))
+                for t in store.q("SELECT * FROM voicetracks WHERE story_id=? AND part=? AND anim_id=? AND ok=1 AND lang=?", (sid, part, aid, lang))
             }
             for c in cues:
                 key = str(c.get("key"))
@@ -2448,10 +2615,13 @@ class Handler(BaseHTTPRequestHandler):
                 if not vid:
                     failed.append({"key": key, "error": "не назначен голос"})
                     continue
+                if vid not in allowed:
+                    failed.append({"key": key, "error": f"голос не из категории «{LANGUAGE_NAMES[lang]}»"})
+                    continue
                 text = re.sub(r'<[^>]*>', '', c.get('text') or '')
                 if not c.get('verbatim'):
                     # Текст реплики: убираем «ударения прописными». Транскрипцию (verbatim) голос читает как есть.
-                    text = re.sub(r'\b[А-Яа-яЁё]+\b', lambda m: m[0][0] + m[0][1:].lower() if any(ch.islower() for ch in m[0]) else m[0], text)
+                    text = plain_stress(text)
                 text = text.strip()
                 if not text.strip():
                     failed.append({"key": key, "error": "пустая реплика"})
@@ -2461,25 +2631,25 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 try:
                     original = call_fish_tts(text, vid, model)
-                    audio = speech_speed.tempo(original, speech_settings.get('voiceSpeeds', {}).get(str(aid), 1))
+                    audio = speech_speed.tempo(original, speech_settings.get('voiceSpeeds', {}).get(lang_key(aid, lang), 1))
                 except subprocess.SubprocessError as e:
                     failed.append({"key": key, "error": f"Не удалось изменить скорость речи: {e}"[:300]})
                     continue
                 except UpstreamError as e:
                     store.x(
-                        "INSERT INTO voicetracks(story_id,part,anim_id,cue_key,voice_id,model,stressed,raw,bytes,ok,error,created_at)"
-                        " VALUES (?,?,?,?,?,?,?,?,?,0,?,?)"
+                        "INSERT INTO voicetracks(story_id,part,anim_id,cue_key,voice_id,model,stressed,raw,bytes,ok,error,created_at,lang)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?)"
                         " ON CONFLICT(story_id,part,anim_id,cue_key,voice_id) DO UPDATE SET error=excluded.error",
-                        (sid, part, aid, key, vid, model, text, c.get("text") or "", 0, e.message[:400], now()),
+                        (sid, part, aid, key, vid, model, text, c.get("text") or "", 0, e.message[:400], now(), lang),
                     )
                     failed.append({"key": key, "error": e.message[:300]})
                     continue
                 store.x(
-                    "INSERT INTO voicetracks(story_id,part,anim_id,cue_key,voice_id,model,stressed,raw,bytes,ok,created_at)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,1,?)"
+                    "INSERT INTO voicetracks(story_id,part,anim_id,cue_key,voice_id,model,stressed,raw,bytes,ok,created_at,lang)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,1,?,?)"
                     " ON CONFLICT(story_id,part,anim_id,cue_key,voice_id) DO UPDATE SET"
                     " stressed=excluded.stressed, raw=excluded.raw, model=excluded.model, bytes=excluded.bytes, ok=1, error=''",
-                    (sid, part, aid, key, vid, model, text, c.get("text") or "", len(audio), now()),
+                    (sid, part, aid, key, vid, model, text, c.get("text") or "", len(audio), now(), lang),
                 )
                 done.append({"key": key, "bytes": len(audio)})
                 track = store.one('SELECT id FROM voicetracks WHERE story_id=? AND anim_id=? AND cue_key=? AND voice_id=?', (sid, aid, key, vid))

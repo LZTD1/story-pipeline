@@ -149,14 +149,16 @@
   window.addEventListener('resize', edge);
 
   /* ---------- готовность шагов ---------- */
-  function voiceState() {
-    const story = S.story, p = String(part());
+  function voiceState(lang = S.lang) {
+    const story = S.story, p = String(part()), key = langKey(p, lang);
     if (story?.workflowMode === 'voice-first' && !S.viewedAnimId) {
-      const draft = story.speechDrafts?.[p] || {}, cues = draft.cues || [];
-      return {total: cues.length, ok: cues.filter(c => { const t = draft.tracks?.[c.key]; return t && t.text === speechText(c) && t.voice === draft.assign?.[c.key]; }).length};
+      const draft = story.speechDrafts?.[key] || {}, cues = draft.cues || [];
+      return {total: cues.length, ok: cues.filter(c => { const t = draft.tracks?.[c.key]; return !c.untranslated && t && t.text === speechText(c) && t.voice === draft.assign?.[c.key]; }).length};
     }
-    const tracks = (story?.voiceTracks || []).filter(t => t.ok && t.animId === S.viewedAnimId);
-    return {total: S.cues.length, ok: S.cues.filter(c => tracks.some(t => t.cueKey === c.key && t.voiceId === S.assign[c.key])).length};
+    const tracks = (story?.voiceTracks || []).filter(t => t.ok && t.animId === S.viewedAnimId && trackLang(t) === lang);
+    // Для другого языка голоса берём из его сохранённых назначений.
+    const assign = lang === S.lang ? S.assign : (story?.voiceAssignments?.[langKey(S.viewedAnimId, lang)] || {});
+    return {total: S.cues.length, ok: S.cues.filter(c => tracks.some(t => t.cueKey === c.key && t.voiceId === assign[c.key])).length};
   }
   window.voiceReadiness = voiceState;
   function videoDone() {
@@ -173,8 +175,8 @@
       case 2: return (story.revisions?.[p] || []).some(r => r.isFinal);
       case 3: return !!story.visualStyle;
       case 4: return (story.animations || []).some(a => a.part === +p);
-      case 5: { const cues = S.cues.length ? S.cues : story.speechDrafts?.[p]?.cues || []; return cues.length > 0 && cues.every(c => S.assign[c.key] || story.speechDrafts?.[p]?.assign?.[c.key]); }
-      case 6: { const v = voiceState(); return v.total > 0 && v.ok === v.total; }
+      case 5: { const d = story.speechDrafts?.[langKey(p)], cues = S.cues.length ? S.cues : d?.cues || []; return cues.length > 0 && cues.every(c => S.assign[c.key] || d?.assign?.[c.key]); }
+      case 6: return storyLanguages(story).every(lang => { const v = voiceState(lang); return v.total > 0 && v.ok === v.total; });
       case 9: { const audio = story.audioProjects?.[p]; return !!(audio && (audio.selected || audio.effects?.length)); }
       case 8: return !!(window.subtitleStatus?.().loaded && window.subtitleStatus().enabled);
       case 7: return videoDone();

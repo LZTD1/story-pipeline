@@ -24,6 +24,7 @@ const S = {
   animHtml: '',
   cues: [],          // [{key,start,end,text}]
   assign: {},        // cueKey -> voiceId
+  lang: 'ru',        // язык озвучки и субтитров, который сейчас открыт: 'ru' | 'en'
   audioUrl: new Map(),
   busy: false,
   step: 1,
@@ -252,6 +253,25 @@ async function loadSettings() {
   updateScriptPromptPreview();
 }
 
+/** Голоса категории текущего языка: русские реплики — русскими голосами, английские — английскими. */
+function langVoices(lang = S.lang) {
+  return S.voices.filter(v => (v.lang === 'en' ? 'en' : 'ru') === lang);
+}
+/** Ключ словарей истории для языка: русский — «id» (как раньше), английский — «id:en». */
+function langKey(id, lang = S.lang) { return lang === 'en' ? `${id}:en` : String(id); }
+const trackLang = t => (t?.lang === 'en' ? 'en' : 'ru');
+const LANG_TITLE = { ru: 'Русский', en: 'English' };
+/** Языки озвучки истории (галочки на шаге «Озвучка»); по умолчанию — только русский. */
+function storyLanguages(story = S.story) {
+  const list = ['ru', 'en'].filter(l => (story?.speechLanguages || ['ru']).includes(l));
+  return list.length ? list : ['ru'];
+}
+/** Язык, открытый в прошлый раз для этой истории, если он ещё отмечен. */
+function pickLanguage(story = S.story) {
+  const saved = story ? localStorage.getItem(`speech-lang:${story.id}`) : null;
+  const list = storyLanguages(story);
+  return list.includes(saved) ? saved : list[0];
+}
 async function loadVoices() {
   S.voices = await api('/api/voices');
   renderVoiceEditor();
@@ -266,6 +286,8 @@ async function openStory(id, options = {}) {
   const story = await api(`/api/stories/${id}`);
   const drafts = S.story?.id === id ? capturePartDrafts() : null;
   S.story = story;
+  S.lang = pickLanguage(story);
+  window.dispatchEvent(new CustomEvent('speech-language-change'));
   $('#styleText').value = S.story.visualStyle || '';
   $('#styleNotes').value = localStorage.getItem(`styleNotes:${id}`) || '';
   $('#scriptDetails').value = S.story.scriptDetails || '';
@@ -712,7 +734,7 @@ function saveMix() {
 function stopPreviewAudio() { previewAudio.forEach((a) => a.pause()); window.voicePlayback?.pause?.(); }
 function syncPreviewAudio(t, force = false) {
   if (window.voicePlayback?.ready()) { window.voicePlayback.sync(t, force); return; }
-  const tracks = (S.story?.voiceTracks || []).filter((tr) => tr.ok && tr.animId === S.viewedAnimId && S.assign[tr.cueKey] === tr.voiceId);
+  const tracks = (S.story?.voiceTracks || []).filter((tr) => tr.ok && tr.animId === S.viewedAnimId && trackLang(tr) === S.lang && S.assign[tr.cueKey] === tr.voiceId);
   for (const tr of tracks) {
     const cue = S.cues.find((c) => c.key === tr.cueKey);
     if (!cue) continue;
@@ -861,16 +883,21 @@ async function loadPreview(html) {
       if (previewWindow() !== w) return;
       if(window.speechWorkflow?.editing())return;
       if (w.STA_CUES) S.cues = w.STA_CUES();
-      const aid=String(S.viewedAnimId),editedTexts=S.story?.cueTexts?.[aid] || {},spoken=S.story?.cueSpeech?.[aid] || {};
+      // Английская версия ролика хранит свои тексты, голоса и тайминги под ключом «id:en».
+      const aid=langKey(S.viewedAnimId),editedTexts=S.story?.cueTexts?.[aid] || {},spoken=S.story?.cueSpeech?.[aid] || {};
       // Новая озвучка перенесена в уже собранный ролик: реплики и тайминги берём из карты времени.
       const plan=S.story?.speechTimelines?.[aid];
       if(plan?.cues?.length)S.cues=plan.cues.map(c=>({...c}));
-      S.cues=S.cues.map(c=>{const cue={...c,text:editedTexts[c.key] ?? c.text};delete cue.speech;if(spoken[c.key])cue.speech=spoken[c.key];return cue;});
+      S.cues=S.cues.map(c=>{const cue={...c,text:editedTexts[c.key] ?? c.text};delete cue.speech;delete cue.untranslated;
+        // Английского текста ещё нет: показываем русский и переводим (language-bar.js).
+        if(S.lang==='en'&&editedTexts[c.key]===undefined)cue.untranslated=true;
+        if(spoken[c.key])cue.speech=spoken[c.key];return cue;});
       if (!S.cues.length) parseCuesFromHtml(html);
+      S.assign = {};
       for (const track of S.story?.voiceTracks || []) {
-        if (track.animId === S.viewedAnimId && track.ok) S.assign[track.cueKey] = track.voiceId;
+        if (track.animId === S.viewedAnimId && track.ok && trackLang(track) === S.lang) S.assign[track.cueKey] = track.voiceId;
       }
-      Object.assign(S.assign, S.story?.voiceAssignments?.[String(S.viewedAnimId)] || {});
+      Object.assign(S.assign, S.story?.voiceAssignments?.[aid] || {});
       // длительность берём у анимации, иначе из настроек
       const total = w.STA_DURATION || S.settings.partDurationSec || 60;
       $('#seek').max = total;
@@ -933,7 +960,7 @@ function syncCues() {
   for (const c of S.cues) {
     c.text = plainCue(c.text);
     if (!S.assign[c.key]) {
-      const narrator = S.voices.find((v) => v.role === 'диктор') || S.voices[0];
+      const narrator = langVoices().find((v) => v.role === 'диктор') || langVoices()[0];
       S.assign[c.key] = narrator?.id || '';
     }
   }
@@ -948,11 +975,11 @@ function renderCueList() {
   box.innerHTML = S.cues.map((c, i) => `
     <div class="cue-row">
       <span class="cue-time" title="${c.start.toFixed(1)}–${c.end.toFixed(1)} с">${clockTime(c.start)}–${clockTime(c.end)}</span>
-      <textarea class="cue-txt" rows="2" data-edit-cue="${esc(c.key)}" aria-label="Текст реплики">${esc(plainCue(c.text))}</textarea>
+      <textarea class="cue-txt" rows="2" data-edit-cue="${esc(c.key)}" aria-label="Текст реплики"${c.untranslated ? ` placeholder="Нужен перевод · RU: ${esc(plainCue(c.src || c.text))}" title="Впишите английский текст сами или нажмите «Перевести с русского»"` : ''}>${esc(c.untranslated && S.story?.workflowMode !== 'voice-first' ? '' : plainCue(c.text))}</textarea>
       <span class="cue-voice">
         <span class="vdot" style="background:${voiceColor(S.assign[c.key] || '#555')}" title="Цвет голоса: ${esc(S.voices.find((v) => v.id === S.assign[c.key])?.name || 'не назначен')}"></span>
         <select data-cue="${esc(c.key)}">
-          ${S.voices.map((v) => `<option value="${v.id}" ${S.assign[c.key] === v.id ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}
+          ${langVoices().map((v) => `<option value="${v.id}" ${S.assign[c.key] === v.id ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}
         </select>
       </span>
     </div>`).join('');
@@ -963,27 +990,28 @@ function renderCueList() {
 async function saveCueText(key,text) {
   if(ttsRunning)return toast('Остановите озвучку перед редактированием','warn');
   const cue=S.cues.find(c=>c.key===key);if(!cue || !text.trim())return toast('Реплика не может быть пустой','warn');
-  cue.text=text.trim();
+  cue.text=text.trim();delete cue.untranslated; // английский текст, вписанный вручную, — это и есть перевод
   try{await saveVoiceAssignments();renderVoiceTable();toast('Реплика сохранена','ok');}catch(error){toast(error.message,'err');}
 }
 
 async function saveVoiceAssignments() {
   if(window.speechWorkflow?.editing())return window.speechWorkflow.save();
   if (!S.story || !S.viewedAnimId) throw Error('Сначала откройте сохранённый ролик');
-  const sid=S.story.id,aid=S.viewedAnimId,assign={...S.assign};
-  const texts=Object.fromEntries(S.cues.map(c=>[c.key,c.text]));
+  const sid=S.story.id,aid=S.viewedAnimId,lang=S.lang,key=langKey(aid,lang),assign={...S.assign};
+  // Непереведённые английские реплики не сохраняются как текст: они ждут перевода.
+  const texts=Object.fromEntries(S.cues.filter(c=>!c.untranslated).map(c=>[c.key,c.text]));
   // Транскрипции для голоса хранятся отдельно: текст реплик и субтитров они не меняют.
-  const speech=Object.fromEntries(S.cues.filter(c=>speechText(c)!==c.text).map(c=>[c.key,speechText(c)]));
-  await api(`/api/stories/${sid}/voice-assignments/${aid}`,{method:'POST',body:{assign,texts,speech}});
-  if(S.story?.id===sid){S.story.cueTexts||={};S.story.cueTexts[String(aid)]=texts;S.story.cueSpeech||={};if(Object.keys(speech).length)S.story.cueSpeech[String(aid)]=speech;else delete S.story.cueSpeech[String(aid)];}
-  if(S.story?.id===sid){S.story.voiceAssignments||={};S.story.voiceAssignments[String(aid)]=assign;}
+  const speech=Object.fromEntries(S.cues.filter(c=>!c.untranslated&&speechText(c)!==c.text).map(c=>[c.key,speechText(c)]));
+  await api(`/api/stories/${sid}/voice-assignments/${aid}`,{method:'POST',body:{assign,texts,speech,lang}});
+  if(S.story?.id===sid){S.story.cueTexts||={};S.story.cueTexts[key]=texts;S.story.cueSpeech||={};if(Object.keys(speech).length)S.story.cueSpeech[key]=speech;else delete S.story.cueSpeech[key];}
+  if(S.story?.id===sid){S.story.voiceAssignments||={};S.story.voiceAssignments[key]=assign;}
 }
 async function changeCueVoice(key, voice) {
   if(ttsRunning)return toast('Дождитесь завершения текущей озвучки или остановите её','warn');
   stopPreviewAudio();window.voicePlayback?.dispose?.();window.voicePlayback=null;
   S.assign[key]=voice;
   // Retain selection even if saving fails; never restore it from an old track.
-  S.story.voiceAssignments||={};S.story.voiceAssignments[String(S.viewedAnimId)]={...S.assign};
+  S.story.voiceAssignments||={};S.story.voiceAssignments[langKey(S.viewedAnimId)]={...S.assign};
   renderCueList();renderVoiceTable();
   try{await saveVoiceAssignments();toast('Голос сохранён. Нажмите «Озвучить» для создания новой дорожки.','ok');}
   catch(e){toast('Выбор пока не сохранён: '+e.message,'err');}
@@ -1008,7 +1036,7 @@ function renderAnimSide() {
     return;
   }
   box.innerHTML = list.slice().reverse().map((a) => {
-    const error = S.story.speechSyncErrors?.[String(a.id)], outdated = S.story.speechOutdated?.includes(a.id);
+    const error = S.story.speechSyncErrors?.[langKey(a.id)], outdated = (S.lang === 'en' ? S.story.speechOutdatedByLang?.en : S.story.speechOutdated)?.includes(a.id);
     const voiceFirst = S.story.workflowMode === 'voice-first';
     const state = error ? '<span class="vs warn">Новая озвучка не перенесена</span>'
       : outdated ? `<span class="vs" title="Ролик обновится автоматически, как только все реплики будут озвучены">${voiceFirst ? 'Озвучка изменена — озвучьте все реплики, ролик обновится сам' : 'Озвучка изменена на шаге «Озвучка»'}</span>`
@@ -1040,7 +1068,7 @@ async function syncAnimationSpeech(aid, manual) {
   if (ttsRunning) { if (manual) toast('Дождитесь окончания озвучки', 'warn'); return false; }
   const sid = S.story.id;
   try {
-    const result = await api(`/api/stories/${sid}/speech/sync`, { method: 'POST', body: { part: anim.part, animationId: aid } });
+    const result = await api(`/api/stories/${sid}/speech/sync`, { method: 'POST', body: { part: anim.part, animationId: aid, lang: S.lang } });
     if (S.story?.id !== sid) return false;
     const done = await window.speechWorkflow?.synced?.(result.sync, { reload: manual, quiet: !manual });
     if (manual && !done && !Object.keys(result.sync?.errors || {}).length) toast('Сначала озвучьте все изменённые реплики на шаге «Озвучка» — ролик обновится сам', 'warn', 7000);
@@ -1063,8 +1091,9 @@ async function loadCurrentAnim(id = null) {
     return;
   }
   // Ролик собран под озвучку, которая с тех пор изменилась: переносим новую до показа (один раз за сеанс).
-  if (S.story.workflowMode === 'voice-first' && S.story.speechOutdated?.includes(anim.id) && !speechSyncTried.has(anim.id)) {
-    speechSyncTried.add(anim.id);
+  const outdatedIds = S.lang === 'en' ? S.story.speechOutdatedByLang?.en : S.story.speechOutdated;
+  if (S.story.workflowMode === 'voice-first' && outdatedIds?.includes(anim.id) && !speechSyncTried.has(langKey(anim.id))) {
+    speechSyncTried.add(langKey(anim.id));
     const sid = S.story.id;
     await syncAnimationSpeech(anim.id, false);
     if (S.story?.id !== sid || S.viewedAnimId !== anim.id) return;
@@ -1339,9 +1368,9 @@ $('#seek').addEventListener('input', (e) => {
 const speedLabel=v=>`${String(+(+v).toFixed(2)).replace('.',',')}×`;
 function voiceSpeedContext(){
   const part=+($('#animPart')?.value||1);
-  if(window.speechWorkflow?.editing())return {part,speed:+(S.story?.speechDrafts?.[String(part)]?.speed||1)};
+  if(window.speechWorkflow?.editing())return {part,speed:+(S.story?.speechDrafts?.[langKey(part)]?.speed||1)};
   const aid=S.viewedAnimId;
-  return {part,animationId:aid,speed:+(S.story?.voiceSpeeds?.[String(aid)]||1),locked:!!(aid&&S.story?.speechSnapshots?.[String(aid)])};
+  return {part,animationId:aid,speed:+(S.story?.voiceSpeeds?.[langKey(aid)]||1),locked:!!(aid&&(S.story?.speechSnapshots?.[langKey(aid,'ru')]||S.story?.speechSnapshots?.[langKey(aid,'en')]))};
 }
 function voiceSpeedControl(){
   return '<label class="field voice-speed"><span>Скорость речи <b data-voice-speed-label>1×</b></span><input type="range" min="1" max="2" step="0.05" value="1" data-voice-speed aria-label="Скорость всех реплик"><span class="voice-speed-scale"><i>1×</i><i>1,5×</i><i>2×</i></span></label>';
@@ -1366,11 +1395,11 @@ async function applyVoiceSpeed(speed){
   stopPreviewAudio();previewAudio.clear();window.voicePlayback?.dispose?.();window.voicePlayback=null;
   voiceSpeedBusy=true;syncVoiceSpeed(speed);
   try{
-    const body={part:ctx.part,speed};if(ctx.animationId!==undefined)body.animationId=ctx.animationId;
+    const body={part:ctx.part,speed,lang:S.lang};if(ctx.animationId!==undefined)body.animationId=ctx.animationId;
     const result=await api(`/api/stories/${sid}/voice-speed`,{method:'POST',body});
     if(S.story?.id!==sid)return;
     S.story.voiceSpeeds=result.voiceSpeeds||{};
-    if(result.draft){S.story.speechDrafts||={};S.story.speechDrafts[String(ctx.part)]=result.draft;window.speechWorkflow?.apply?.(result.draft,result.fingerprint);await window.speechWorkflow?.synced?.(result.sync);}
+    if(result.draft){S.story.speechDrafts||={};S.story.speechDrafts[langKey(ctx.part)]=result.draft;window.speechWorkflow?.apply?.(result.draft,result.fingerprint);await window.speechWorkflow?.synced?.(result.sync);}
     else{renderVoiceTable();await loadCurrentAnim(ctx.animationId);}
     if(result.applied)toast(`Скорость речи ${speedLabel(speed)} применена ко всем репликам`,'ok');
   }catch(e){toast(e.message,'err');}
@@ -1386,7 +1415,7 @@ function renderVoiceTable() {
   const durationToken=String(Date.now())+Math.random();durationBadge.dataset.token=durationToken;durationBadge.hidden=true;
   const narrator=$('#narratorControls');
   const custom=S.cues.filter(c=>speechText(c)!==c.text).length;
-  narrator.innerHTML=`<label class="field"><span>Один голос для всех реплик</span><select id="allNarrator">${S.voices.map(v=>`<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')}</select></label><button type="button" class="btn btn-ghost" id="applyNarrator">Применить ко всем</button>${voiceSpeedControl()}<button type="button" class="btn btn-ghost" id="resetSpeech" ${custom?'':'disabled'} title="Голос снова прочитает тексты реплик. Реплики и субтитры не меняются">Сбросить озвучку к репликам${custom?` (${custom})`:''}</button>`;
+  narrator.innerHTML=`<label class="field"><span>Один голос для всех реплик</span><select id="allNarrator">${langVoices().map(v=>`<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')}</select></label><button type="button" class="btn btn-ghost" id="applyNarrator">Применить ко всем</button>${voiceSpeedControl()}<button type="button" class="btn btn-ghost" id="resetSpeech" ${custom?'':'disabled'} title="Голос снова прочитает тексты реплик. Реплики и субтитры не меняются">Сбросить озвучку к репликам${custom?` (${custom})`:''}</button>`;
   syncVoiceSpeed();
   $('#applyNarrator').onclick=async()=>{if(ttsRunning)return toast('Остановите озвучку перед сменой голоса','warn');const voice=$('#allNarrator').value;if(!voice)return;S.assign=Object.fromEntries(S.cues.map(c=>[c.key,voice]));try{await saveVoiceAssignments();renderCueList();renderVoiceTable();toast('Голос применён ко всем репликам','ok');}catch(e){toast(e.message,'err');}};
   $('#resetSpeech').onclick=async()=>{
@@ -1399,7 +1428,7 @@ function renderVoiceTable() {
     $('#voiceSummary').textContent = '';
     return;
   }
-  const tracks = window.speechWorkflow?.editing() ? window.speechWorkflow.tracks() : (S.story?.voiceTracks || []).filter((t) => t.animId === S.viewedAnimId);
+  const tracks = window.speechWorkflow?.editing() ? window.speechWorkflow.tracks() : (S.story?.voiceTracks || []).filter((t) => t.animId === S.viewedAnimId && trackLang(t) === S.lang);
   const normalizeText=text=>plainCue(text).replace(/\s+/g,' ').trim();
   // Дорожка актуальна, только если записана нужным голосом по текущему тексту для озвучки.
   const rows=S.cues.map(c=>{const vid=S.assign[c.key]||'';return {c,vid,tr:tracks.find(t=>t.ok&&t.cueKey===c.key&&t.voiceId===vid&&normalizeText(t.stressed||'')===normalizeText(speechText(c))),err:tracks.find(t=>t.cueKey===c.key&&!t.ok)};});
@@ -1419,7 +1448,8 @@ function renderVoiceTable() {
   }
   box.innerHTML = rows.map(({c,vid,tr,err}, i) => {
     const own = speechText(c) !== c.text;
-    const state = tr ? '<span class="state ok" title="Дорожка готова и звучит в плеере">озвучено</span>'
+    const state = c.untranslated ? '<span class="state wait" title="Английский текст ещё не готов: реплика переводится с русского">нужен перевод</span>'
+      : tr ? '<span class="state ok" title="Дорожка готова и звучит в плеере">озвучено</span>'
       : err ? `<span class="state err" title="${esc(err.error)}">ошибка</span>`
       : '<span class="state wait" title="Нажмите «Озвучить», чтобы создать дорожку">не озвучено</span>';
     const url = tr ? `/api/stories/${S.story.id}/voices/audio/${tr.id}` : '';
@@ -1427,16 +1457,16 @@ function renderVoiceTable() {
       <span class="vt-idx" title="${c.start.toFixed(1)}–${c.end.toFixed(1)} с">${clockTime(c.start)}–${clockTime(c.end)}</span>
       <span class="vt-text">
         <label class="vt-speech"><span>Текст для озвучки · ${own ? '<b>своя транскрипция</b>' : 'как в реплике'}</span>
-          <textarea rows="2" data-speech-cue="${esc(c.key)}" aria-label="Текст для озвучки реплики ${i+1}">${esc(speechText(c))}</textarea></label>
+          <textarea rows="2" data-speech-cue="${esc(c.key)}" aria-label="Текст для озвучки реплики ${i+1}"${c.untranslated ? ` placeholder="Нужен перевод · RU: ${esc(plainCue(c.src || c.text))}"` : ''}>${esc(c.untranslated && S.story?.workflowMode !== 'voice-first' ? '' : speechText(c))}</textarea></label>
         ${own ? `<button type="button" class="btn btn-ghost btn-sm vt-speech-reset" data-speech-reset="${esc(c.key)}" title="Голос снова прочитает текст реплики">↺ Как в реплике</button>` : ''}
       </span>
       <span class="vt-audio">
         ${tr ? `<audio controls preload="none" src="${url}"></audio>` : '<span class="muted tiny">аудио ещё нет</span>'}
       </span>
       <span style="display:flex;align-items:center;gap:8px;justify-content:flex-end">
-        <select data-voice-cue="${esc(c.key)}" aria-label="Голос реплики ${i+1}">${S.voices.map(v=>`<option value="${v.id}" ${vid===v.id?'selected':''}>${esc(v.name)}</option>`).join('')}</select>
+        <select data-voice-cue="${esc(c.key)}" aria-label="Голос реплики ${i+1}">${langVoices().map(v=>`<option value="${v.id}" ${vid===v.id?'selected':''}>${esc(v.name)}</option>`).join('')}</select>
         <span class="vdot" style="background:${voiceColor(vid)}" title="Цвет голоса: ${esc(S.voices.find((v) => v.id === vid)?.name || 'не назначен')}"></span>${state}
-        <button class="btn btn-ghost btn-sm" data-tts-cue="${i}">${tr ? icon('redo') + ' Заново' : 'Озвучить'}</button>
+        <button class="btn btn-ghost btn-sm" data-tts-cue="${i}"${c.untranslated ? ' disabled title="Сначала переведите реплику"' : ''}>${tr ? icon('redo') + ' Заново' : 'Озвучить'}</button>
       </span>
     </div>`;
   }).join('');
@@ -1455,6 +1485,7 @@ async function saveSpeechText(key, value) {
   const cue = S.cues.find((c) => c.key === key);
   if (!cue) return;
   if (ttsRunning) { renderVoiceTable(); return toast('Остановите озвучку перед редактированием', 'warn'); }
+  if (cue.untranslated) { if (String(value || '').trim()) await saveCueText(key, value); return; } // перевод, вписанный вручную
   const text = String(value || '').trim();
   if (!text || text === cue.text || text === plainCue(cue.text)) {
     if (cue.speech !== undefined) return resetSpeech([key]);
@@ -1501,7 +1532,7 @@ $('#btnAssign').onclick = async () => {
   try {
     const r = await api(`/api/stories/${S.story.id}/voices/assign`, {
       method: 'POST',
-      body: { cues: S.cues.map((c) => ({ key: c.key, text: c.text, stressed: c.text })) },
+      body: { cues: S.cues.map((c) => ({ key: c.key, text: c.text, stressed: c.text })), lang: S.lang },
     });
     S.assign = { ...S.assign, ...r.assign };
     await saveVoiceAssignments();
@@ -1530,13 +1561,16 @@ async function runTts(cues, force = false) {
     part: +($('#animPart')?.value || 1),
     model: window.stageModel?.('tts') || S.settings.fishModel,
     assign: S.assign,
+    lang: S.lang,
     force,
   };
+  const lang = S.lang;
   let failed = 0, done = 0;
   try {
     await saveVoiceAssignments();
     for (const cue of cues) {
-      if (ttsStop || S.story?.id !== sid || S.viewedAnimId !== anim?.id) break;
+      if (ttsStop || S.story?.id !== sid || S.viewedAnimId !== anim?.id || S.lang !== lang) break;
+      if (cue.untranslated) { failed++; continue; } // английский текст ещё не готов
       status(`Озвучка части ${payload.part}: ${done + failed + 1}/${cues.length}…`, 'busy');
       TaskStatus.progress('tts', `Озвучка ч.${payload.part} ${done + failed + 1}/${cues.length}`, (done + failed) / cues.length * 100);
       // Своя транскрипция уходит в синтез как есть; текст реплики — без «ударений прописными».
@@ -1557,8 +1591,8 @@ async function runTts(cues, force = false) {
     toast(e.message, 'err', 9000);
   }
   busy($('#btnTts'), false);
-  if (S.story?.id === sid && S.viewedAnimId === anim?.id && done) await loadCurrentAnim(anim.id);
   ttsRunning = false; $('#btnCancelTts').hidden = true;
+  if (S.story?.id === sid && S.viewedAnimId === anim?.id && S.lang === lang && done) await loadCurrentAnim(anim.id);
 }
 $('#btnTts').onclick = () => runTts([...S.cues]);
 $('#btnCancelTts').onclick = () => { ttsStop = true; status('Остановка после текущей реплики…', 'busy'); };
@@ -1660,53 +1694,76 @@ $('#btnClearLogs').onclick = async () => {
   catch(error){toast(error.message,'err');}
 };
 
+/* Голоса разделены на две категории: «Русский» и «English». Реплики каждого языка озвучиваются голосами своей категории. */
+const VOICE_LANGS = [['ru', 'Русский', 'Русские голоса озвучивают русские реплики.'], ['en', 'English', 'Английские голоса озвучивают английские реплики. Встроенные — те же голоса Fish Audio (модели многоязычные); добавьте свои по Voice ID.']];
+const voiceLang = v => v?.lang === 'en' ? 'en' : 'ru';
 async function saveVoices() {
   const rows = $$('#voiceList .voice-edit');
-  const ids = new Set(S.voices.map(v => v.id));
+  const ids = new Set(S.voices.map(v => `${voiceLang(v)}:${v.ref || v.id}`));
   for (const r of rows.filter(row => row.dataset.draft === 'true')) {
     const input = $('[data-f=id]', r), id = input.value.trim();
     if (!/^[A-Za-z0-9_-]+$/.test(id)) { input.focus(); throw Error('Введите корректный Fish Audio Voice ID: латинские буквы, цифры, дефис или подчёркивание'); }
-    if (ids.has(id)) { input.focus(); throw Error('Голос с таким ID уже добавлен'); }
-    ids.add(id);
+    if (ids.has(`${r.dataset.lang}:${id}`)) { input.focus(); throw Error('Голос с таким ID уже есть в этой категории'); }
+    ids.add(`${r.dataset.lang}:${id}`);
   }
   for (const r of rows) {
     const isDraft = r.dataset.draft === 'true';
     const id = isDraft ? $('[data-f=id]', r).value.trim() : r.dataset.id;
     if (!id) continue;
-    await api(isDraft ? '/api/voices' : `/api/voices/${encodeURIComponent(id)}`, { method: 'POST', body: {
-      ...(isDraft ? { id } : {}),
+    const saved = await api(isDraft ? '/api/voices' : `/api/voices/${encodeURIComponent(id)}`, { method: 'POST', body: {
+      ...(isDraft ? { id, lang: r.dataset.lang } : {}),
       name: $('[data-f=name]', r).value,
       gender: $('[data-f=gender]', r).value,
       role: $('[data-f=role]', r).value,
     }});
-    if (isDraft) { r.dataset.id = id; delete r.dataset.draft; $('[data-f=id]', r).readOnly = true; S.voices.push({ id, name: $('[data-f=name]', r).value, gender: $('[data-f=gender]', r).value, role: $('[data-f=role]', r).value }); }
+    if (isDraft) {
+      const sid = saved?.id || id;
+      r.dataset.id = sid; delete r.dataset.draft; $('[data-f=id]', r).readOnly = true;
+      S.voices.push({ id: sid, ref: sid !== id ? id : '', lang: r.dataset.lang, name: $('[data-f=name]', r).value, gender: $('[data-f=gender]', r).value, role: $('[data-f=role]', r).value });
+    }
   }
+}
+
+function voiceRow(v) {
+  const fish = v.ref || v.id;
+  return `
+    <div class="voice-edit" data-id="${esc(v.id)}" data-lang="${voiceLang(v)}">
+      <input data-f="id" value="${esc(fish)}" readonly title="Fish Audio Voice ID: ${esc(fish)}" aria-label="Fish Audio Voice ID">
+      <input data-f="name" value="${esc(v.name)}" placeholder="Название">
+      <input data-f="gender" value="${esc(v.gender)}" placeholder="пол">
+      <input data-f="role" value="${esc(v.role)}" placeholder="роль">
+      <button class="icon-btn" data-del="${esc(v.id)}" title="Удалить">🗑</button>
+    </div>`;
 }
 
 function renderVoiceEditor() {
   const box = $('#voiceList');
-  box.innerHTML = S.voices.map((v) => `
-    <div class="voice-edit" data-id="${v.id}">
-      <input data-f="id" value="${esc(v.id)}" readonly title="${esc(v.id)}" aria-label="Fish Audio Voice ID">
-      <input data-f="name" value="${esc(v.name)}" placeholder="Название">
-      <input data-f="gender" value="${esc(v.gender)}" placeholder="пол">
-      <input data-f="role" value="${esc(v.role)}" placeholder="роль">
-      <button class="icon-btn" data-del="${v.id}" title="Удалить">🗑</button>
-    </div>`).join('');
+  box.innerHTML = VOICE_LANGS.map(([lang, title, hint]) => {
+    const list = S.voices.filter(v => voiceLang(v) === lang);
+    return `<section class="voice-group" data-voice-lang="${lang}">
+      <h4>${title} <span class="muted tiny">${list.length}</span></h4>
+      <p class="muted tiny">${hint}</p>
+      <div class="voice-group-list">${list.map(voiceRow).join('') || '<p class="muted tiny voice-empty">Нет голосов — добавьте хотя бы один.</p>'}</div>
+      <button type="button" class="btn btn-ghost btn-sm" data-add-voice="${lang}">＋ Добавить голос (${title})</button>
+    </section>`;
+  }).join('');
   $$('#voiceList [data-del]').forEach((b) => b.onclick = async () => {
-    await api(`/api/voices/${b.dataset.del}`, { method: 'DELETE' });
+    await api(`/api/voices/${encodeURIComponent(b.dataset.del)}`, { method: 'DELETE' });
     await loadVoices();
   });
+  $$('#voiceList [data-add-voice]').forEach((b) => b.onclick = () => addVoiceRow(b.dataset.addVoice));
 }
-$('#btnAddVoice').onclick = () => {
+function addVoiceRow(lang) {
   const row = document.createElement('div');
-  row.className = 'voice-edit'; row.dataset.draft = 'true';
-  row.innerHTML = '<input data-f="id" placeholder="Fish Audio Voice ID" aria-label="Fish Audio Voice ID" autocomplete="off"><input data-f="name" placeholder="Название"><input data-f="gender" placeholder="пол"><input data-f="role" placeholder="роль"><button type="button" class="icon-btn" title="Удалить">🗑</button>';
+  row.className = 'voice-edit'; row.dataset.draft = 'true'; row.dataset.lang = lang;
+  row.innerHTML = '<input data-f="id" placeholder="Fish Audio Voice ID" aria-label="Fish Audio Voice ID" autocomplete="off"><input data-f="name" placeholder="Название"><input data-f="gender" placeholder="пол"><input data-f="role" placeholder="роль: диктор, герой или второй"><button type="button" class="icon-btn" title="Удалить">🗑</button>';
   row.querySelector('button').onclick = () => row.remove();
-  $('#voiceList').append(row); S.settingsDirty = true;
+  const group = $(`#voiceList [data-voice-lang="${lang}"] .voice-group-list`);
+  group.querySelector('.voice-empty')?.remove();
+  group.append(row); S.settingsDirty = true;
   $('#settingsStatus').textContent = 'Введите ID голоса Fish Audio и сохраните настройки';
   $('[data-f=id]', row).focus();
-};
+}
 
 $('#btnTestKeys').onclick = async () => {
   busy($('#btnTestKeys'), true, 'Проверяю…');

@@ -93,11 +93,18 @@ def checked(jid):
         raise InterruptedError('Экспорт отменён')
 
 
+LANGS = ('ru', 'en')
+
+
 def start(api, sid, data):
     aid = data.get('animationId')
     where = data.get('target') or 'server'
     if where not in TARGETS:
         raise ValueError('Некорректное место сборки')
+    # Язык ролика: русская и английская версии собираются отдельными заданиями со своей озвучкой и субтитрами.
+    lang = data.get('lang') or 'ru'
+    if lang not in LANGS:
+        raise ValueError('Некорректный язык ролика')
     anim = api.store.one('SELECT * FROM animations WHERE id=? AND story_id=?', (aid, sid))
     if not anim:
         raise ValueError('Сохранённая анимация не найдена')
@@ -145,7 +152,8 @@ def start(api, sid, data):
             tid = data.get('tracks', {}).get(cue['key'])
             if tid is None:
                 continue
-            row = api.store.one('SELECT * FROM voicetracks WHERE id=? AND story_id=? AND anim_id=? AND cue_key=? AND ok=1', (tid, sid, aid, cue['key']))
+            row = api.store.one('SELECT * FROM voicetracks WHERE id=? AND story_id=? AND anim_id=? AND cue_key=? AND ok=1 AND lang=?',
+                                (tid, sid, aid, cue['key'], lang))
             if not row:
                 raise ValueError('Выбранная озвучка не найдена')
             dest = target / f'voice-{row["id"]}.mp3'
@@ -157,7 +165,7 @@ def start(api, sid, data):
         payload = {k: copy.deepcopy(data.get(k)) for k in ('subtitles', 'audioProject')}
         payload.update(cues=cues, timeMap=segments, duration=duration, tracks=tracks, part=anim['part'])
         (target / 'input.json').write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
-        job = dict(id=jid, storyId=sid, animationId=aid, part=anim['part'], target=where, status='queued',
+        job = dict(id=jid, storyId=sid, animationId=aid, part=anim['part'], lang=lang, target=where, status='queued',
                    message='В очереди на сборку' if where == 'server' else 'Готовим звук для сборки на компьютере',
                    completedFrames=0, totalFrames=math.ceil(duration * FPS), fps=FPS, width=WIDTH, height=HEIGHT,
                    createdAt=time.time())
@@ -275,7 +283,9 @@ def mix_audio(jid, payload):
 
 
 def output_name(job):
-    return f'story-{job["storyId"]}-part{job.get("part") or 1}-1080p60.mp4'
+    lang = job.get('lang')
+    suffix = f'-{lang}' if lang in LANGS else ''  # старые задания без языка — прежнее имя файла
+    return f'story-{job["storyId"]}-part{job.get("part") or 1}{suffix}-1080p60.mp4'
 
 
 def result_path(jid):

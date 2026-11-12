@@ -290,13 +290,14 @@ class Reporter:
 # Браузер с профилем площадки
 # --------------------------------------------------------------------------- #
 class Browser:
-    def __init__(self, platform, config):
-        self.platform, self.config = platform, config
+    def __init__(self, platform, config, profile=None):
+        # profile — аккаунт: второй аккаунт площадки (youtube2, tiktok2) живёт в своём профиле браузера.
+        self.platform, self.config, self.profile = platform, config, profile or platform
         self.pw = self.ctx = self.page = None
 
     def __enter__(self):
         from playwright.sync_api import sync_playwright
-        profile = profile_dir(self.platform, self.config)
+        profile = profile_dir(self.profile, self.config)
         profile.mkdir(parents=True, exist_ok=True)
         executable = browser_path(self.config)
         self.pw = sync_playwright().start()
@@ -599,11 +600,11 @@ def probe_session(run, timeout=45):
     raise Fail(f'{NAMES[run.platform]} Studio не открылся за {timeout} с — нажмите «Проверить» ещё раз')
 
 
-def check(platform, config, reporter=None):
-    if not profile_dir(platform, config).exists():
+def check(platform, config, reporter=None, profile=None):
+    if not profile_dir(profile or platform, config).exists():
         return {'state': 'none', 'message': 'На этом ПК ещё не входили — нажмите «Войти»'}
     try:
-        with Browser(platform, config) as browser:
+        with Browser(platform, config, profile) as browser:
             name = probe_session(Run(browser, platform, reporter))
         return {'state': 'ok', 'account': name, 'message': ''}
     except LoginNeeded as error:
@@ -615,9 +616,10 @@ def check(platform, config, reporter=None):
         return {'state': 'error', 'message': f'Не удалось запустить браузер: {str(error).splitlines()[0][:200] if str(error) else type(error).__name__}'}
 
 
-def login(platform, config, reporter):
+def login(platform, config, reporter, profile=None):
     """Обычное окно браузера без автоматизации: Google и TikTok не пускают в аккаунт «управляемый» браузер."""
-    profile = profile_dir(platform, config)
+    channel = profile or platform
+    profile = profile_dir(channel, config)
     profile.mkdir(parents=True, exist_ok=True)
     executable = browser_path(config)
     reporter.set(f'Окно входа в {NAMES[platform]} открыто на компьютере — войдите в аккаунт и закройте окно браузера')
@@ -635,14 +637,14 @@ def login(platform, config, reporter):
         time.sleep(1)
     time.sleep(2)  # браузер дописывает cookies на диск
     reporter.set('Окно закрыто — проверяем вход…')
-    result = check(platform, config, reporter)
+    result = check(platform, config, reporter, channel)
     if result['state'] == 'expired':
         result['message'] = 'Вход не завершён — нажмите «Войти» и закройте окно только после входа'
     return result
 
 
-def logout(platform, config):
-    profile = profile_dir(platform, config)
+def logout(platform, config, profile=None):
+    profile = profile_dir(profile or platform, config)
     for _ in range(5):
         try:
             if profile.exists():
@@ -1373,7 +1375,8 @@ def tiktok(run, task, path):
 
 def publish(api, task, config):
     platform, jid = task['platform'], task['jid']
-    base = f'/api/agent/publish/{jid}/{platform}'
+    channel = task.get('channel') if task.get('channel') in (platform, platform + '2') else platform  # youtube2 / tiktok2 — второй аккаунт
+    base = f'/api/agent/publish/{jid}/{channel}'
     reporter = Reporter(api, base + '/progress', 3)
     work = HERE / 'publish-work' / jid
     work.mkdir(parents=True, exist_ok=True)
@@ -1381,7 +1384,7 @@ def publish(api, task, config):
     say(f'Публикация в {NAMES[platform]}: {squash(task.get("title") or task.get("caption") or jid)[:80]}')
     try:
         path, _meta = prepare(api, task, reporter, work)
-        with Browser(platform, config) as browser:
+        with Browser(platform, config, channel) as browser:
             run = Run(browser, platform, reporter)
             try:
                 result = (youtube if platform == 'youtube' else tiktok)(run, task, path)
@@ -1416,21 +1419,23 @@ def command(api, task, config):
     path = f'/api/agent/publish/command/{task["id"]}'
     reporter = Reporter(api, path, 10)
     platform, kind = task['platform'], task['kind']
-    say(f'{NAMES[platform]}: {"вход" if kind == "login" else "проверка сессии" if kind == "check" else "выход"}')
+    channel = task.get('channel') if task.get('channel') in (platform, platform + '2') else platform
+    label = NAMES[platform] + (' 2' if channel.endswith('2') else '')
+    say(f'{label}: {"вход" if kind == "login" else "проверка сессии" if kind == "check" else "выход"}')
     try:
         if kind == 'login':
-            result = login(platform, config, reporter)
+            result = login(platform, config, reporter, channel)
         elif kind == 'check':
             reporter.set('Проверяем сессию в браузере на ПК…')
-            result = check(platform, config, reporter)
+            result = check(platform, config, reporter, channel)
         else:
-            result = logout(platform, config)
+            result = logout(platform, config, channel)
     except Exception as error:  # noqa: BLE001
         traceback.print_exc()
         result = {'state': 'error', 'message': f'Ошибка агента: {str(error)[:300] or type(error).__name__}'}
     finally:
         reporter.close()
-    say(f'{NAMES[platform]}: {result.get("message") or ("вход выполнен " + (result.get("account") or "")).strip()}')
+    say(f'{label}: {result.get("message") or ("вход выполнен " + (result.get("account") or "")).strip()}')
     reporter.post(path, {**result, 'final': True})
     return result
 

@@ -95,20 +95,20 @@
     // к репликам можно привязывать звуковые эффекты.
     w.STA_TIMELINE_FINAL=false;
     const original=S.cues.map(c=>({...c})),duration=Number(w.STA_DURATION)||Number($('#seek').max),baseRender=w.STA_RENDER.bind(w);
-    const tracks=(S.story?.voiceTracks||[]).filter(t=>t.ok&&t.animId===S.viewedAnimId&&S.assign[t.cueKey]===t.voiceId);
+    const tracks=(S.story?.voiceTracks||[]).filter(t=>t.ok&&t.animId===S.viewedAnimId&&trackLang(t)===S.lang&&S.assign[t.cueKey]===t.voiceId);
     if(!tracks.length){w.STA_TIMELINE_FINAL=true;return;}
     const note=text=>window.setPreviewVoiceNote?.(text);
     async function run(){
       const token=++revision,sid=S.story.id;
       w.STA_TIMELINE_PENDING=true;w.STA_TIMELINE_ERROR=false;w.STA_TIMELINE_ERROR_TEXT='';
-      $('#renderStatus').textContent=`Подгоняем анимацию под голос… Скорость речи ${String(S.story?.voiceSpeeds?.[String(S.viewedAnimId)]||1).replace('.',',')}×`;
+      $('#renderStatus').textContent=`Подгоняем анимацию под голос… Скорость речи ${String(S.story?.voiceSpeeds?.[langKey(S.viewedAnimId)]||1).replace('.',',')}×`;
       let ctx=null,retained=false;
       try{
         const buffers=await loadVoices(sid,tracks,(done,total)=>{if(token===revision&&previewWindow()===w&&done<total)note(`Загружается озвучка: ${done} из ${total}`);});
         if(token!==revision||previewWindow()!==w)return false;
         const lengths=new Map([...buffers].map(([key,buffer])=>[key,buffer.duration]));
         ctx=new AudioContext();
-        const aid=String(S.viewedAnimId),plan=S.story?.speechTimelines?.[aid];
+        const aid=langKey(S.viewedAnimId),plan=S.story?.speechTimelines?.[aid];
         let shift=0,segments=[],cues;
         if(plan?.cues?.length&&Array.isArray(plan.map)&&Number(plan.duration)>0){
           // Ролик собран под прежнюю озвучку; сервер перенёс новую и посчитал карту времени:

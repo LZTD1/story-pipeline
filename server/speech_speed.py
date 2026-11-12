@@ -55,16 +55,24 @@ def write(store, track_id, original, audio):
     store.x('UPDATE voicetracks SET bytes=? WHERE id=?', (len(audio), track_id))
 
 
-def stored(state, part, aid):
+def key(item, lang='ru'):
+    """Русские значения — под id, английские — под «id:en» (как во всех словарях истории)."""
+    return str(item) if lang == 'ru' else f'{item}:{lang}'
+
+
+def stored(state, part, aid, lang='ru'):
     if aid:
-        return float(state.get('voiceSpeeds', {}).get(str(aid), 1))
-    return float(state.get('speechDrafts', {}).get(str(part), {}).get('speed', 1))
+        return float(state.get('voiceSpeeds', {}).get(key(aid, lang), 1))
+    return float(state.get('speechDrafts', {}).get(key(part, lang), {}).get('speed', 1))
 
 
 def change(api, sid, data, measure):
     """Применить скорость ко всем репликам выбранной части (озвучка сначала) или ролика."""
     speed = normalize(data.get('speed'))
     aid, part = data.get('animationId'), data.get('part')
+    lang = data.get('lang') or 'ru'
+    if lang not in ('ru', 'en'):
+        raise ValueError('Неизвестный язык озвучки')
     if aid is not None and (isinstance(aid, bool) or not isinstance(aid, int)):
         raise ValueError('Некорректный ролик')
     if aid is None and (isinstance(part, bool) or not isinstance(part, int) or not 1 <= part <= 1000):
@@ -77,12 +85,12 @@ def change(api, sid, data, measure):
         if aid is not None:
             if not api.store.one('SELECT id FROM animations WHERE id=? AND story_id=?', (aid, sid)):
                 raise ValueError('Ролик не найден')
-            if state.get('speechSnapshots', {}).get(str(aid)):
+            if any(state.get('speechSnapshots', {}).get(key(aid, item)) for item in ('ru', 'en')):
                 raise ValueError('Ролик собран под готовую озвучку: меняйте скорость на шаге «Озвучка» — ролик подстроится сам')
-            state.setdefault('voiceSpeeds', {})[str(aid)] = speed
-            ids = [r['id'] for r in api.store.q('SELECT id FROM voicetracks WHERE story_id=? AND anim_id=? AND ok=1', (sid, aid))]
+            state.setdefault('voiceSpeeds', {})[key(aid, lang)] = speed
+            ids = [r['id'] for r in api.store.q('SELECT id FROM voicetracks WHERE story_id=? AND anim_id=? AND ok=1 AND lang=?', (sid, aid, lang))]
         else:
-            draft = state.setdefault('speechDrafts', {}).setdefault(str(part), {'cues': [], 'assign': {}, 'tracks': {}})
+            draft = state.setdefault('speechDrafts', {}).setdefault(key(part, lang), {'cues': [], 'assign': {}, 'tracks': {}})
             draft['speed'] = speed
             ids = [t['id'] for t in draft.get('tracks', {}).values()]
         api.store.x('UPDATE stories SET settings_json=?,updated_at=? WHERE id=?',
@@ -97,12 +105,12 @@ def change(api, sid, data, measure):
         ready[tid] = (original, audio, measure(audio) if aid is None else None)
     with api.store.lock:
         state = json.loads(api.story_row(sid)['settings_json'])
-        if stored(state, part, aid) != speed:
+        if stored(state, part, aid, lang) != speed:
             return state, False  # пользователь уже выбрал другую скорость
         for tid, (original, audio, _) in ready.items():
             write(api.store, tid, original, audio)
         if aid is None:
-            draft = state['speechDrafts'][str(part)]
+            draft = state['speechDrafts'][key(part, lang)]
             for track in draft.get('tracks', {}).values():
                 if track.get('id') in ready:
                     track['duration'] = ready[track['id']][2]

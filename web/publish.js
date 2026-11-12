@@ -1,7 +1,9 @@
 /* Шаг 10 «Публикация» (необязательный): YouTube Shorts и TikTok через браузер на ПК пользователя.
    Вход — обычное окно сайта на ПК (агент запоминает сессию в своём профиле браузера),
    перед каждой публикацией агент проверяет, что сессия жива. Shorts — до 3:00 (иначе обрезаем конец
-   с согласия пользователя), TikTok — всегда целиком. */
+   с согласия пользователя), TikTok — всегда целиком.
+   На каждой площадке можно подключить два аккаунта (youtube / youtube2, tiktok / tiktok2): у каждого
+   свой профиль браузера на ПК, своё название и описание и своё видео — русское или английское. */
 (() => {
   const SHORTS_MAX = 180;
   const TRIM_MARGIN = 0.1;
@@ -9,8 +11,13 @@
   const panel = document.querySelector('[data-panel="publish"]');
   if (!panel) return;
 
-  const LABEL = { youtube: 'YouTube Shorts', tiktok: 'TikTok' };
+  const CHANNELS = ['youtube', 'youtube2', 'tiktok', 'tiktok2'];
+  const platformOf = ch => (ch.startsWith('youtube') ? 'youtube' : 'tiktok');
+  const number = ch => (ch.endsWith('2') ? 2 : 1);
   const SITE = { youtube: 'YouTube', tiktok: 'TikTok' };
+  const LABEL = { youtube: 'YouTube Shorts', tiktok: 'TikTok' };
+  const channelName = ch => `${SITE[platformOf(ch)]} ${number(ch)}`;
+  const channelLabel = ch => `${LABEL[platformOf(ch)]} · аккаунт ${number(ch)}`;
   const STATE_TEXT = { waiting: 'Ждём ПК', running: 'Публикуем', done: 'Готово', error: 'Ошибка', cancelled: 'Отменено' };
   const ACCOUNT_TEXT = { none: 'вход не выполнен', ok: 'вход выполнен', expired: 'сессия истекла', error: 'не удалось проверить' };
   const COMMAND_TEXT = { login: 'Идёт вход', check: 'Проверяем сессию', logout: 'Выходим' };
@@ -31,7 +38,8 @@
   }
   window.publishPlan = plan;
 
-  const st = { status: null, jobs: [], key: '', source: 'build', file: null, fileMeta: null, upload: null, trim: false,
+  // source — выбор пользователя; пока он не выбирал, берутся сборки (если они есть), иначе файл.
+  const st = { status: null, jobs: [], key: '', source: 'build', picked: false, file: null, fileMeta: null, upload: null, trim: {},
     busy: false, poll: 0, statusPoll: 0 };
   let prefs = {};
   try { prefs = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {}; } catch { prefs = {}; }
@@ -39,53 +47,47 @@
   const draftKey = () => `publish-draft:${S.story?.id}:${part()}`;
   const readDraft = () => { try { return JSON.parse(localStorage.getItem(draftKey()) || '{}') || {}; } catch { return {}; } };
   const confirmMode = () => (prefs.confirm === 'manual' ? 'manual' : 'auto');
+  // Настройки аккаунтов запоминаются в браузере; первые аккаунты наследуют прежние галочки и доступ.
+  const pref = (ch, name, fallback) => {
+    const value = prefs[`${name}:${ch}`];
+    if (value !== undefined) return value;
+    if (number(ch) === 1) {
+      const legacy = { on: platformOf(ch) === 'youtube' ? prefs.pubYt : prefs.pubTt, privacy: platformOf(ch) === 'youtube' ? prefs.pubYtPrivacy : prefs.pubTtPrivacy,
+        kids: prefs.pubYtKids, aigc: prefs.pubTtAigc }[name];
+      if (legacy !== undefined) return legacy;
+    }
+    return fallback;
+  };
+  const enabled = ch => pref(ch, 'on', number(ch) === 1) !== false;
+  /** Язык видео аккаунта: по умолчанию первый аккаунт — русское, второй — английское (если отмечены оба языка). */
+  function channelLang(ch) {
+    const langs = S.story ? storyLanguages() : ['ru'];
+    if (langs.length < 2) return langs[0];
+    const value = pref(ch, 'lang', number(ch) === 2 ? 'en' : 'ru');
+    return langs.includes(value) ? value : langs[0];
+  }
 
   panel.innerHTML = `
     <div class="pub-head">
       <h2>Публикация <span class="pub-optional">необязательно</span></h2>
-      <p class="muted">Последний шаг — по желанию. Ролик публикуется с вашего компьютера через обычный браузер: один раз войдите в YouTube и TikTok, агент запомнит сессию и будет проверять её перед каждой публикацией. Можно просто пропустить шаг — видео уже готово.</p>
+      <p class="muted">Последний шаг — по желанию. Ролик публикуется с вашего компьютера через обычный браузер: один раз войдите в аккаунты YouTube и TikTok, агент запомнит сессию и будет проверять её перед каждой публикацией. На каждой площадке можно подключить два аккаунта — у каждого своё описание и своё видео (например, русское и английское). Можно просто пропустить шаг — видео уже готово.</p>
     </div>
     <section class="card pub-card pub-accounts">
       <header class="pub-accounts-head"><h3>Аккаунты</h3><span class="pub-agent" id="pubAgent"></span></header>
       <div class="pub-acc-grid" id="pubAccounts"></div>
-      <p class="muted tiny">«Войти» откроет на компьютере окно браузера со страницей входа самого сайта. Войдите как обычно — пароль, код из SMS, капча — и закройте окно. Сессия хранится только на ПК, в папке агента; пароль приложение не видит. «Выйти» удаляет сессию с компьютера.</p>
+      <p class="muted tiny">«Войти» откроет на компьютере окно браузера со страницей входа самого сайта. Войдите как обычно — пароль, код из SMS, капча — и закройте окно. У каждого аккаунта свой профиль браузера на ПК (profiles/youtube, profiles/youtube2, profiles/tiktok, profiles/tiktok2), поэтому во второй аккаунт входите своим логином. Сессия хранится только на ПК; пароль приложение не видит. «Выйти» удаляет сессию с компьютера.</p>
     </section>
-    <div class="pub-grid">
-      <section class="card pub-card">
-        <h3>Ролик</h3>
-        <div class="pub-sources">
-          <label class="pub-radio" id="pubSrcBuildRow"><input type="radio" name="pubSource" value="build"><span><b>Сборка с шага «Видео»</b><small id="pubSrcBuildInfo"></small></span></label>
-          <label class="pub-radio"><input type="radio" name="pubSource" value="file"><span><b>Другой файл</b><small id="pubSrcFileInfo"></small></span></label>
-        </div>
-        <input type="file" id="pubFile" accept="video/mp4,video/quicktime,.mp4,.mov" hidden>
-        <div class="row-btns"><button class="btn btn-ghost btn-sm" type="button" id="pubPick">Выбрать MP4…</button></div>
-        <div class="pub-rule" id="pubRule"></div>
-      </section>
-      <section class="card pub-card">
-        <h3>Подпись</h3>
-        <label class="field"><span>Название · для YouTube до 100 символов</span><input id="pubTitle" maxlength="100" autocomplete="off"></label>
-        <label class="field"><span>Описание и хэштеги</span><textarea id="pubDescription" rows="4" maxlength="4800" placeholder="#история #мистика"></textarea></label>
-        <p class="muted tiny">В TikTok подпись — это название и описание вместе (до 4000 символов). В YouTube к описанию автоматически добавится #Shorts.</p>
-      </section>
-      <section class="card pub-card pub-platform" data-platform="youtube">
-        <header class="pub-platform-head"><label class="pub-check pub-check-lg"><input type="checkbox" id="pubYt"><b>YouTube Shorts</b></label><span class="pub-account" id="pubYtAccount"></span></header>
-        <div id="pubYtTrim"></div>
-        <div class="pub-options" id="pubYtOptions">
-          <label class="field"><span>Доступ</span><select id="pubYtPrivacy"><option value="private">Ограниченный</option><option value="unlisted">По ссылке</option><option value="public">Открытый</option></select></label>
-          <label class="pub-check"><input type="checkbox" id="pubYtKids"> Ролик снят для детей</label>
-        </div>
-      </section>
-      <section class="card pub-card pub-platform" data-platform="tiktok">
-        <header class="pub-platform-head"><label class="pub-check pub-check-lg"><input type="checkbox" id="pubTt"><b>TikTok</b></label><span class="pub-account" id="pubTtAccount"></span></header>
-        <p class="pub-note ok" id="pubTtFull"></p>
-        <div class="pub-options" id="pubTtOptions">
-          <label class="field"><span>Кто увидит ролик</span><select id="pubTtPrivacy"><option value="everyone">Все</option><option value="friends">Друзья</option><option value="self">Только я</option></select></label>
-          <label class="pub-check"><input type="checkbox" id="pubTtAigc"> Метка «Создано ИИ»</label>
-          <p class="muted tiny">Перед публикацией агент включает все проверки TikTok (авторские права на музыку, быстрая проверка контента) и ждёт их окончания — обычно до 10 минут. Если TikTok найдёт замечания, агент не опубликует ролик сам, а оставит решение вам в окне на ПК. Загрузка идёт в высоком качестве (HD).</p>
-          <p class="muted tiny">Длинные ролики (больше 10 минут) TikTok принимает не у всех аккаунтов — тогда агент покажет, что ответил сайт.</p>
-        </div>
-      </section>
-    </div>
+    <section class="card pub-card pub-source">
+      <h3>Ролик</h3>
+      <div class="pub-sources">
+        <label class="pub-radio" id="pubSrcBuildRow"><input type="radio" name="pubSource" value="build"><span><b>Сборки с шага «Видео»</b><small id="pubSrcBuildInfo"></small></span></label>
+        <label class="pub-radio"><input type="radio" name="pubSource" value="file"><span><b>Другой файл — один для всех аккаунтов</b><small id="pubSrcFileInfo"></small></span></label>
+      </div>
+      <input type="file" id="pubFile" accept="video/mp4,video/quicktime,.mp4,.mov" hidden>
+      <div class="row-btns"><button class="btn btn-ghost btn-sm" type="button" id="pubPick">Выбрать MP4…</button></div>
+      <div class="pub-rule" id="pubRule"></div>
+    </section>
+    <div class="pub-grid" id="pubChannels">${CHANNELS.map(channelCard).join('')}</div>
     <div class="pub-confirm">
       <span>Кнопку «Опубликовать» на сайте нажимает:</span>
       <div class="segmented" id="pubConfirm" role="radiogroup" aria-label="Кто подтверждает публикацию">
@@ -101,35 +103,69 @@
     <div class="pub-progress" id="pubUpload" hidden><span class="pub-bar"><i></i></span><span class="pub-upload-text"></span></div>
     <section class="pub-jobs" id="pubJobs"></section>`;
 
+  function channelCard(ch) {
+    const yt = platformOf(ch) === 'youtube';
+    const texts = yt
+      ? `<label class="field"><span>Название · до 100 символов</span><input data-text="title" maxlength="100" autocomplete="off"></label>
+         <label class="field"><span>Описание и хэштеги этого аккаунта</span><textarea data-text="description" rows="3" maxlength="4800" placeholder="#история #мистика"></textarea></label>
+         <p class="muted tiny">К описанию автоматически добавится #Shorts.</p>`
+      : `<label class="field"><span>Подпись этого аккаунта · до 4000 символов</span><textarea data-text="caption" rows="4" maxlength="4000" placeholder="Название, описание и #хэштеги"></textarea></label>`;
+    const options = yt
+      ? `<label class="field"><span>Доступ</span><select data-opt="privacy"><option value="private">Ограниченный</option><option value="unlisted">По ссылке</option><option value="public">Открытый</option></select></label>
+         <label class="pub-check"><input type="checkbox" data-opt="kids"> Ролик снят для детей</label>`
+      : `<label class="field"><span>Кто увидит ролик</span><select data-opt="privacy"><option value="everyone">Все</option><option value="friends">Друзья</option><option value="self">Только я</option></select></label>
+         <label class="pub-check"><input type="checkbox" data-opt="aigc"> Метка «Создано ИИ»</label>`;
+    return `<section class="card pub-card pub-platform" data-channel="${ch}" data-platform="${platformOf(ch)}">
+      <header class="pub-platform-head"><label class="pub-check pub-check-lg"><input type="checkbox" data-opt="on"><b>${channelLabel(ch)}</b></label><span class="pub-account" data-badge></span></header>
+      <label class="field pub-lang"><span>Видео</span><select data-opt="lang"><option value="ru">Русское (RU)</option><option value="en">Английское (EN)</option></select></label>
+      <div data-trim></div>
+      <div class="pub-options" data-options>${texts}${options}
+        ${yt ? '' : '<p class="muted tiny">Перед публикацией агент включает все проверки TikTok и ждёт их окончания — обычно до 10 минут. Если TikTok найдёт замечания, агент оставит решение вам в окне на ПК. Загрузка в высоком качестве (HD).</p>'}
+      </div>
+    </section>`;
+  }
+
   const el = id => panel.querySelector('#' + id);
-  el('pubYt').checked = prefs.pubYt !== false;
-  el('pubTt').checked = prefs.pubTt !== false;
-  el('pubYtKids').checked = !!prefs.pubYtKids;
-  el('pubTtAigc').checked = prefs.pubTtAigc !== false;
-  // По умолчанию ролик видят все: YouTube «Открытый», TikTok «Все». Другой выбор запоминается в браузере.
-  el('pubYtPrivacy').value = YT_PRIVACY.includes(prefs.pubYtPrivacy) ? prefs.pubYtPrivacy : 'public';
-  el('pubTtPrivacy').value = TT_PRIVACY.includes(prefs.pubTtPrivacy) ? prefs.pubTtPrivacy : 'everyone';
+  const card = ch => panel.querySelector(`.pub-platform[data-channel="${ch}"]`);
+  const field = (ch, name) => card(ch).querySelector(`[data-text="${name}"]`);
+  function fillOptions() {
+    for (const ch of CHANNELS) {
+      const box = card(ch), yt = platformOf(ch) === 'youtube';
+      box.querySelector('[data-opt="on"]').checked = enabled(ch);
+      // По умолчанию ролик видят все: YouTube «Открытый», TikTok «Все». Другой выбор запоминается в браузере.
+      const privacy = pref(ch, 'privacy', yt ? 'public' : 'everyone');
+      box.querySelector('[data-opt="privacy"]').value = (yt ? YT_PRIVACY : TT_PRIVACY).includes(privacy) ? privacy : (yt ? 'public' : 'everyone');
+      if (yt) box.querySelector('[data-opt="kids"]').checked = !!pref(ch, 'kids', false);
+      else box.querySelector('[data-opt="aigc"]').checked = pref(ch, 'aigc', true) !== false;
+    }
+  }
+  fillOptions();
 
   // --- источник ролика ------------------------------------------------------------
-  /** Готовая сборка этой части: на сервере (ещё не скачана) или на ПК (агент возьмёт файл с диска). */
-  function buildExport() {
-    const job = window.exportState?.();
+  /** Готовая сборка части на языке lang: на сервере (ещё не скачана) или на ПК (агент возьмёт файл с диска). */
+  function buildExport(lang) {
+    const states = window.exportStates?.() || {};
+    let job = states[lang];
+    const current = window.exportState?.();
+    if (!job && current && (current.lang || 'ru') === lang) job = current;
     if (!job || job.status !== 'done') return null;
     if (S.story && job.storyId && job.storyId !== S.story.id) return null;
     if ((job.part || 1) !== part()) return null;
     const duration = (job.totalFrames || 0) / (job.fps || FPS);
     if (!(duration > 0)) return null;
-    const base = { id: job.id, duration, width: job.width || 1080, height: job.height || 1920 };
+    const base = { id: job.id, lang, duration, width: job.width || 1080, height: job.height || 1920 };
     if (job.target === 'pc') return job.savedPath ? { ...base, where: 'pc', name: job.savedFile || job.filename || 'video.mp4' } : null;
     return job.url ? { ...base, where: 'server', name: job.filename || 'video.mp4' } : null;
   }
+  const builds = () => Object.fromEntries((S.story ? storyLanguages() : ['ru']).map(lang => [lang, buildExport(lang)]));
 
-  function currentSource() {
+  /** Ролик для аккаунта: сборка его языка или общий файл с компьютера. */
+  function sourceFor(ch) {
     if (st.source === 'build') {
-      const exp = buildExport();
-      return exp ? { kind: 'build', exportId: exp.id, duration: exp.duration, width: exp.width, height: exp.height, name: exp.name, where: exp.where } : null;
+      const exp = buildExport(channelLang(ch));
+      return exp ? { kind: 'build', key: `build:${exp.id}`, exportId: exp.id, lang: exp.lang, duration: exp.duration, width: exp.width, height: exp.height, name: exp.name, where: exp.where } : null;
     }
-    if (st.file && st.fileMeta) return { kind: 'file', duration: st.fileMeta.duration, width: st.fileMeta.width, height: st.fileMeta.height, name: st.file.name };
+    if (st.file && st.fileMeta) return { kind: 'file', key: 'file', duration: st.fileMeta.duration, width: st.fileMeta.width, height: st.fileMeta.height, name: st.file.name };
     return null;
   }
 
@@ -177,7 +213,7 @@
 
   async function pickFile(file) {
     if (!file) return;
-    st.file = file; st.fileMeta = null; st.upload = null; st.trim = false; st.source = 'file';
+    st.file = file; st.fileMeta = null; st.upload = null; st.trim = {}; st.source = 'file'; st.picked = true;
     render();
     let meta = await readMeta(file);
     if (st.file !== file) return;
@@ -200,7 +236,7 @@
 
   // --- аккаунты ---------------------------------------------------------------------
   const agentReady = () => !!(st.status?.agent?.online && st.status.agent.supportsPublish);
-  const loggedIn = platform => st.status?.[platform]?.state === 'ok';
+  const loggedIn = ch => st.status?.[ch]?.state === 'ok';
 
   function agentHtml() {
     const agent = st.status?.agent;
@@ -210,10 +246,11 @@
     return `<span class="pub-chip ok">ПК в сети</span><small>${esc(agent.name || '')}</small>`;
   }
 
-  function accountRow(platform) {
-    const info = st.status?.[platform] || {};
+  function accountRow(ch) {
+    const info = st.status?.[ch] || {};
     const command = info.command;
     const state = info.state || 'none';
+    const site = SITE[platformOf(ch)];
     const chip = command
       ? `<span class="pub-chip run">${COMMAND_TEXT[command.type] || 'Выполняем'}…</span>`
       : `<span class="pub-chip ${esc(state)}">${ACCOUNT_TEXT[state] || esc(state)}</span>`;
@@ -221,12 +258,12 @@
     const checked = info.checkedAt ? `<small>проверено ${when(info.checkedAt)}</small>` : '';
     const message = command ? command.message : info.message;
     const off = !agentReady() || command ? ' disabled' : '';
-    const login = `<button class="btn ${state === 'ok' ? 'btn-ghost' : 'btn-primary'} btn-sm" type="button" data-cmd="login" data-platform="${platform}"${off}>${state === 'ok' ? 'Войти заново' : `Войти в ${SITE[platform]}`}</button>`;
+    const login = `<button class="btn ${state === 'ok' ? 'btn-ghost' : 'btn-primary'} btn-sm" type="button" data-cmd="login" data-channel="${ch}"${off}>${state === 'ok' ? 'Войти заново' : `Войти в ${site} ${number(ch)}`}</button>`;
     const extra = state !== 'none'
-      ? `<button class="btn btn-ghost btn-sm" type="button" data-cmd="check" data-platform="${platform}"${off}>Проверить</button>
-         <button class="btn btn-ghost btn-sm" type="button" data-cmd="logout" data-platform="${platform}"${off}>Выйти</button>` : '';
-    return `<div class="pub-acc" data-platform="${platform}" data-state="${command ? 'run' : esc(state)}">
-      <div class="pub-acc-top"><b class="pub-acc-name">${SITE[platform]}</b>${chip}</div>
+      ? `<button class="btn btn-ghost btn-sm" type="button" data-cmd="check" data-channel="${ch}"${off}>Проверить</button>
+         <button class="btn btn-ghost btn-sm" type="button" data-cmd="logout" data-channel="${ch}"${off}>Выйти</button>` : '';
+    return `<div class="pub-acc" data-channel="${ch}" data-state="${command ? 'run' : esc(state)}">
+      <div class="pub-acc-top"><b class="pub-acc-name">${site} · аккаунт ${number(ch)}</b>${chip}</div>
       <div class="pub-acc-who">${who}${checked}</div>
       ${message ? `<p class="pub-acc-msg">${esc(message)}</p>` : ''}
       <div class="row-btns">${login}${extra}</div>
@@ -235,31 +272,31 @@
 
   function renderAccounts() {
     el('pubAgent').innerHTML = agentHtml();
-    const html = accountRow('youtube') + accountRow('tiktok');
+    const html = CHANNELS.map(accountRow).join('');
     const box = el('pubAccounts');
     if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
   }
 
-  function accountBadge(platform) {
+  function accountBadge(ch) {
     if (!st.status) return '<span class="muted">проверяем…</span>';
-    const info = st.status[platform] || {};
+    const info = st.status[ch] || {};
     if (info.command) return `<span class="pub-chip run">${COMMAND_TEXT[info.command.type] || 'Выполняем'}…</span>`;
     if (info.state === 'ok') return `<span class="pub-dot ok"></span>${esc(info.account || 'вход выполнен')}`;
-    return `<button type="button" class="btn btn-ghost btn-sm" data-cmd="login" data-platform="${platform}"${agentReady() ? '' : ' disabled'}>${info.state === 'expired' ? 'Войти заново' : 'Войти'}</button>`;
+    return `<button type="button" class="btn btn-ghost btn-sm" data-cmd="login" data-channel="${ch}"${agentReady() ? '' : ' disabled'}>${info.state === 'expired' ? 'Войти заново' : 'Войти'}</button>`;
   }
 
   // --- отрисовка формы --------------------------------------------------------------
   function renderSource() {
-    const exp = buildExport();
+    const found = builds(), langs = Object.keys(found), any = langs.some(l => found[l]);
     const row = el('pubSrcBuildRow');
-    row.classList.toggle('is-disabled', !exp);
-    row.querySelector('input').disabled = !exp;
-    el('pubSrcBuildInfo').textContent = !exp
-      ? 'Нет готовой сборки этой части: соберите видео на шаге «Видео» или выберите файл.'
-      : exp.where === 'pc'
-        ? `${exp.name} · ${clock(exp.duration)} · уже на вашем ПК — агент возьмёт файл с диска, ничего не загружаем`
-        : `${exp.name} · ${clock(exp.duration)} · на сервере — компьютер скачает его для публикации`;
-    if (st.source === 'build' && !exp) st.source = 'file';
+    row.classList.toggle('is-disabled', !any);
+    row.querySelector('input').disabled = !any;
+    el('pubSrcBuildInfo').innerHTML = langs.map(lang => {
+      const exp = found[lang], tag = langs.length > 1 ? `<b>${lang === 'en' ? 'EN' : 'RU'}</b> ` : '';
+      if (!exp) return `${tag}нет готовой сборки этой части: соберите видео на шаге «Видео»${langs.length > 1 ? ' (переключатель RU | EN)' : ''} или выберите файл.`;
+      return `${tag}${esc(exp.name)} · ${clock(exp.duration)} · ${exp.where === 'pc' ? 'уже на вашем ПК — агент возьмёт файл с диска' : 'на сервере — компьютер скачает его для публикации'}`;
+    }).join('<br>');
+    if (!st.picked) st.source = any ? 'build' : 'file';
     panel.querySelectorAll('input[name="pubSource"]').forEach(input => { input.checked = input.value === st.source; });
     el('pubPick').hidden = st.source !== 'file';
     el('pubPick').textContent = st.file ? 'Выбрать другой файл…' : 'Выбрать MP4…';
@@ -268,46 +305,46 @@
       : 'Уже скачанный ролик или любой MP4 — сначала передадим его на сервер';
   }
 
-  function renderRule(src) {
-    const box = el('pubRule');
-    if (!src) { box.innerHTML = ''; return; }
+  function routeText(ch, src) {
+    if (!src) return st.source === 'build' ? `нет сборки ${channelLang(ch) === 'en' ? 'EN' : 'RU'}` : 'выберите файл';
+    if (platformOf(ch) === 'tiktok') return `${clock(src.duration)} — целиком`;
     const p = plan(src.duration);
-    const yt = p.over ? (st.trim ? `${clock(p.youtube)} — без последних ${cutText(p.cut)}` : 'длиннее 3:00 — нужна обрезка') : `${clock(src.duration)} — целиком`;
-    box.innerHTML = `
-      <div class="pub-route"><span>YouTube Shorts</span><b class="${p.over && !st.trim ? 'warn' : ''}">${yt}</b></div>
-      <div class="pub-route"><span>TikTok</span><b>${clock(src.duration)} — целиком</b></div>`;
+    return p.over ? (st.trim[ch] ? `${clock(p.youtube)} — без последних ${cutText(p.cut)}` : 'длиннее 3:00 — нужна обрезка') : `${clock(src.duration)} — целиком`;
   }
 
-  function renderYoutube(src) {
-    el('pubYtAccount').innerHTML = accountBadge('youtube');
-    const box = el('pubYtTrim');
-    const on = el('pubYt').checked;
-    el('pubYtOptions').classList.toggle('is-off', !on);
-    if (!src) {
-      box.innerHTML = '<p class="muted tiny">Shorts принимает вертикальные ролики до 3:00. Если ролик длиннее, предложим обрезать конец.</p>';
+  function renderRule() {
+    const on = CHANNELS.filter(enabled);
+    const two = S.story && storyLanguages().length > 1 && st.source === 'build';
+    el('pubRule').innerHTML = on.map(ch => {
+      const src = sourceFor(ch), text = routeText(ch, src);
+      const warn = !src || (platformOf(ch) === 'youtube' && plan(src.duration).over && !st.trim[ch]);
+      return `<div class="pub-route"><span>${channelLabel(ch)}${two ? ` · ${channelLang(ch) === 'en' ? 'EN' : 'RU'}` : ''}</span><b class="${warn ? 'warn' : ''}">${text}</b></div>`;
+    }).join('');
+  }
+
+  function renderChannel(ch) {
+    const box = card(ch), on = enabled(ch), src = sourceFor(ch), yt = platformOf(ch) === 'youtube';
+    box.classList.toggle('is-off', !on);
+    box.querySelector('[data-badge]').innerHTML = accountBadge(ch);
+    box.querySelector('[data-options]').classList.toggle('is-off', !on);
+    const langField = box.querySelector('.pub-lang'), langs = S.story ? storyLanguages() : ['ru'];
+    langField.hidden = st.source !== 'build' || langs.length < 2;
+    langField.querySelector('select').value = channelLang(ch);
+    const trim = box.querySelector('[data-trim]');
+    if (!yt) {
+      trim.innerHTML = `<p class="pub-note ok">${src ? `✓ В TikTok уйдёт полный ролик ${clock(src.duration)} — без обрезки.` : 'В TikTok всегда уходит полный ролик, без обрезки.'}</p>`;
       return;
     }
-    if (src.width > src.height) {
-      box.innerHTML = '<p class="pub-note err">Ролик горизонтальный — YouTube Shorts принимает только вертикальные или квадратные.</p>';
-      return;
-    }
+    if (!src) { trim.innerHTML = '<p class="muted tiny">Shorts принимает вертикальные ролики до 3:00. Если ролик длиннее, предложим обрезать конец.</p>'; return; }
+    if (src.width > src.height) { trim.innerHTML = '<p class="pub-note err">Ролик горизонтальный — YouTube Shorts принимает только вертикальные или квадратные.</p>'; return; }
     const p = plan(src.duration);
-    if (!p.over) {
-      box.innerHTML = `<p class="pub-note ok">✓ ${clock(src.duration)} — подходит для Shorts (до 3:00), обрезать не нужно.</p>`;
-      return;
-    }
-    box.innerHTML = `
-      <div class="pub-trim${st.trim ? ' is-on' : ''}">
+    if (!p.over) { trim.innerHTML = `<p class="pub-note ok">✓ ${clock(src.duration)} — подходит для Shorts (до 3:00), обрезать не нужно.</p>`; return; }
+    trim.innerHTML = `
+      <div class="pub-trim${st.trim[ch] ? ' is-on' : ''}">
         <b>Ролик ${clock(src.duration)} — YouTube Shorts принимает до 3:00.</b>
-        <label class="pub-check"><input type="checkbox" id="pubTrim"${st.trim ? ' checked' : ''}${on ? '' : ' disabled'}> Обрезать конец для Shorts: убрать последние ${cutText(p.cut)}</label>
-        <small>Обрежет компьютер перед загрузкой: в Shorts уйдут первые ${clock(p.youtube)}, звук в конце плавно затухнет. В TikTok уйдёт полная версия ${clock(src.duration)} — без обрезки.</small>
+        <label class="pub-check"><input type="checkbox" data-trim-check="${ch}"${st.trim[ch] ? ' checked' : ''}${on ? '' : ' disabled'}> Обрезать конец для Shorts: убрать последние ${cutText(p.cut)}</label>
+        <small>Обрежет компьютер перед загрузкой: в Shorts уйдут первые ${clock(p.youtube)}, звук в конце плавно затухнет. В TikTok уйдёт полная версия — без обрезки.</small>
       </div>`;
-  }
-
-  function renderTiktok(src) {
-    el('pubTtAccount').innerHTML = accountBadge('tiktok');
-    el('pubTtOptions').classList.toggle('is-off', !el('pubTt').checked);
-    el('pubTtFull').textContent = src ? `✓ В TikTok уйдёт полный ролик ${clock(src.duration)} — без обрезки.` : 'В TikTok всегда уходит полный ролик, без обрезки.';
   }
 
   function renderConfirm() {
@@ -318,34 +355,31 @@
       : 'Агент сам загрузит ролик, заполнит форму и нажмёт «Опубликовать». Окно браузера на ПК при этом будет видно.';
   }
 
-  function blockers(src) {
-    const out = [];
-    const yt = el('pubYt').checked, tt = el('pubTt').checked;
-    if (!src) out.push(st.source === 'file' ? (st.file ? 'дождитесь проверки файла' : 'выберите MP4-файл') : 'выберите ролик');
-    if (!yt && !tt) out.push('отметьте YouTube Shorts или TikTok');
-    if (yt) {
-      if (st.status && !loggedIn('youtube')) out.push('войдите в YouTube');
-      if (!el('pubTitle').value.trim()) out.push('укажите название');
-      if (src && src.width > src.height) out.push('для Shorts нужен вертикальный ролик');
-      else if (src && plan(src.duration).over && !st.trim) out.push('согласитесь обрезать конец для Shorts или снимите галочку YouTube');
+  function blockers() {
+    const out = [], on = CHANNELS.filter(enabled);
+    if (!on.length) out.push('отметьте хотя бы один аккаунт');
+    if (st.source === 'file' && !(st.file && st.fileMeta)) out.push(st.file ? 'дождитесь проверки файла' : 'выберите MP4-файл');
+    for (const ch of on) {
+      const src = sourceFor(ch), name = channelName(ch);
+      if (st.source === 'build' && !src) out.push(`${name}: нет готовой сборки ${channelLang(ch) === 'en' ? 'английского' : 'русского'} видео`);
+      if (st.status && !loggedIn(ch)) out.push(`войдите в ${name}`);
+      if (platformOf(ch) === 'youtube') {
+        if (!field(ch, 'title').value.trim()) out.push(`${name}: укажите название`);
+        if (src && src.width > src.height) out.push(`${name}: для Shorts нужен вертикальный ролик`);
+        else if (src && plan(src.duration).over && !st.trim[ch]) out.push(`${name}: согласитесь обрезать конец или снимите галочку`);
+      }
     }
-    if (tt && st.status && !loggedIn('tiktok')) out.push('войдите в TikTok');
     return out;
   }
 
-  function renderHint(src = currentSource()) {
-    const out = blockers(src);
+  function renderHint() {
+    const out = blockers();
     const button = el('pubStart');
     button.disabled = st.busy || out.length > 0;
     button.textContent = st.busy ? 'Отправляем…' : 'Опубликовать';
-    const yt = el('pubYt').checked, tt = el('pubTt').checked;
     let hint = out.length ? 'Чтобы опубликовать: ' + out.join(', ') + '.' : '';
-    if (!out.length && src) {
-      const p = plan(src.duration);
-      const parts = [];
-      if (yt) parts.push(`YouTube Shorts — ${p.over ? clock(p.youtube) + ' (конец обрезан)' : clock(src.duration)}`);
-      if (tt) parts.push(`TikTok — ${clock(src.duration)} целиком`);
-      hint = 'Уйдёт: ' + parts.join(' · ') + '.';
+    if (!out.length) {
+      hint = 'Уйдёт: ' + CHANNELS.filter(enabled).map(ch => `${channelName(ch)} — ${routeText(ch, sourceFor(ch))}`).join(' · ') + '.';
       if (st.status && !agentReady()) hint += ' ПК сейчас не в сети — публикация начнётся, когда агент запустится.';
     }
     el('pubHint').textContent = hint;
@@ -357,16 +391,16 @@
     const box = el('pubJobs');
     if (!st.jobs.length) { box.innerHTML = ''; return; }
     box.innerHTML = '<h3>Публикации этой части</h3>' + st.jobs.map(job => {
-      const rows = Object.entries(job.targets || {}).map(([platform, t]) => {
+      const rows = Object.entries(job.targets || {}).map(([ch, t]) => {
         const url = safeUrl(t.url);
         const bar = t.status === 'running'
           ? `<span class="pub-bar"><i style="width:${Math.round((t.progress || 0) * 100)}%"></i></span>` : '<span></span>';
         const links = [
           url ? `<a class="btn btn-ghost btn-sm" href="${esc(url)}" target="_blank" rel="noopener">Открыть</a>` : '',
-          t.screenshot ? `<a class="btn btn-ghost btn-sm" href="/api/stories/${job.storyId}/publish/${esc(job.id)}/${platform}/screenshot" target="_blank" rel="noopener">Снимок экрана</a>` : '',
+          t.screenshot ? `<a class="btn btn-ghost btn-sm" href="/api/stories/${job.storyId}/publish/${esc(job.id)}/${esc(ch)}/screenshot" target="_blank" rel="noopener">Снимок экрана</a>` : '',
         ].join('');
         return `<div class="pub-job-row" data-state="${esc(t.status)}">
-          <b>${LABEL[platform] || esc(platform)}</b>
+          <b>${CHANNELS.includes(ch) ? channelName(ch) : esc(ch)}</b>
           <span class="pub-state">${STATE_TEXT[t.status] || esc(t.status)}</span>
           <span class="pub-msg">${esc(t.message || '')}</span>
           ${bar}
@@ -378,47 +412,61 @@
       const buttons = (job.status === 'running' ? `<button class="btn btn-ghost btn-sm" type="button" data-cancel="${esc(job.id)}">Отменить</button>` : '')
         + (canRetry ? `<button class="btn btn-ghost btn-sm" type="button" data-retry="${esc(job.id)}">Повторить</button>` : '');
       const manual = job.confirm === 'manual' ? ' · подтверждаете вы' : '';
-      return `<article class="pub-job"><header><span>${esc(job.title || job.source?.name || 'Ролик')}</span><small>${when(job.createdAt)} · ${clock(job.duration)}${manual}</small>${buttons}</header>${rows}</article>`;
+      return `<article class="pub-job"><header><span>${esc(job.title || job.source?.name || 'Ролик')}</span><small>${when(job.createdAt)} · ${clock(job.duration)} · ${esc(job.source?.name || '')}${manual}</small>${buttons}</header>${rows}</article>`;
     }).join('');
   }
 
+  /** Подписи аккаунтов: у каждого своё название / описание; черновик хранится в браузере по части. */
   function fillText() {
-    const draft = readDraft();
+    const draft = readDraft(), saved = draft.channels || {};
     const many = Object.keys(S.story?.revisions || {}).length > 1;
     const title = ((S.story?.title || '') + (many ? ` · Часть ${part()}` : '')).slice(0, 100);
-    el('pubTitle').value = typeof draft.title === 'string' ? draft.title : title;
-    el('pubDescription').value = typeof draft.description === 'string' ? draft.description : '';
+    for (const ch of CHANNELS) {
+      // Старый черновик (одна подпись на всё) достаётся первым аккаунтам.
+      const own = saved[ch] || (number(ch) === 1 ? { title: draft.title, description: draft.description } : {});
+      if (platformOf(ch) === 'youtube') {
+        field(ch, 'title').value = typeof own.title === 'string' ? own.title : title;
+        field(ch, 'description').value = typeof own.description === 'string' ? own.description : '';
+      } else {
+        field(ch, 'caption').value = typeof own.caption === 'string' ? own.caption
+          : [typeof own.title === 'string' ? own.title : title, typeof own.description === 'string' ? own.description : ''].filter(Boolean).join(' ');
+      }
+    }
+  }
+  function saveDraft() {
+    const channels = Object.fromEntries(CHANNELS.map(ch => [ch, platformOf(ch) === 'youtube'
+      ? { title: field(ch, 'title').value, description: field(ch, 'description').value }
+      : { caption: field(ch, 'caption').value }]));
+    try { localStorage.setItem(draftKey(), JSON.stringify({ channels })); } catch { /* хранилище недоступно */ }
   }
 
   function render() {
     if (!S.story) return;
     const key = `${S.story.id}:${part()}`;
     if (key !== st.key) {
-      st.key = key; st.file = null; st.fileMeta = null; st.upload = null; st.trim = false; st.source = 'build'; st.jobs = [];
+      st.key = key; st.file = null; st.fileMeta = null; st.upload = null; st.trim = {}; st.source = 'build'; st.picked = false; st.jobs = [];
       fillText();
       renderJobs();
       loadJobs();
     }
     renderAccounts();
     renderSource();
-    const src = currentSource();
-    renderRule(src);
-    renderYoutube(src);
-    renderTiktok(src);
+    renderRule();
+    CHANNELS.forEach(renderChannel);
     renderConfirm();
-    renderHint(src);
+    renderHint();
   }
 
   // --- сервер ------------------------------------------------------------------------
   function announceCommands(before, after) {
-    for (const platform of ['youtube', 'tiktok']) {
-      const was = before?.[platform]?.command;
-      const now = after?.[platform];
+    for (const ch of CHANNELS) {
+      const was = before?.[ch]?.command;
+      const now = after?.[ch];
       if (!was || !now || now.command) continue;
       const who = now.account ? ` · ${now.account}` : '';
-      if (was.type === 'logout') toast(`${SITE[platform]}: сессия удалена с компьютера`, 'ok', 5000);
-      else if (now.state === 'ok') toast(`${SITE[platform]}: вход выполнен${who}`, 'ok', 6000);
-      else toast(`${SITE[platform]}: ${now.message || ACCOUNT_TEXT[now.state] || 'вход не выполнен'}`, 'err', 8000);
+      if (was.type === 'logout') toast(`${channelName(ch)}: сессия удалена с компьютера`, 'ok', 5000);
+      else if (now.state === 'ok') toast(`${channelName(ch)}: вход выполнен${who}`, 'ok', 6000);
+      else toast(`${channelName(ch)}: ${now.message || ACCOUNT_TEXT[now.state] || 'вход не выполнен'}`, 'err', 8000);
     }
   }
 
@@ -432,15 +480,15 @@
   function pollStatus() {
     clearTimeout(st.statusPoll);
     if (!active) return;
-    const busy = ['youtube', 'tiktok'].some(p => st.status?.[p]?.command);
+    const busy = CHANNELS.some(ch => st.status?.[ch]?.command);
     st.statusPoll = setTimeout(async () => { await loadStatus(); pollStatus(); }, busy ? 2000 : 6000);
   }
 
-  async function runCommand(platform, kind) {
-    if (kind === 'logout' && !window.confirm(`Выйти из ${SITE[platform]}? Сессия будет удалена с компьютера, для публикации понадобится войти снова.`)) return;
+  async function runCommand(ch, kind) {
+    if (kind === 'logout' && !window.confirm(`Выйти из ${channelName(ch)}? Сессия будет удалена с компьютера, для публикации понадобится войти снова.`)) return;
     try {
-      st.status = await api(`/api/publish/${platform}/${kind}`, { method: 'POST', body: {} });
-      if (kind === 'login') toast(`На компьютере откроется окно ${SITE[platform]}: войдите и закройте его`, 'ok', 9000);
+      st.status = await api(`/api/publish/${ch}/${kind}`, { method: 'POST', body: {} });
+      if (kind === 'login') toast(`На компьютере откроется окно ${SITE[platformOf(ch)]}: войдите в аккаунт ${number(ch)} и закройте окно`, 'ok', 9000);
     } catch (error) { toast(error.message, 'err', 8000); }
     render();
     pollStatus();
@@ -460,11 +508,12 @@
   }
 
   function announce(before, after) {
-    for (const [platform, target] of Object.entries(after.targets || {})) {
-      const was = before?.targets?.[platform]?.status;
+    for (const [ch, target] of Object.entries(after.targets || {})) {
+      const was = before?.targets?.[ch]?.status;
       if (was === target.status) continue;
-      if (target.status === 'done') toast(`${LABEL[platform]}: опубликовано`, 'ok', 6000);
-      if (target.status === 'error') { toast(target.message || `${LABEL[platform]}: ошибка`, 'err', 10000); loadStatus(); }
+      const name = CHANNELS.includes(ch) ? channelName(ch) : ch;
+      if (target.status === 'done') toast(`${name}: опубликовано`, 'ok', 6000);
+      if (target.status === 'error') { toast(target.message || `${name}: ошибка`, 'err', 10000); loadStatus(); }
     }
   }
 
@@ -487,30 +536,47 @@
     }, 2000);
   }
 
+  function targetBody(ch) {
+    const box = card(ch);
+    if (platformOf(ch) === 'youtube') {
+      return { enabled: true, title: field(ch, 'title').value.trim(), description: field(ch, 'description').value.trim(),
+        privacy: box.querySelector('[data-opt="privacy"]').value, madeForKids: box.querySelector('[data-opt="kids"]').checked, trim: !!st.trim[ch] };
+    }
+    return { enabled: true, caption: field(ch, 'caption').value.trim(), privacy: box.querySelector('[data-opt="privacy"]').value,
+      aigc: box.querySelector('[data-opt="aigc"]').checked };
+  }
+
+  /** Аккаунты с одним и тем же роликом уходят одним заданием; русское и английское видео — двумя. */
   async function startPublish() {
-    const src = currentSource();
-    if (!src || st.busy || blockers(src).length) return;
-    st.busy = true; renderHint(src);
+    if (st.busy || blockers().length) return;
+    const groups = new Map();
+    for (const ch of CHANNELS.filter(enabled)) {
+      const src = sourceFor(ch);
+      if (!src) return;
+      if (!groups.has(src.key)) groups.set(src.key, { src, channels: [] });
+      groups.get(src.key).channels.push(ch);
+    }
+    st.busy = true; renderHint();
+    const created = [];
     try {
-      let source;
-      if (src.kind === 'build') source = { exportId: src.exportId };
-      else {
-        if (!st.upload || st.upload.file !== st.file) st.upload = { file: st.file, meta: await uploadFile(st.file) };
-        source = { uploadId: st.upload.meta.id };
+      for (const { src, channels } of groups.values()) {
+        let source;
+        if (src.kind === 'build') source = { exportId: src.exportId };
+        else {
+          if (!st.upload || st.upload.file !== st.file) st.upload = { file: st.file, meta: await uploadFile(st.file) };
+          source = { uploadId: st.upload.meta.id };
+        }
+        const targets = Object.fromEntries(channels.map(ch => [ch, targetBody(ch)]));
+        const first = channels.map(ch => targets[ch]).find(t => t.title);
+        const title = (first?.title || (S.story?.title || '')).slice(0, 100);
+        const job = await api(`/api/stories/${S.story.id}/publish`, { method: 'POST', body: {
+          part: part(), source, title, confirm: confirmMode(), targets } });
+        created.push(job);
+        if (src.kind === 'file') st.upload = null; // файл передан заданию
+        st.jobs = [job, ...st.jobs.filter(j => j.id !== job.id)];
+        renderJobs();
       }
-      const title = el('pubTitle').value.trim();
-      const description = el('pubDescription').value.trim();
-      const body = {
-        part: part(), source, title, description, confirm: confirmMode(),
-        youtube: { enabled: el('pubYt').checked, privacy: el('pubYtPrivacy').value, madeForKids: el('pubYtKids').checked, trim: st.trim },
-        tiktok: { enabled: el('pubTt').checked, privacy: el('pubTtPrivacy').value, aigc: el('pubTtAigc').checked,
-          caption: [title, description].filter(Boolean).join('\n\n') },
-      };
-      const job = await api(`/api/stories/${S.story.id}/publish`, { method: 'POST', body });
-      if (src.kind === 'file') st.upload = null; // файл передан заданию
-      st.jobs = [job, ...st.jobs.filter(j => j.id !== job.id)];
-      toast(agentReady() ? 'Публикация передана компьютеру — на ПК откроется окно браузера' : 'Публикация ждёт компьютер: запустите агента', 'ok', 7000);
-      renderJobs();
+      toast(agentReady() ? `Публикация передана компьютеру${created.length > 1 ? ` (заданий: ${created.length})` : ''} — на ПК откроется окно браузера` : 'Публикация ждёт компьютер: запустите агента', 'ok', 7000);
       watch();
     } catch (error) {
       toast(error.message, 'err', 9000);
@@ -530,30 +596,29 @@
     } catch (error) { toast(error.message, 'err', 8000); }
   }
 
-  function saveDraft() {
-    try { localStorage.setItem(draftKey(), JSON.stringify({ title: el('pubTitle').value, description: el('pubDescription').value })); }
-    catch { /* хранилище недоступно */ }
-  }
-
   // --- события ----------------------------------------------------------------------
   panel.addEventListener('change', event => {
     const t = event.target;
     if (t.id === 'pubFile') { const file = t.files?.[0]; t.value = ''; pickFile(file); return; }
-    if (t.name === 'pubSource') { st.source = t.value; st.trim = false; if (t.value === 'file' && !st.file) el('pubFile').click(); }
-    if (t.id === 'pubTrim') st.trim = t.checked;
-    if (['pubYt', 'pubTt', 'pubYtKids', 'pubTtAigc'].includes(t.id)) { prefs[t.id] = t.checked; savePrefs(); }
-    if (t.id === 'pubYtPrivacy' || t.id === 'pubTtPrivacy') { prefs[t.id] = t.value; savePrefs(); }
+    if (t.name === 'pubSource') { st.source = t.value; st.picked = true; st.trim = {}; if (t.value === 'file' && !st.file) el('pubFile').click(); }
+    if (t.dataset.trimCheck) st.trim[t.dataset.trimCheck] = t.checked;
+    const ch = t.closest('.pub-platform')?.dataset.channel, opt = t.dataset.opt;
+    if (ch && opt) {
+      prefs[`${opt}:${ch}`] = t.type === 'checkbox' ? t.checked : t.value;
+      if (opt === 'lang') st.trim[ch] = false; // другой ролик — заново согласиться на обрезку
+      savePrefs();
+    }
     render();
   });
   panel.addEventListener('input', event => {
-    if (event.target.id === 'pubTitle' || event.target.id === 'pubDescription') { saveDraft(); renderHint(); }
+    if (event.target.dataset.text) { saveDraft(); renderHint(); }
   });
   panel.addEventListener('click', event => {
     const b = event.target.closest('button');
     if (!b || b.disabled) return;
     if (b.id === 'pubPick') el('pubFile').click();
     else if (b.id === 'pubStart') startPublish();
-    else if (b.dataset.cmd) runCommand(b.dataset.platform, b.dataset.cmd);
+    else if (b.dataset.cmd) runCommand(b.dataset.channel, b.dataset.cmd);
     else if (b.dataset.confirm) { prefs.confirm = b.dataset.confirm; savePrefs(); render(); }
     else if (b.dataset.retry) jobAction(b.dataset.retry, 'retry');
     else if (b.dataset.cancel) jobAction(b.dataset.cancel, 'cancel');
@@ -569,9 +634,10 @@
   }
   window.addEventListener('studio-context', sync);
   window.addEventListener('export-status', () => { if (S.story) render(); });
+  window.addEventListener('speech-languages', () => { if (S.story) render(); });
   document.querySelector('#animPart')?.addEventListener('change', () => setTimeout(sync, 0));
 
-  /** Шаг отмечается галочкой, если хотя бы одна площадка приняла эту часть. */
+  /** Шаг отмечается галочкой, если хотя бы один аккаунт принял эту часть. */
   window.publishDone = () => st.jobs.some(job => Object.values(job.targets || {}).some(t => t.status === 'done'));
-  window.publishState = () => ({ ...st, source: currentSource() });
+  window.publishState = () => ({ ...st, sources: Object.fromEntries(CHANNELS.map(ch => [ch, sourceFor(ch)])) });
 })();

@@ -322,7 +322,8 @@ def post_route(api, h, path, data):
                 number(value.get('size', 26), 14, 48)
                 number(value.get('bottom', 65), 20, 200)
                 number(value.get('boxOpacity', .85), 0, 1)
-                for cue in value.get('cues', []):
+                # Строки английских субтитров (cuesEn) хранятся рядом с русскими: оформление общее.
+                for cue in [*value.get('cues', []), *(value.get('cuesEn') or [])]:
                     number(cue['start'], 0, 10000)
                     number(cue['end'], cue['start'] + .001, 10000)
                     if not isinstance(cue['text'], str):
