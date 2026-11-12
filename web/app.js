@@ -2087,6 +2087,7 @@ $('#btnSaveAnimSource').onclick = async () => {
 };
 $('.tab[data-tab="settings"]').addEventListener('input', (event) => {
   if (event.target.id === 'promptFilter' || event.target.id === 'setAdvanced') return;
+  if (event.target.closest('#warmupCard')) return;   // прогрев TikTok сохраняется сам
   if (!S.settingsFilled) return;   // автозаполнение до заполнения формы не считается изменением
   S.settingsDirty = true; $('#settingsStatus').textContent = 'Есть несохранённые изменения';
 });
