@@ -91,12 +91,13 @@
     </section>
     <div class="pub-grid" id="pubChannels">${CHANNELS.map(channelCard).join('')}</div>
     <div class="pub-confirm">
-      <span>Кнопку «Опубликовать» на сайте нажимает:</span>
+      <span id="pubConfirmLabel">Кнопку «Опубликовать» на сайте нажимает:</span>
       <div class="segmented" id="pubConfirm" role="radiogroup" aria-label="Кто подтверждает публикацию">
         <button type="button" role="radio" data-confirm="auto">Агент сам</button>
         <button type="button" role="radio" data-confirm="manual">Я — в окне на ПК</button>
       </div>
       <small class="muted tiny" id="pubConfirmHint"></small>
+      <small class="muted tiny" id="pubConfirmServer" hidden></small>
     </div>
     <div class="pub-actions">
       <button class="btn btn-primary" type="button" id="pubStart">Опубликовать</button>
@@ -396,12 +397,27 @@
       </div>`;
   }
 
+  /* Кто нажимает «Опубликовать». Выбор относится только к аккаунтам «на ПК»: у браузера сервера
+     никого нет, там публикация всегда автоматическая. */
   function renderConfirm() {
     const mode = confirmMode();
+    const on = CHANNELS.filter(enabled);
+    const pc = on.filter(ch => whereOf(ch) === 'pc'), server = on.filter(ch => whereOf(ch) === 'server');
+    const names = list => list.map(channelName).join(', ');
+    const onlyServer = server.length > 0 && !pc.length;
+    el('pubConfirm').hidden = onlyServer;
     el('pubConfirm').querySelectorAll('button').forEach(b => b.setAttribute('aria-checked', String(b.dataset.confirm === mode)));
+    el('pubConfirmLabel').textContent = onlyServer ? 'Кнопку «Опубликовать» на сайте нажимает браузер сервера.'
+      : server.length ? `Кнопку «Опубликовать» для аккаунтов на ПК (${names(pc)}) нажимает:` : 'Кнопку «Опубликовать» на сайте нажимает:';
+    el('pubConfirmHint').hidden = onlyServer;
     el('pubConfirmHint').textContent = mode === 'manual'
-      ? 'Агент загрузит ролик и заполнит форму, а последнюю кнопку нажмёте вы в окне браузера на ПК (ждём до 30 минут).'
-      : 'Агент сам загрузит ролик, заполнит форму и нажмёт «Опубликовать». Окно браузера на ПК при этом будет видно.';
+      ? 'Агент на ПК загрузит ролик и заполнит форму, а последнюю кнопку нажмёте вы в окне браузера на ПК (ждём до 30 минут).'
+      : 'Агент на ПК сам загрузит ролик, заполнит форму и нажмёт «Опубликовать». Окно браузера на ПК при этом будет видно.';
+    const note = el('pubConfirmServer');
+    note.hidden = !server.length;
+    note.textContent = server.length
+      ? `${onlyServer ? 'Все отмеченные аккаунты' : names(server)} — на сервере: браузер сервера сам загрузит ролик, заполнит форму и нажмёт «Опубликовать», без окна и без вашего участия; ПК для этого не нужен. Режима «Я — в окне» на сервере нет; если сайт покажет капчу или TikTok найдёт замечания, публикация остановится с подсказкой опубликовать с ПК.`
+      : '';
   }
 
   function blockers() {
