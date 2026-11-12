@@ -19,6 +19,7 @@ import base64
 import difflib
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -52,6 +53,8 @@ SITES = {
         'account': H + 'www.tiktok.com/passport/web/account/info/',
         'loginMarks': ['/login'],
         'consentMarks': [],
+        # Прогрев: лента рекомендаций, как у обычного зрителя.
+        'feed': H + 'www.tiktok.com/foryou',
     },
 }
 SELECTORS = {
@@ -134,6 +137,19 @@ SELECTORS = {
                     'div:text-matches("(Your video (has been|is being) (posted|uploaded|published))|(Видео опубликовано)", "i")'],
         'successUrl': ['/tiktokstudio/content'],
         'link': ['a[href*="/video/"]'],
+        # Прогрев (лента «Для вас»). [data-warmup-item] — карточка ролика, который сейчас на экране:
+        # агент помечает её сам. В режиме просмотра одного ролика кнопки на странице одни.
+        'warmupLoggedOut': ['[data-e2e="top-login-button"]', '#header-login-button', 'button:has-text("Log in")',
+                            'button:has-text("Войти")'],
+        'warmupLike': ['[data-warmup-item] [data-e2e="like-icon"]', '[data-warmup-item] [data-e2e="browse-like-icon"]',
+                       '[data-e2e="browse-like-icon"]', '[data-warmup-item] button[aria-label*="like" i]'],
+        'warmupCommentOpen': ['[data-warmup-item] [data-e2e="comment-icon"]', '[data-e2e="browse-comment-icon"]',
+                              '[data-warmup-item] button[aria-label*="comment" i]'],
+        'warmupCommentInput': ['[data-e2e="comment-input"] [contenteditable="true"]', '[data-e2e="comment-text"] [contenteditable="true"]',
+                               'div[contenteditable="true"][role="textbox"]', '.public-DraftEditor-content[contenteditable="true"]'],
+        'warmupCommentPost': ['[data-e2e="comment-post"]', 'div[role="button"][data-e2e="comment-post"]',
+                              'button:has-text("Post")', 'button:has-text("Опубликовать")'],
+        'warmupNext': ['[data-e2e="arrow-right"]', 'button[aria-label*="next video" i]', 'button[aria-label*="следующ" i]'],
     },
 }
 YT_PRIVACY = {'private': 'PRIVATE', 'unlisted': 'UNLISTED', 'public': 'PUBLIC'}
@@ -235,6 +251,7 @@ class Reporter:
         self.api, self.path, self.every = api, path, every
         self.state = {'message': '', 'progress': None}
         self.cancelled = False
+        self.reason = ''  # почему сервер просит остановиться (прогрев: «время вышло», «ждёт публикация»…)
         self.closed = threading.Event()
         self.lock = threading.Lock()
         self.thread = threading.Thread(target=self.loop, daemon=True)
@@ -253,10 +270,16 @@ class Reporter:
         if message:
             say(message)
 
+    def update(self, **fields):
+        """Дополнительные поля отчёта (статистика прогрева, ссылка на текущий ролик)."""
+        with self.lock:
+            self.state.update(fields)
+
     def ping(self):
         try:
             reply = self.api.json('POST', self.path, self.body(), timeout=20)
             if reply.get('cancel'):
+                self.reason = str(reply.get('reason') or '')
                 self.cancelled = True
         except urllib.error.HTTPError as error:
             if error.code == 404:
@@ -1441,10 +1464,306 @@ def command(api, task, config):
 
 
 def handle(api, task, config):
-    """Точка входа для render_agent.py: задача из heartbeat (publish / login / check / logout)."""
+    """Точка входа для render_agent.py: задача из heartbeat (publish / login / check / logout / warmup)."""
     if task.get('kind') == 'publish':
         return publish(api, task, config)
+    if task.get('kind') == 'warmup':
+        return warmup(api, task, config)
     if task.get('kind') in ('login', 'check', 'logout') and task.get('platform') in NAMES:
         return command(api, task, config)
     say(f'Неизвестная задача публикации: {task.get("kind")}')
     return None
+
+
+# --------------------------------------------------------------------------- #
+# Прогрев TikTok: лента «Для вас» глазами обычного зрителя
+# --------------------------------------------------------------------------- #
+WATCH_KINDS = ('skip', 'half', 'full', 'halfPlus')
+WATCH_NAMES = {'skip': 'пропуск', 'half': 'до середины', 'full': 'целиком', 'halfPlus': 'дальше середины'}
+DEFAULT_RULES = {'skip': 30, 'half': 25, 'full': 25, 'halfPlus': 20, 'like': 40, 'comment': 15}
+UNKNOWN_DURATION = 15.0  # если плеер не сообщил длину ролика
+
+
+def plan_watch(duration, rules=None, rng=random, max_watch=240):
+    """Сколько смотреть ролик и что с ним сделать. Всё случайно, но по-человечески:
+
+    пропуск — 1–2,5 с; «до середины» — около 50 %; «целиком» — до конца и чуть больше;
+    «дальше середины» — половина плюс случайная часть второй половины. Лайк и комментарий
+    бывают только у роликов, досмотренных дальше середины: лайк — после середины, комментарий
+    (он всегда с лайком) — через пару секунд после лайка."""
+    rules = {**DEFAULT_RULES, **(rules or {})}
+    if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not 1 <= duration <= 3600:
+        duration = UNKNOWN_DURATION
+    weights = [max(0.0, float(rules.get(kind) or 0)) for kind in WATCH_KINDS]
+    kind = rng.choices(WATCH_KINDS, weights=weights)[0] if sum(weights) else 'full'
+    if kind == 'skip':
+        seconds = min(duration, rng.uniform(1.0, 2.5))
+    elif kind == 'half':
+        seconds = duration * rng.uniform(0.47, 0.53)
+    elif kind == 'full':
+        seconds = duration + rng.uniform(0.3, 1.2)
+    else:
+        seconds = duration * (0.5 + rng.uniform(0.05, 0.5))
+    seconds = min(seconds, float(max_watch))
+    plan = {'kind': kind, 'duration': round(duration, 2), 'seconds': round(seconds, 2), 'like': False, 'comment': False,
+            'likeAt': None, 'commentAt': None}
+    half = duration / 2
+    if kind in ('full', 'halfPlus') and seconds > half + 1:
+        roll = rng.uniform(0, 100)
+        comment = roll < rules['comment']
+        like = comment or roll < rules['comment'] + rules['like']
+        if like:
+            plan['like'] = True
+            plan['likeAt'] = round(rng.uniform(half + 0.3, max(half + 0.5, seconds - (3.5 if comment else 0.6))), 2)
+        if comment:
+            plan['comment'] = True
+            plan['commentAt'] = round(min(seconds - 0.2, plan['likeAt'] + rng.uniform(1.0, 3.0)), 2)
+    return plan
+
+
+# Ролик на экране: больше всего видимой площади. Его карточку помечаем [data-warmup-item],
+# ссылку берём из адреса страницы (просмотр одного ролика) или из карточки в ленте.
+CURRENT_JS = r"""() => {
+  const vh = innerHeight, vw = innerWidth;
+  let best = null, area = 0;
+  for (const v of document.querySelectorAll('video')) {
+    const r = v.getBoundingClientRect();
+    const a = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0)) * Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+    if (a > area) { best = v; area = a; }
+  }
+  document.querySelectorAll('[data-warmup-item]').forEach(el => el.removeAttribute('data-warmup-item'));
+  if (!best) return null;
+  const card = best.closest('article, [data-e2e="recommend-list-item-container"], [data-e2e="feed-video"], [class*="DivItemContainer"]')
+    || best.parentElement?.parentElement?.parentElement || best.parentElement;
+  card.setAttribute('data-warmup-item', '');
+  const clean = h => { const u = new URL(h, location.href); return u.origin + u.pathname; };
+  let url = /^\/@[^/]+\/video\/\d+/.test(location.pathname) ? clean(location.href) : '';
+  if (!url) {
+    const link = card.querySelector('a[href*="/video/"]');
+    if (link) url = clean(link.getAttribute('href'));
+  }
+  if (!url) {
+    // Плеер TikTok: id="xgwrapper-<n>-<id ролика>", автор — ссылка на профиль /@ник.
+    const wrap = card.querySelector('[id^="xgwrapper-"]');
+    const id = wrap && (wrap.id.match(/(\d{8,})$/) || [])[1];
+    const author = card.querySelector('[data-e2e="video-author-uniqueid"], a[href^="/@"]');
+    const name = author && ((author.getAttribute('href') || '').match(/^\/@([^/?]+)/) || [null, (author.textContent || '').trim()])[1];
+    if (id && name) url = location.origin + '/@' + name.replace(/^@/, '') + '/video/' + id;
+  }
+  return {url, key: url || best.currentSrc || best.src || '', duration: isFinite(best.duration) ? best.duration : 0,
+          ready: best.readyState, paused: best.paused, time: best.currentTime};
+}"""
+PLAY_JS = """() => { const v = [...document.querySelectorAll('[data-warmup-item] video')][0]; if (!v || !v.paused) return;
+  v.play().catch(() => { v.muted = true; v.play().catch(() => {}); }); }"""
+SCROLL_NEXT_JS = """() => { const cards = [...document.querySelectorAll('video')];
+  const current = document.querySelector('[data-warmup-item] video'); const i = cards.indexOf(current);
+  const next = cards[i + 1]; if (!next) return false; next.scrollIntoView({behavior: 'smooth', block: 'center'}); return true; }"""
+LIKED_JS = """el => { const b = el.closest('button, [role="button"]') || el;
+  const v = b.getAttribute('aria-pressed') ?? el.getAttribute('aria-pressed'); return v === null ? null : v === 'true'; }"""
+
+
+def current_video(run, wait=4.0):
+    """Ролик на экране: {url, key, duration, …}; ждём, пока плеер узнает длительность."""
+    end = time.time() + wait
+    info = None
+    while True:
+        run.check()
+        try:
+            info = run.page.evaluate(CURRENT_JS)
+        except Exception:  # noqa: BLE001 — страница перерисовывается
+            info = None
+        if (info and info.get('duration')) or time.time() > end:
+            return info
+        time.sleep(0.3)
+
+
+def warmup_like(run):
+    """Лайк ролику на экране. Уже лайкнутый не трогаем — повторный клик снял бы лайк."""
+    item = run.find('warmupLike')
+    if not item:
+        return False
+    try:
+        if item.evaluate(LIKED_JS) is True:
+            return False
+        run.tap(item)
+        time.sleep(0.4)
+        return item.evaluate(LIKED_JS) is not False
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def warmup_comment(run, text):
+    """Комментарий — ссылка на текущее видео. Если поле комментариев закрыто — открываем его."""
+    field = run.find('warmupCommentInput')
+    if not field:
+        opener = run.find('warmupCommentOpen')
+        if not opener:
+            return False
+        run.tap(opener)
+        end = time.time() + 8
+        while not field and time.time() < end:
+            run.check()
+            time.sleep(0.4)
+            field = run.find('warmupCommentInput')
+    if not field:
+        return False
+    run.type_into(field, text)
+    run.sleep(random.uniform(0.6, 1.4))
+    post = run.find('warmupCommentPost')
+    if post and enabled(post):
+        run.tap(post)
+    else:
+        run.page.keyboard.press('Enter')
+    end = time.time() + 6
+    while time.time() < end:
+        run.check()
+        try:
+            if text not in (field.inner_text(timeout=1000) or ''):
+                return True
+        except Exception:  # noqa: BLE001 — поле исчезло: комментарий отправлен
+            return True
+        time.sleep(0.4)
+    return False
+
+
+def next_video(run, key, seen=()):
+    """Следующий ролик: стрелка вниз, кнопка «следующий», прокрутка карточки, колесо мыши.
+    Засчитывается только новый ролик: вернуться к уже просмотренному (лента дёрнулась назад) — не успех."""
+    seen = set(seen) | {key}
+    try:
+        run.page.evaluate('() => document.activeElement && document.activeElement.blur()')
+    except Exception:  # noqa: BLE001
+        pass
+    steps = [lambda: run.page.keyboard.press('ArrowDown'),
+             lambda: run.tap(run.find('warmupNext')) if run.find('warmupNext') else None,
+             lambda: run.page.evaluate(SCROLL_NEXT_JS),
+             lambda: run.page.mouse.wheel(0, 900)]
+    for step in steps * 2:  # два круга: лента могла «дёрнуться» назад
+        try:
+            step()
+        except Cancelled:
+            raise
+        except Exception:  # noqa: BLE001 — пробуем следующий способ
+            continue
+        end = time.time() + 3
+        while time.time() < end:
+            run.check()
+            time.sleep(0.3)
+            info = current_video(run, wait=0)
+            if info and info.get('key') and info['key'] not in seen:
+                return True
+    raise Fail('Лента TikTok не листается — сайт поменял вёрстку (селекторы warmup* в selectors.json)')
+
+
+def open_feed(run, config):
+    run.goto(config.get('warmupFeed') or run.site['feed'])
+    run.sleep(2)
+    run.guard()
+    name = tiktok_name(run)
+    if not name and run.find('warmupLoggedOut'):
+        raise LoginNeeded('TikTok: сессия истекла — войдите заново')
+    end = time.time() + 30
+    while not current_video(run, wait=0):
+        run.check()
+        run.guard()
+        if time.time() > end:
+            raise Fail('Лента TikTok не загрузилась за 30 с')
+        time.sleep(0.5)
+    return name
+
+
+def watch(run, plan, stats, deadline, limits, url):
+    """Смотрит ролик по плану; лайк и комментарий — в назначенные секунды. Возвращает фактическое время."""
+    start = time.time()
+    actions = []
+    if plan['like'] and stats['likes'] < limits.get('likes', 60):
+        actions.append((plan['likeAt'], 'like'))
+    if plan['comment'] and url and stats['comments'] < limits.get('comments', 10):
+        actions.append((plan['commentAt'], 'comment'))
+    liked = False
+    for moment, action in actions + [(plan['seconds'], 'end')]:
+        wait = start + moment - time.time()
+        if wait > 0:
+            run.sleep(max(0.0, min(wait, deadline - time.time())))
+        if time.time() >= deadline:
+            break
+        if action == 'like':
+            liked = warmup_like(run)
+            stats['likes'] += int(liked)
+        elif action == 'comment':
+            if warmup_comment(run, url):
+                stats['comments'] += 1
+                # Комментарий всегда вместе с лайком: если лайк не поставили раньше — ставим сейчас.
+                if not liked and stats['likes'] < limits.get('likes', 60):
+                    stats['likes'] += int(warmup_like(run))
+    return time.time() - start
+
+
+def warmup(api, task, config):
+    """Сеанс прогрева: листаем ленту до автоотключения или команды «стоп» с сервера."""
+    sid = task['id']
+    channel = task.get('channel') if task.get('channel') in ('tiktok', 'tiktok2') else 'tiktok'
+    label = NAMES['tiktok'] + (' 2' if channel == 'tiktok2' else '')
+    base = f'/api/agent/warmup/{sid}'
+    reporter = Reporter(api, base + '/progress', 5)
+    rules, limits = task.get('rules') or {}, task.get('limits') or {}
+    deadline = time.time() + float(task.get('seconds') or 1800)
+    stats = {'videos': 0, 'skip': 0, 'half': 0, 'full': 0, 'halfPlus': 0, 'likes': 0, 'comments': 0, 'watchedSeconds': 0.0}
+    failure, reason = None, ''
+    rng = random.Random()
+    seen = set()  # ролики этого сеанса: к ним не возвращаемся
+    say(f'{label}: прогрев на {round((deadline - time.time()) / 60)} мин')
+    try:
+        with Browser('tiktok', config, channel) as browser:
+            run = Run(browser, 'tiktok', reporter)
+            run.say(f'{label}: открываем ленту «Для вас»')
+            open_feed(run, config)
+            while True:
+                if time.time() >= deadline:
+                    reason = 'Время вышло (автоотключение)'
+                    break
+                run.check()
+                run.guard()
+                info = current_video(run) or {}
+                try:
+                    run.page.evaluate(PLAY_JS)
+                except Exception:  # noqa: BLE001
+                    pass
+                plan = plan_watch(info.get('duration'), rules, rng, limits.get('maxWatch', 240))
+                url = info.get('url') or ''
+                seen.add(info.get('key'))
+                likes, comments = stats['likes'], stats['comments']
+                reporter.update(stats=dict(stats), url=url)
+                run.say(f'{label}: ролик {stats["videos"] + 1} — {WATCH_NAMES[plan["kind"]]} ({plan["seconds"]:.0f} с из {plan["duration"]:.0f})')
+                watched = watch(run, plan, stats, deadline, limits, url)
+                stats['videos'] += 1
+                stats[plan['kind']] += 1
+                stats['watchedSeconds'] = round(stats['watchedSeconds'] + watched, 1)
+                done = [text for text, flag in (('лайк', stats['likes'] > likes), ('комментарий', stats['comments'] > comments)) if flag]
+                if done:
+                    say(f'{label}: {" и ".join(done)} — {url}')
+                reporter.update(stats=dict(stats), url=url)
+                if time.time() >= deadline:
+                    continue
+                run.sleep(rng.uniform(0.4, 1.8))  # человек не листает мгновенно
+                next_video(run, info.get('key'), seen)
+    except Cancelled:
+        reason = reporter.reason or 'Остановлено'
+    except LoginNeeded as error:
+        failure = {'reason': 'login', 'message': str(error)}
+    except Fail as error:
+        failure = {'reason': error.reason, 'message': str(error)}
+    except Exception as error:  # noqa: BLE001 — любая ошибка должна дойти до приложения
+        traceback.print_exc()
+        text = str(error).strip().splitlines()[0][:300] if str(error).strip() else type(error).__name__
+        failure = {'reason': '', 'message': f'Ошибка агента: {text}'}
+    finally:
+        reporter.close()
+    summary = f'роликов {stats["videos"]}, лайков {stats["likes"]}, комментариев {stats["comments"]}'
+    if failure:
+        say(f'{label}: прогрев прерван — {failure["message"]} ({summary})')
+        reporter.post(base + '/fail', {**failure, 'stats': stats})
+    else:
+        say(f'{label}: прогрев закончен — {reason}; {summary}')
+        reporter.post(base + '/done', {'reason': reason, 'stats': stats})
+    return stats, failure
