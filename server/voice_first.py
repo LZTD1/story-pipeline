@@ -148,42 +148,84 @@ def script_changed(api, sid, part, draft):
 
 
 def snapshot(api, sid, part):
+    """Тайминги для анимации под озвучку. Если отмечены оба языка, длительность каждой реплики —
+    среднее русской и английской озвучки; если один — его озвучка. Каждый язык затем получает
+    свою карту времени (attach), поэтому ролик подстраивается под голос любого языка."""
     state = settings(api, sid)
-    draft = state.get('speechDrafts', {}).get(str(part), {})
-    if not draft.get('cues'):
-        raise ValueError('Сначала подготовьте и озвучьте реплики')
-    pairs = voiced(draft)
-    if not pairs:
-        raise ValueError('Сначала озвучьте все актуальные реплики выбранной части')
-    cues, elapsed, tracks = [], 0.0, []
-    for cue, track in pairs:
-        row = api.store.one('SELECT id FROM voicetracks WHERE id=? AND story_id=? AND part=? AND voice_id=? AND raw=? AND ok=1',
-                            (track['id'], sid, part, track['voice'], track['text']))
-        if not row:
-            raise ValueError('Аудиодорожка не найдена. Повторите озвучку')
-        end = elapsed + track['duration']
-        # В анимацию и субтитры идёт текст реплики, а не транскрипция для голоса.
-        cues.append(dict(key=cue['key'], text=cue['text'], start=round(elapsed, 6), end=round(end, 6)))
-        tracks.append(dict(track, key=cue['key']))
+    langs = languages(state)
+    voiced_langs = {}
+    for lang in langs:
+        draft = state.get('speechDrafts', {}).get(dkey(part, lang), {})
+        label = '' if langs == ['ru'] else f' ({LANG_NAMES[lang]} реплики)'
+        if not draft.get('cues'):
+            raise ValueError('Сначала подготовьте и озвучьте реплики' + label)
+        pairs = voiced(draft)
+        if not pairs:
+            raise ValueError('Сначала озвучьте все актуальные реплики выбранной части' + label)
+        for cue, track in pairs:
+            row = api.store.one('SELECT id FROM voicetracks WHERE id=? AND story_id=? AND part=? AND voice_id=? AND raw=? AND ok=1',
+                                (track['id'], sid, part, track['voice'], track['text']))
+            if not row:
+                raise ValueError('Аудиодорожка не найдена. Повторите озвучку' + label)
+        voiced_langs[lang] = (draft, pairs)
+    keys = [cue['key'] for cue, _ in voiced_langs[langs[0]][1]]
+    if any([cue['key'] for cue, _ in item[1]] != keys for item in voiced_langs.values()):
+        raise ValueError('Английские реплики не совпадают с русскими. Откройте вкладку English на шаге «Озвучка» — '
+                         'перевод подстроится под русские реплики — и озвучьте изменённые')
+    # Текст реплик анимации — русский (на нём написан сценарий); английский идёт в субтитры английского ролика.
+    ru = {c['key']: c for c in state.get('speechDrafts', {}).get(dkey(part, 'ru'), {}).get('cues', [])}
+    cues, elapsed = [], 0.0
+    for index, key in enumerate(keys):
+        length = sum(float(item[1][index][1]['duration']) for item in voiced_langs.values()) / len(voiced_langs)
+        first = voiced_langs[langs[0]][1][index][0]
+        text = (ru.get(key) or {}).get('text') or first['text']
+        end = elapsed + length
+        cues.append(dict(key=key, text=text, start=round(elapsed, 6), end=round(end, 6)))
         elapsed = end + GAP
-    return dict(cues=cues, tracks=tracks, duration=round(elapsed + TAIL, 6), fingerprint=fingerprint(draft))
+    voices = {lang: {'fingerprint': fingerprint(draft),
+                     'cues': [dict(key=cue['key'], text=cue['text'], **({'speech': cue['speech']} if speech_text(cue) != cue['text'] else {}))
+                              for cue, _ in pairs],
+                     'tracks': [dict(track, key=cue['key']) for cue, track in pairs]}
+              for lang, (draft, pairs) in voiced_langs.items()}
+    mark = voices[langs[0]]['fingerprint'] if len(langs) == 1 else hashlib.sha256(
+        '|'.join(f'{lang}:{voices[lang]["fingerprint"]}' for lang in langs).encode()).hexdigest()
+    return dict(cues=cues, tracks=voices[langs[0]]['tracks'], duration=round(elapsed + TAIL, 6), fingerprint=mark,
+                languages=langs, voices=voices)
 
 
 def attach(api, sid, aid, snapshot):
-    """Copy audio bytes to the new animation; later draft edits cannot alter it."""
+    """Copy audio bytes to the new animation; later draft edits cannot alter it.
+
+    Каждый язык снимка получает свою копию звука, назначения голосов и — если ролик собран под
+    среднюю длительность двух языков — свою карту времени (сцены растягиваются под этот голос)."""
     state = settings(api, sid)
-    assign = {}
-    for track in snapshot['tracks']:
-        row = api.store.one('SELECT * FROM voicetracks WHERE id=? AND story_id=?', (track['id'], sid))
-        audio = api.store.one('SELECT audio FROM voice_audio WHERE track_id=?', (row['id'],))
-        if not audio:
-            raise ValueError('Аудио снимка не найдено')
-        cur = api.store.x('INSERT INTO voicetracks(story_id,part,anim_id,cue_key,voice_id,model,stressed,raw,bytes,ok,created_at,lang) VALUES (?,?,?,?,?,?,?,?,?,1,?,\'ru\')',
-                          (sid, row['part'], aid, track['key'], row['voice_id'], row['model'], row['stressed'], row['raw'], row['bytes'], api.now()))
-        api.store.x('INSERT INTO voice_audio(track_id,audio) VALUES (?,?)', (cur.lastrowid, audio['audio']))
-        assign[track['key']] = track['voice']
-    state.setdefault('voiceAssignments', {})[str(aid)] = assign
-    state.setdefault('speechSnapshots', {})[str(aid)] = snapshot['fingerprint']
+    voices = snapshot.get('voices') or {'ru': {'tracks': snapshot['tracks'], 'fingerprint': snapshot['fingerprint']}}
+    base = snapshot['cues']
+    for lang, item in voices.items():
+        key = dkey(aid, lang)
+        assign, pairs = {}, []
+        texts = {c['key']: c for c in item.get('cues') or []}
+        for track in item['tracks']:
+            row = api.store.one('SELECT * FROM voicetracks WHERE id=? AND story_id=?', (track['id'], sid))
+            audio = api.store.one('SELECT audio FROM voice_audio WHERE track_id=?', (row['id'],))
+            if not audio:
+                raise ValueError('Аудио снимка не найдено')
+            cur = api.store.x('INSERT INTO voicetracks(story_id,part,anim_id,cue_key,voice_id,model,stressed,raw,bytes,ok,created_at,lang) VALUES (?,?,?,?,?,?,?,?,?,1,?,?)',
+                              (sid, row['part'], aid, track['key'], row['voice_id'], row['model'], row['stressed'], row['raw'], row['bytes'], api.now(), lang))
+            api.store.x('INSERT INTO voice_audio(track_id,audio) VALUES (?,?)', (cur.lastrowid, audio['audio']))
+            assign[track['key']] = track['voice']
+            pairs.append((texts.get(track['key']) or {'key': track['key'], 'text': next((c['text'] for c in base if c['key'] == track['key']), '')}, track))
+        state.setdefault('voiceAssignments', {})[key] = assign
+        state.setdefault('speechSnapshots', {})[key] = item['fingerprint']
+        if lang != 'ru' and texts:
+            # Субтитры и реплики английского ролика — английский текст.
+            state.setdefault('cueTexts', {})[key] = {k: c['text'] for k, c in texts.items()}
+            speech = {k: c['speech'] for k, c in texts.items() if c.get('speech')}
+            if speech:
+                state.setdefault('cueSpeech', {})[key] = speech
+        plan = timeline(base, snapshot['duration'], pairs, [[i] for i in range(len(pairs))]) if len(pairs) == len(base) else None
+        if plan and not identity(base, plan):
+            state.setdefault('speechTimelines', {})[key] = plan
     save(api, sid, state)
 
 

@@ -184,6 +184,81 @@ class BilingualSpeechTests(ServerCase):
         self.assertIn(self.en_voice, [args[1] for args in spoken])
 
 
+class AverageDurationTests(BilingualSpeechTests):
+    """Анимация под озвучку: средняя длительность русской и английской реплики, если отмечены оба языка."""
+
+    def voice_both(self):
+        keys = [c['key'] for c in self.speech('prepare')[1]['draft']['cues']]
+        self.speech('translate', lang='en')
+        for lang, voice in (('ru', self.ru_voice), ('en', self.en_voice)):
+            cues = self.speech('prepare', lang=lang)[1]['draft']['cues']
+            self.assertEqual(self.speech('save', lang=lang, cues=cues, assign={k: voice for k in keys})[0], 200)
+            for key in keys:
+                self.assertEqual(self.speech('tts', lang=lang, key=key, model=app.FISH_MODELS[0])[0], 200)
+        return keys
+
+    def snapshot(self):
+        import voice_first
+        return voice_first.snapshot(app, 1, 1)
+
+    def test_both_languages_use_the_average_and_each_gets_its_own_timeline(self):
+        import voice_first
+        keys = self.voice_both()
+        self.call('/api/stories/1/speech/languages', {'languages': ['ru', 'en']})
+        snap = self.snapshot()
+        self.assertEqual(snap['languages'], ['ru', 'en'])
+        # Русская озвучка — 2 с, английская — 3 с: анимация строится под 2,5 с на реплику.
+        spans = [round(c['end'] - c['start'], 3) for c in snap['cues']]
+        self.assertEqual(spans, [2.5, 2.5])
+        self.assertEqual(snap['cues'][0]['text'], 'Первая реплика истории.')
+        self.assertAlmostEqual(snap['duration'], 2.5 * 2 + 2 * voice_first.GAP + voice_first.TAIL, places=5)
+        cues_js = json.dumps([{k: c[k] for k in ('key', 'start', 'end', 'text')} for c in snap['cues']], ensure_ascii=False)
+        html = f'<script>const CUES = {cues_js}; const DUR = {snap["duration"]};</script>'
+        aid = self.store.x("INSERT INTO animations(story_id,part,version,html,created_at) VALUES (1,1,1,?,'now')", (html,)).lastrowid
+        voice_first.attach(app, 1, aid, snap)
+        story = self.call('/api/stories/1')[1]
+        by_lang = {lang: [t for t in story['voiceTracks'] if t['animId'] == aid and t['lang'] == lang] for lang in ('ru', 'en')}
+        self.assertEqual([len(by_lang['ru']), len(by_lang['en'])], [2, 2])
+        self.assertTrue(all(t['voiceId'] == self.en_voice for t in by_lang['en']))
+        ru_plan, en_plan = story['speechTimelines'][str(aid)], story['speechTimelines'][f'{aid}:en']
+        self.assertEqual([round(c['end'] - c['start'], 3) for c in ru_plan['cues']], [2.0, 2.0])
+        self.assertEqual([round(c['end'] - c['start'], 3) for c in en_plan['cues']], [3.0, 3.0])
+        self.assertTrue(en_plan['cues'][0]['text'].startswith('EN 1: '))
+        self.assertTrue(story['cueTexts'][f'{aid}:en'][keys[0]].startswith('EN 1: '))
+        self.assertEqual(story['speechOutdated'], [])
+        self.assertEqual(story['speechOutdatedByLang'], {'en': []})
+        # Перевод поправили — английская версия ролика устарела и обновится сама после переозвучки.
+        en_cues = self.speech('prepare', lang='en')[1]['draft']['cues']
+        en_cues[0]['text'] = 'A new English line.'
+        self.speech('save', lang='en', cues=en_cues, assign={k: self.en_voice for k in keys})
+        self.assertEqual(self.call('/api/stories/1')[1]['speechOutdatedByLang'], {'en': [aid]})
+        status, reply = self.speech('tts', lang='en', key=keys[0], model=app.FISH_MODELS[0])
+        self.assertEqual(reply['sync']['synced'], [aid])
+        story = self.call('/api/stories/1')[1]
+        self.assertEqual(story['cueTexts'][f'{aid}:en'][keys[0]], 'A new English line.')
+        self.assertEqual(len([t for t in story['voiceTracks'] if t['animId'] == aid and t['lang'] == 'ru']), 2)
+
+    def test_single_language_uses_its_own_durations(self):
+        import voice_first
+        self.voice_both()
+        self.call('/api/stories/1/speech/languages', {'languages': ['en']})
+        snap = self.snapshot()
+        self.assertEqual([round(c['end'] - c['start'], 3) for c in snap['cues']], [3.0, 3.0])
+        self.assertEqual(list(snap['voices']), ['en'])
+        self.call('/api/stories/1/speech/languages', {'languages': ['ru']})
+        snap = self.snapshot()
+        self.assertEqual([round(c['end'] - c['start'], 3) for c in snap['cues']], [2.0, 2.0])
+        # Только русский: снимок такой же, как до мультиязычности.
+        draft = json.loads(self.store.one('SELECT settings_json FROM stories WHERE id=1')['settings_json'])['speechDrafts']['1']
+        self.assertEqual(snap['fingerprint'], voice_first.fingerprint(draft))
+
+    def test_both_languages_must_be_voiced(self):
+        self.speech('prepare')
+        self.call('/api/stories/1/speech/languages', {'languages': ['ru', 'en']})
+        with self.assertRaisesRegex(ValueError, 'реплики'):
+            self.snapshot()
+
+
 class AnimationFirstLanguageTests(ServerCase):
     """«Сначала анимация»: английские тексты, голоса и дорожки ролика хранятся под ключом «id:en»."""
 

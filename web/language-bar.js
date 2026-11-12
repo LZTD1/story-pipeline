@@ -148,7 +148,19 @@
     attempted.add(mark);
     translateAnimation(false);
   });
+  /* Шаг «Анимация» при порядке «Сначала озвучка»: под какую длительность строится ролик. */
+  const timing = document.createElement('p');
+  timing.className = 'lang-timing muted tiny'; timing.hidden = true;
+  document.querySelector('#btnGenAnim')?.after(timing);
+  function renderTiming() {
+    const langs = storyLanguages();
+    timing.hidden = !S.story || S.story.workflowMode !== 'voice-first';
+    timing.textContent = langs.length > 1
+      ? 'Тайминги анимации — среднее русской и английской озвучки каждой реплики. Затем ролик сам подстраивается под голос каждого языка: русское и английское видео идут в темпе своей речи.'
+      : `Тайминги анимации — по ${langs[0] === 'en' ? 'английской' : 'русской'} озвучке.`;
+  }
   for (const name of ['studio-context', 'speech-language-change', 'voice-status', 'speech-translate']) window.addEventListener(name, render);
+  for (const name of ['studio-context', 'speech-languages']) window.addEventListener(name, renderTiming);
   window.speechLanguage = { open, setLanguages, render, translate };
   render();
 })();
