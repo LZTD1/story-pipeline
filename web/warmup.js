@@ -1,0 +1,184 @@
+'use strict';
+/* «Настройки» → «Прогрев TikTok»: агент на ПК листает ленту «Для вас» как обычный зритель.
+   У каждого аккаунта TikTok — выключатель, автоотключение, расписание (1–3 раза в сутки) и правила
+   просмотра. Изменения сохраняются сразу; сеанс идёт на ПК в профиле браузера этого аккаунта. */
+(() => {
+  const card = document.querySelector('#warmupCard');
+  if (!card) return;
+  const CHANNELS = ['tiktok', 'tiktok2'];
+  const STATUS = { queued: 'ждёт ПК', running: 'идёт', done: 'готово', stopped: 'остановлен', error: 'ошибка', missed: 'пропущен' };
+  const RULES = [
+    ['skip', 'Пропустить сразу', 'листает через 1–2,5 с'],
+    ['half', 'До середины', 'около половины ролика'],
+    ['full', 'Целиком', 'до конца и чуть дольше'],
+    ['halfPlus', 'Середина + часть второй половины', 'случайная точка после середины'],
+  ];
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const st = { data: null, channel: localStorage.getItem('warmup-channel') === 'tiktok2' ? 'tiktok2' : 'tiktok', timer: 0, saving: 0 };
+  const clock = s => { s = Math.max(0, Math.round(s)); const m = Math.floor(s / 60); return `${m}:${String(s % 60).padStart(2, '0')}`; };
+  const when = ts => ts ? new Date(ts * 1000).toLocaleString('ru-RU', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  const info = () => st.data?.accounts?.[st.channel];
+
+  card.innerHTML = `
+    <h3>Прогрев TikTok <span class="muted tiny">автопросмотр ленты «Для вас», как у обычного зрителя</span></h3>
+    <div class="warm-top">
+      <div class="segmented" id="warmChannel" role="radiogroup" aria-label="Аккаунт TikTok">
+        ${CHANNELS.map(ch => `<button type="button" role="radio" data-warm-channel="${ch}">TikTok ${ch === 'tiktok2' ? 2 : 1}</button>`).join('')}
+      </div>
+      <span class="warm-agent" id="warmAgent"></span>
+    </div>
+    <div id="warmBody"></div>
+    <p class="muted tiny warm-risk">Прогрев идёт на ПК в профиле браузера этого аккаунта (тот же, что для публикации) — ПК и агент должны быть включены. Публикация важнее: если она ждёт, прогрев уступает ей компьютер. Автоматизация может противоречить правилам TikTok — держите умеренные настройки и длительность.</p>`;
+  const body = card.querySelector('#warmBody');
+
+  function rulesHtml(rules) {
+    return `<details class="warm-rules"><summary>Правила просмотра</summary>
+      <p class="muted tiny">Как часто ролик досматривается так или иначе (доли нормируются, сумма не обязана быть 100 %). Всё случайно для каждого ролика.</p>
+      <div class="warm-grid">${RULES.map(([key, title, hint]) => `<label class="field"><span>${title}, %</span><input type="number" min="0" max="100" step="1" data-rule="${key}" value="${rules[key]}"><small class="muted tiny">${hint}</small></label>`).join('')}</div>
+      <p class="muted tiny">Из роликов, досмотренных дальше середины («Целиком» и «Середина + …»):</p>
+      <div class="warm-grid">
+        <label class="field"><span>Только лайк, %</span><input type="number" min="0" max="100" step="1" data-rule="like" value="${rules.like}"><small class="muted tiny">лайк — после середины ролика</small></label>
+        <label class="field"><span>Комментарий + лайк, %</span><input type="number" min="0" max="100" step="1" data-rule="comment" value="${rules.comment}"><small class="muted tiny">комментарий — ссылка на этот ролик</small></label>
+      </div>
+      <p class="muted tiny">Предохранители на сеанс: не больше ${st.data?.limits?.likes ?? 60} лайков и ${st.data?.limits?.comments ?? 10} комментариев, один ролик — не дольше ${Math.round((st.data?.limits?.maxWatch ?? 240) / 60)} мин.</p>
+    </details>`;
+  }
+
+  function activeHtml(session, config) {
+    if (!session) return '';
+    const now = Date.now() / 1000;
+    const s = session.stats || {};
+    const left = session.status === 'running' && session.until ? Math.max(0, session.until - now) : null;
+    const share = left === null ? 0 : Math.min(100, Math.round((1 - left / Math.max(1, session.duration)) * 100));
+    const link = session.current ? ` · <a href="${esc(session.current)}" target="_blank" rel="noopener">текущий ролик</a>` : '';
+    return `<div class="warm-active" data-state="${esc(session.status)}">
+      <div class="warm-active-top"><b>${session.status === 'running' ? 'Идёт прогрев' : 'Прогрев ждёт компьютер'}</b>
+        <span class="muted tiny">${session.trigger === 'schedule' ? `по расписанию (${esc(session.slot || '')})` : 'запущен вручную'}${left !== null ? ` · до автоотключения ${clock(left)}` : ` · ${Math.round(session.duration / 60)} мин`}</span></div>
+      ${left !== null ? `<span class="pub-bar warm-bar"><i style="width:${share}%"></i></span>` : ''}
+      <span class="tiny">Роликов: <b>${s.videos || 0}</b> (пропущено ${s.skip || 0}, до середины ${s.half || 0}, целиком ${s.full || 0}, дальше середины ${s.halfPlus || 0}) · лайков: <b>${s.likes || 0}</b> · комментариев: <b>${s.comments || 0}</b>${link}</span>
+      <span class="muted tiny">${esc(session.message || '')}</span>
+    </div>`;
+  }
+
+  function historyHtml(sessions) {
+    const done = sessions.filter(s => !['queued', 'running'].includes(s.status));
+    if (!done.length) return '';
+    return `<div class="warm-history"><b class="tiny">Последние сеансы</b>${done.map(s => `<div class="warm-row" data-state="${esc(s.status)}">
+      <span>${when(s.startedAt || s.createdAt)}</span><span>${s.trigger === 'schedule' ? 'по расписанию' : 'вручную'}</span>
+      <span class="warm-state">${STATUS[s.status] || esc(s.status)}</span><span class="muted">${esc(s.message || '')}</span></div>`).join('')}</div>`;
+  }
+
+  function render() {
+    card.querySelectorAll('[data-warm-channel]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.warmChannel === st.channel)));
+    const agent = st.data?.agent;
+    card.querySelector('#warmAgent').innerHTML = !agent ? '<span class="pub-chip none">проверяем…</span>'
+      : agent.online ? `<span class="pub-chip ok">ПК в сети</span> <small class="muted">${esc(agent.name || '')}</small>`
+      : '<span class="pub-chip err">ПК не в сети</span> <small class="muted">запустите агента: «Видео» → «Настроить компьютер»</small>';
+    const item = info();
+    if (!item) { body.innerHTML = '<p class="muted tiny">Загрузка…</p>'; return; }
+    const config = item.config, login = item.login || {}, active = item.active;
+    // Пока пользователь вводит значение в поле, не перерисовываем карточку под ним.
+    if (body.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox])')) {
+      const box = body.querySelector('.warm-live');
+      if (box) box.innerHTML = activeHtml(active, config);
+      return;
+    }
+    const loggedIn = login.state === 'ok';
+    body.innerHTML = `
+      <div class="warm-account">${loggedIn ? `<span class="pub-dot ok"></span> Аккаунт: <b>${esc(login.account || 'вход выполнен')}</b>`
+        : `<span class="pub-chip ${esc(login.state || 'none')}">вход не выполнен</span> <span class="muted tiny">Войдите в TikTok ${st.channel === 'tiktok2' ? 2 : 1} на шаге «Публикация» проекта — прогрев идёт в том же профиле браузера.</span>`}</div>
+      <label class="warm-switch"><input type="checkbox" data-warm="enabled"${config.enabled ? ' checked' : ''}><b>Автопрогрев включён</b>
+        <small class="muted tiny">выключатель останавливает идущий сеанс и отключает расписание</small></label>
+      <div class="warm-section${config.enabled ? '' : ' is-off'}">
+        <div class="warm-line">
+          <label class="field warm-num"><span>Автоотключение через, мин</span><input type="number" min="5" max="240" step="5" data-warm="duration" value="${config.duration}"></label>
+          ${active ? `<button type="button" class="btn btn-ghost" data-warm-action="stop">Остановить прогрев</button>`
+            : `<button type="button" class="btn btn-primary" data-warm-action="start"${config.enabled && loggedIn ? '' : ' disabled'}>Запустить сейчас на ${config.duration} мин</button>`}
+        </div>
+        <div class="warm-live">${activeHtml(active, config)}</div>
+        <div class="warm-schedule">
+          <label class="warm-switch"><input type="checkbox" data-warm="schedule.enabled"${config.schedule.enabled ? ' checked' : ''}><b>По расписанию</b>
+            <small class="muted tiny">${config.schedule.times.length} ${config.schedule.times.length === 1 ? 'раз' : 'раза'} в сутки, часовой пояс ${esc(config.timezone)}</small></label>
+          <div class="warm-line${config.schedule.enabled ? '' : ' is-off'}">
+            ${config.schedule.times.map((t, i) => `<span class="warm-time"><input type="time" data-time="${i}" value="${esc(t)}" aria-label="Время запуска ${i + 1}">${config.schedule.times.length > 1 ? `<button type="button" class="icon-btn" data-time-remove="${i}" title="Убрать">✕</button>` : ''}</span>`).join('')}
+            ${config.schedule.times.length < 3 ? '<button type="button" class="btn btn-ghost btn-sm" data-time-add>＋ Время</button>' : ''}
+            <label class="field warm-num"><span>Каждый сеанс, мин</span><input type="number" min="5" max="240" step="5" data-warm="schedule.duration" value="${config.schedule.duration}"></label>
+          </div>
+          <p class="muted tiny">${item.nextRun ? `Следующий запуск: ${when(item.nextRun)}.` : config.schedule.enabled ? 'Включите автопрогрев, чтобы расписание работало.' : 'Расписание выключено.'}${config.timezone !== zone ? ` Часовой пояс этого браузера — ${esc(zone)}: он сохранится при следующем изменении.` : ''}</p>
+        </div>
+        ${rulesHtml(config.rules)}
+        ${historyHtml(item.sessions || [])}
+      </div>
+      <p class="muted tiny warm-saved" role="status"></p>`;
+  }
+
+  function status(text, kind = '') {
+    const el = body.querySelector('.warm-saved');
+    if (el) { el.textContent = text; el.dataset.kind = kind; }
+  }
+
+  async function load() {
+    try { st.data = await api('/api/warmup'); } catch (e) { if (!st.data) body.innerHTML = `<p class="muted tiny">${esc(e.message)}</p>`; return; }
+    render();
+  }
+
+  /** Сохраняет изменение настроек аккаунта сразу (часовой пояс берётся из браузера). */
+  async function save(patch) {
+    const channel = st.channel, seq = ++st.saving;
+    status('Сохраняем…');
+    try {
+      st.data = await api(`/api/warmup/${channel}`, { method: 'POST', body: { config: { ...patch, timezone: zone } } });
+      if (seq === st.saving) { render(); status('Сохранено', 'ok'); }
+    } catch (e) {
+      toast(e.message, 'err', 8000);
+      await load();
+      status(e.message, 'err');
+    }
+  }
+
+  async function action(kind) {
+    try {
+      st.data = await api(`/api/warmup/${st.channel}/${kind}`, { method: 'POST', body: {} });
+      toast(kind === 'start' ? (st.data.agent?.online ? 'Прогрев передан компьютеру — на ПК откроется лента TikTok' : 'Прогрев ждёт компьютер: запустите агента') : 'Прогрев останавливается — агент досмотрит ролик и закроет браузер', 'ok', 7000);
+    } catch (e) { toast(e.message, 'err', 8000); }
+    render(); poll();
+  }
+
+  function times() { return [...body.querySelectorAll('[data-time]')].map(input => input.value).filter(Boolean); }
+
+  card.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b || b.disabled) return;
+    if (b.dataset.warmChannel) { st.channel = b.dataset.warmChannel; localStorage.setItem('warmup-channel', st.channel); render(); return; }
+    if (b.dataset.warmAction) return action(b.dataset.warmAction);
+    const config = info()?.config;
+    if (!config) return;
+    if (b.dataset.timeAdd !== undefined) {
+      const last = config.schedule.times.at(-1) || '12:00', [h, m] = last.split(':').map(Number);
+      save({ schedule: { times: [...config.schedule.times, `${String((h + 5) % 24).padStart(2, '0')}:${String(m).padStart(2, '0')}`] } });
+    }
+    if (b.dataset.timeRemove !== undefined) save({ schedule: { times: config.schedule.times.filter((_, i) => i !== +b.dataset.timeRemove) } });
+  });
+  card.addEventListener('change', e => {
+    const t = e.target, config = info()?.config;
+    if (!config) return;
+    if (t.dataset.warm === 'enabled') return save({ enabled: t.checked });
+    if (t.dataset.warm === 'schedule.enabled') return save({ schedule: { enabled: t.checked } });
+    if (t.dataset.warm === 'duration') return save({ duration: +t.value });
+    if (t.dataset.warm === 'schedule.duration') return save({ schedule: { duration: +t.value } });
+    if (t.dataset.time !== undefined) return save({ schedule: { times: times() } });
+    if (t.dataset.rule) return save({ rules: { [t.dataset.rule]: +t.value } });
+  });
+
+  /* Опрос: чаще, пока идёт сеанс и открыты настройки. */
+  function poll() {
+    clearTimeout(st.timer);
+    const visible = S.tab === 'settings';
+    const busy = Object.values(st.data?.accounts || {}).some(a => a.active);
+    st.timer = setTimeout(async () => { if (S.tab === 'settings') await load(); poll(); }, visible && busy ? 3000 : 15000);
+  }
+  window.addEventListener('popstate', () => { if (S.tab === 'settings') load(); });
+  const observer = new MutationObserver(() => { if (S.tab === 'settings') { load(); poll(); } });
+  observer.observe(document.querySelector('.tab[data-tab="settings"]'), { attributes: true, attributeFilter: ['class'] });
+  load().then(poll);
+})();
