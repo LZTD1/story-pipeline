@@ -227,7 +227,7 @@ def heartbeat(data):
         STATE.update(lastSeen=now, info=info)
     reply = {'ok': True, 'protocol': PROTOCOL, 'agentVersion': agent_version(), 'job': None}
     if info['protocol'] != PROTOCOL:
-        return {**reply, 'ok': False, 'error': 'Агент устарел. Скачайте его заново: «Видео» → «Настроить компьютер».'}
+        return {**reply, 'ok': False, 'error': 'Агент устарел. Скачайте его заново: «Настройки» → «Компьютер» → «Настроить компьютер».'}
     remember(info)
     busy = data.get('busy')
     if not busy and info['version'] and info['version'] != reply['agentVersion']:

@@ -73,7 +73,7 @@
     const agent = st.data?.agent;
     card.querySelector('#warmAgent').innerHTML = !agent ? '<span class="pub-chip none">проверяем…</span>'
       : agent.online ? `<span class="pub-chip ok">ПК в сети</span> <small class="muted">${esc(agent.name || '')}</small>`
-      : '<span class="pub-chip err">ПК не в сети</span> <small class="muted">запустите агента: «Видео» → «Настроить компьютер»</small>';
+      : '<span class="pub-chip err">ПК не в сети</span> <small class="muted">запустите агента: «Настройки» → «Компьютер»</small>';
     const item = info();
     if (!item) { body.innerHTML = '<p class="muted tiny">Загрузка…</p>'; return; }
     const config = item.config, login = item.login || {}, active = item.active;
@@ -88,7 +88,7 @@
     const n = st.channel === 'tiktok2' ? 2 : 1, agentOnline = !!st.data?.agent?.online;
     const transferring = item.pcCommand?.type === 'transfer' || remote.command;
     const pcLine = login.state === 'ok' ? `<span class="pub-dot ok"></span> ПК: <b>${esc(login.account || 'вход выполнен')}</b>`
-      : `<span class="pub-chip ${esc(login.state || 'none')}">ПК: вход не выполнен</span> <span class="muted tiny">Войдите в TikTok ${n} на шаге «Публикация» проекта.</span>`;
+      : `<span class="pub-chip ${esc(login.state || 'none')}">ПК: вход не выполнен</span> <span class="muted tiny">Войдите в TikTok ${n} в карточке «Аккаунты YouTube и TikTok» выше.</span>`;
     const serverLine = remote.state === 'ok' ? `<span class="pub-dot ok"></span> Сервер: <b>${esc(remote.account || 'сессия есть')}</b>`
       : `<span class="pub-chip ${esc(remote.state || 'none')}">Сервер: ${remote.state === 'expired' ? 'сессия истекла' : 'сессии нет'}</span>`;
     const transfer = `<button type="button" class="btn ${remote.state === 'ok' ? 'btn-ghost' : 'btn-primary'} btn-sm" data-warm-transfer${agentOnline && login.state === 'ok' && !transferring ? '' : ' disabled'}
@@ -101,7 +101,7 @@
       </div>
       <div class="warm-account">${where === 'pc' ? pcLine : `${serverLine} ${transfer}`}</div>
       ${where === 'server' ? `<p class="muted tiny">${remote.command ? esc(remote.command.message || 'Сервер проверяет сессию…') : esc(remote.message ? remote.message.replace(/\.?$/, '.') : '')}
-        ${remote.state !== 'ok' ? `Чтобы прогревать на сервере, один раз перенесите сессию: войдите в TikTok ${n} на ПК (шаг «Публикация»), ПК и агент должны быть включены. ${login.state === 'ok' ? '' : 'Сейчас на ПК нет входа.'}` : ''}</p>` : ''}
+        ${remote.state !== 'ok' ? `Чтобы прогревать на сервере, один раз перенесите сессию: войдите в TikTok ${n} на ПК (карточка «Аккаунты YouTube и TikTok»), ПК и агент должны быть включены. ${login.state === 'ok' ? '' : 'Сейчас на ПК нет входа.'}` : ''}</p>` : ''}
       <label class="warm-switch"><input type="checkbox" data-warm="enabled"${config.enabled ? ' checked' : ''}><b>Автопрогрев включён</b>
         <small class="muted tiny">выключатель останавливает идущий сеанс и отключает расписание</small></label>
       <div class="warm-section${config.enabled ? '' : ' is-off'}">
@@ -162,7 +162,7 @@
     render(); poll();
   }
 
-  /** Перенос сессии ПК → сервер (та же команда, что на шаге «Публикация»). */
+  /** Перенос сессии ПК → сервер (та же команда, что в карточке «Аккаунты»). */
   async function transfer() {
     try {
       await api(`/api/publish/${st.channel}/transfer`, { method: 'POST', body: { where: 'pc' } });

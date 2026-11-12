@@ -1650,7 +1650,7 @@ class Handler(BaseHTTPRequestHandler):
             where = data.get("where") if data.get("where") in publish.WHERE else "pc"
             agent = self.publish_agent_state()
             if where == "pc" and not agent["online"]:
-                self.fail(409, "Компьютер не в сети: запустите агента («Видео» → «Настроить компьютер»)"
+                self.fail(409, "Компьютер не в сети: запустите агента («Настройки» → «Компьютер»)"
                           + (" — сессия переносится с ПК на сервер один раз" if command[2] == "transfer" else ""))
                 return True
             try:

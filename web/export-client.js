@@ -26,7 +26,7 @@
     </div>
     <p id="agentStatus" class="agent-status tiny" role="status" hidden></p>
     <div id="agentQuick" class="agent-quick" hidden></div>
-    <button type="button" id="btnSetupPc" class="btn btn-ghost btn-sm" hidden>Настроить компьютер</button>`;
+    <a id="btnSetupPc" class="btn btn-ghost btn-sm" href="/settings" data-route data-scroll="agentCard" hidden>Настройка ПК — в «Настройках»</a>`;
   $('.render-box').prepend(place);
   function label() {
     const pc = target() === 'pc';
@@ -57,6 +57,7 @@
   const folderOf = () => agent?.installDir || FOLDER;
   const known = () => !!(agent?.tokenSet && (agent.connectedBefore || agent.lastSeen));
   function renderAgent() {
+    renderAgentCard();
     const line = $('#agentStatus'), quick = $('#agentQuick');
     line.hidden = target() !== 'pc';
     quick.hidden = line.hidden || !agent || agent.online || !known();
@@ -74,16 +75,52 @@
       if (agent.busy) bits.push('собирает видео');
       line.innerHTML = `<span class="agent-dot on"></span>${esc(bits.join(' · '))}`;
     } else if (known()) line.innerHTML = '<span class="agent-dot"></span>ПК не в сети — запустите агента одной командой ниже';
-    else line.innerHTML = '<span class="agent-dot"></span>Компьютер ещё не подключён — нажмите «Настроить компьютер»';
+    else line.innerHTML = '<span class="agent-dot"></span>Компьютер ещё не подключён — «Настройки» → «Компьютер» → «Настроить компьютер»';
   }
+
+  /* «Настройки» → «Компьютер»: агент сборки, публикации и прогрева — статус, установка, быстрый запуск, ключ. */
+  const agentCard = document.querySelector('#agentCard');
+  function renderAgentCard() {
+    if (!agentCard) return;
+    const info = agent?.info || {};
+    let status;
+    if (!agent) status = '<span class="agent-dot"></span>Проверяем компьютер…';
+    else if (agent.online) {
+      const bits = [`ПК «${info.name || 'ПК'}» в сети`];
+      if (info.os) bits.push(info.os);
+      if (info.workers) bits.push(`${info.workers} ${plural(info.workers, 'поток', 'потока', 'потоков')} рендера`);
+      if (info.gpu) bits.push(info.gpu);
+      if (agent.busy) bits.push('собирает видео');
+      status = `<span class="agent-dot on"></span>${esc(bits.join(' · '))}`;
+    } else if (known()) status = `<span class="agent-dot"></span>ПК${info.name ? ' «' + esc(info.name) + '»' : ''} не в сети — запустите агента командой ниже`;
+    else status = '<span class="agent-dot"></span>Компьютер ещё не подключён — нажмите «Настроить компьютер» и выполните команды по шагам';
+    const version = agent?.online && info.version ? (info.version === agent.agentVersion ? `версия агента ${esc(info.version)} — актуальная` : `версия агента ${esc(info.version)} — обновится сама`) : '';
+    agentCard.innerHTML = `
+      <h3>Компьютер <span class="muted tiny">агент на ПК: сборка видео «Мой ПК», вход в аккаунты, публикация и прогрев в браузере ПК</span></h3>
+      <p class="agent-status">${status}</p>
+      ${version ? `<p class="muted tiny">${version}</p>` : ''}
+      ${known() ? `<div class="agent-quick"><span class="muted tiny">Запуск после перезагрузки (всё уже установлено): Win+R → cmd → вставьте команду:</span>${code(quickCmd())}</div>` : ''}
+      <div class="row-btns">
+        <button type="button" class="btn ${known() ? 'btn-ghost' : 'btn-primary'} btn-sm" data-agent-setup>${known() ? 'Установка и команды' : 'Настроить компьютер'}</button>
+        ${agent?.tokenSet ? '<button type="button" class="btn btn-ghost btn-sm" data-agent-regenerate>Создать новый ключ</button>' : ''}
+      </div>
+      <p class="muted tiny">Агент — небольшая программа на Python для Windows. Он сам забирает задания с сервера, обновляется сам и проверяет свой браузер перед каждым заданием. Папка агента: ${esc(folderOf())}. Новый ключ отключит старый: агент нужно будет скачать заново.</p>`;
+  }
+  agentCard?.addEventListener('click', async e => {
+    if (e.target.closest('[data-agent-setup]')) return setup(false);
+    if (e.target.closest('[data-agent-regenerate]') && await uiConfirm('Старый ключ перестанет работать, и агент на ПК отключится, пока вы не скачаете его заново (шаг 2).', {title: 'Создать новый ключ?', ok: 'Создать ключ', danger: true})) setup(true);
+  });
   async function pollAgent() {
     clearTimeout(agentTimer);
-    if (target() !== 'pc' || S.tab !== 'content' || S.step !== 7 || document.hidden) return;
+    const onVideo = target() === 'pc' && S.tab === 'content' && S.step === 7;
+    if ((!onVideo && S.tab !== 'settings') || document.hidden) return;
     try { agent = await api('/api/agent/status'); } catch { agent = null; }
     renderAgent();
     agentTimer = setTimeout(pollAgent, 5000);
   }
   window.addEventListener('studio-context', () => { if (S.step === 7) pollAgent(); else clearTimeout(agentTimer); });
+  const settingsTab = document.querySelector('.tab[data-tab="settings"]');
+  if (settingsTab) new MutationObserver(() => { if (S.tab === 'settings') pollAgent(); }).observe(settingsTab, {attributes: true, attributeFilter: ['class']});
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pollAgent(); });
 
   /* ---------- «Настроить компьютер» ---------- */
@@ -128,7 +165,6 @@
           : `<p>Выполните команды по порядку в <b>cmd</b> (Win+R → cmd).</p>${install}${quickStart(folder, false)}`}`,
     });
   }
-  $('#btnSetupPc').onclick = () => setup(false);
   document.addEventListener('click', async e => {
     const copy = e.target.closest('[data-copy]');
     if (copy) {

@@ -282,7 +282,7 @@ def cleanup_old_jobs(days=7):
 
 def main():
     if not CONFIG.exists():
-        say('Нет agent.json. Скачайте агент заново: «Видео» → «Настроить компьютер».')
+        say('Нет agent.json. Скачайте агент заново: «Настройки» → «Компьютер» → «Настроить компьютер».')
         return 1
     config = json.loads(CONFIG.read_text('utf-8'))
     missing = [tool for tool in ('ffmpeg', 'ffprobe') if not shutil.which(tool)]
@@ -332,7 +332,7 @@ def main():
                 time.sleep(3)
         except urllib.error.HTTPError as error:
             if error.code == 401:
-                say('Ключ не подходит (его могли пересоздать). Скачайте агент заново: «Видео» → «Настроить компьютер».')
+                say('Ключ не подходит (его могли пересоздать). Скачайте агент заново: «Настройки» → «Компьютер» → «Настроить компьютер».')
                 time.sleep(60)
             else:
                 say(f'Сервер ответил ошибкой {error.code}: {error.msg}. Повтор через 10 с')

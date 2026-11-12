@@ -490,9 +490,9 @@ def validate(data, meta, source_kind=None):
             raise ValueError(f'{CHANNEL_NAMES[channel]}: сборка сохранена только на ПК — для публикации с сервера '
                              'соберите видео на сервере или выберите файл')
         if account(channel, where)['state'] != 'ok':
-            raise ValueError(f'Сначала войдите в {CHANNEL_NAMES[channel]}: кнопка «Войти» в блоке «Аккаунты»' if where == 'pc'
+            raise ValueError(f'Сначала войдите в {CHANNEL_NAMES[channel]}: кнопка «Войти» в «Настройки» → «Аккаунты»' if where == 'pc'
                              else f'{CHANNEL_NAMES[channel]}: на сервере нет рабочей сессии — нажмите «Перенести на сервер» '
-                                  'в блоке «Аккаунты» (ПК должен быть включён один раз)')
+                                  'в «Настройки» → «Аккаунты» (ПК должен быть включён один раз)')
     for channel in CHANNELS:
         options = wanted.get(channel)
         if not options:

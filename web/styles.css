@@ -863,3 +863,12 @@ b.sfx-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rt-hint{margin:8px 0 0;color:var(--warn)}
 .rt-hint[hidden]{display:none}
 .warm-where{min-width:280px}
+
+/* Публикация: сводка аккаунтов; сами аккаунты — в «Настройках» */
+.pub-accounts-mini{flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-top:14px}
+.pub-mini-list{display:flex;flex-wrap:wrap;gap:6px 16px;flex:1;min-width:0}
+.pub-mini-item{display:inline-flex;align-items:center;gap:6px;font-size:12px}
+.pub-mini.ok{color:var(--ok)}
+.pub-mini.off{color:var(--muted)}
+#accountsCard,#agentCard{display:flex;flex-direction:column;gap:12px}
+#accountsCard h3,#agentCard h3,#agentCard p{margin:0}

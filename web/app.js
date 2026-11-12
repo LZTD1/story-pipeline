@@ -2085,6 +2085,13 @@ $('#btnSaveAnimSource').onclick = async () => {
   } catch (e) { $('#animEditStatus').textContent = e.message; toast(e.message, 'err', 9000); }
   finally { busy($('#btnSaveAnimSource'), false); }
 };
+/* Ссылки «… — в «Настройках»»: после перехода прокручиваем к нужной карточке. */
+document.addEventListener('click', (event) => {
+  const link = event.target.closest('[data-scroll]');
+  if (!link) return;
+  const id = link.dataset.scroll;
+  setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 300);
+});
 $('.tab[data-tab="settings"]').addEventListener('input', (event) => {
   if (event.target.id === 'promptFilter' || event.target.id === 'setAdvanced') return;
   if (event.target.closest('#warmupCard')) return;   // прогрев TikTok сохраняется сам

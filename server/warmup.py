@@ -208,8 +208,8 @@ def logged_in(config, channel):
 def login_hint(config, channel):
     if (config.get('where') or 'pc') == 'server':
         return (f'{NAMES[channel]}: на сервере нет рабочей сессии — нажмите «Перенести на сервер» '
-                '(здесь или на шаге «Публикация»; ПК должен быть включён один раз)')
-    return f'Сначала войдите в {NAMES[channel]} на шаге «Публикация» — прогрев идёт в том же профиле браузера'
+                '(здесь или в «Настройки» → «Аккаунты»; ПК должен быть включён один раз)')
+    return f'Сначала войдите в {NAMES[channel]} в «Настройки» → «Аккаунты» — прогрев идёт в том же профиле браузера'
 
 
 def stop(channel):
@@ -366,7 +366,7 @@ def finish(sid, data, failed=False, now=None):
             if data.get('reason') == 'login':
                 where = session.get('where') or 'pc'
                 session['message'] = (f'{NAMES[session["channel"]]}: сессия на сервере истекла — войдите на ПК и нажмите «Перенести на сервер»'
-                                      if where == 'server' else f'{NAMES[session["channel"]]}: сессия истекла — войдите заново на шаге «Публикация»')
+                                      if where == 'server' else f'{NAMES[session["channel"]]}: сессия истекла — войдите заново в «Настройки» → «Аккаунты»')
                 publish.set_account(session['channel'], where, state='expired', checkedAt=now,
                                     message='Сессия истекла — ' + ('перенесите её с ПК заново' if where == 'server' else 'войдите заново'))
         elif session.get('stopRequested'):

@@ -74,10 +74,10 @@
       <h2>Публикация <span class="pub-optional">необязательно</span></h2>
       <p class="muted">Последний шаг — по желанию. Ролик публикуется с вашего компьютера через обычный браузер: один раз войдите в аккаунты YouTube и TikTok, агент запомнит сессию и будет проверять её перед каждой публикацией. На каждой площадке можно подключить два аккаунта — у каждого своё описание и своё видео (например, русское и английское). Можно просто пропустить шаг — видео уже готово.</p>
     </div>
-    <section class="card pub-card pub-accounts">
-      <header class="pub-accounts-head"><h3>Аккаунты</h3><span class="pub-agent" id="pubAgent"></span></header>
-      <div class="pub-acc-grid" id="pubAccounts"></div>
-      <p class="muted tiny">«Войти» откроет на компьютере окно браузера со страницей входа самого сайта. Войдите как обычно — пароль, код из SMS, капча — и закройте окно. У каждого аккаунта свой профиль браузера на ПК (profiles/youtube, profiles/youtube2, profiles/tiktok, profiles/tiktok2), поэтому во второй аккаунт входите своим логином. Пароль приложение не видит. «Выйти» удаляет сессию с компьютера. «Перенести на сервер» один раз копирует сессию (cookies) профиля ПК в браузер сервера — тогда публикация и прогрев могут идти на сервере, даже когда ПК выключен; «Удалить с сервера» её стирает.</p>
+    <section class="card pub-card pub-accounts-mini">
+      <div class="pub-mini-list" id="pubAccountsMini"></div>
+      <span class="pub-agent" id="pubAgent"></span>
+      <a class="btn btn-ghost btn-sm" href="/settings" data-route data-scroll="accountsCard">Аккаунты, вход и перенос на сервер — в «Настройках»</a>
     </section>
     <section class="card pub-card pub-source">
       <h3>Ролик</h3>
@@ -130,6 +130,14 @@
     </section>`;
   }
 
+  /* «Настройки» → «Аккаунты YouTube и TikTok»: вход, проверка, выход и перенос сессии на сервер. */
+  const accountsCard = document.querySelector('#accountsCard');
+  if (accountsCard) {
+    accountsCard.innerHTML = `
+      <header class="pub-accounts-head"><h3>Аккаунты YouTube и TikTok</h3><span class="pub-agent" id="pubAgentSettings"></span></header>
+      <div class="pub-acc-grid" id="pubAccounts"></div>
+      <p class="muted tiny">«Войти» откроет на компьютере окно браузера со страницей входа самого сайта. Войдите как обычно — пароль, код из SMS, капча — и закройте окно. У каждого аккаунта свой профиль браузера на ПК (profiles/youtube, profiles/youtube2, profiles/tiktok, profiles/tiktok2), поэтому во второй аккаунт входите своим логином. Пароль приложение не видит. «Выйти» удаляет сессию с компьютера. «Перенести на сервер» один раз копирует сессию (cookies) профиля ПК в браузер сервера — тогда публикация и прогрев могут идти на сервере, даже когда ПК выключен; «Удалить с сервера» её стирает.</p>`;
+  }
   const el = id => panel.querySelector('#' + id);
   const card = ch => panel.querySelector(`.pub-platform[data-channel="${ch}"]`);
   const field = (ch, name) => card(ch).querySelector(`[data-text="${name}"]`);
@@ -248,7 +256,7 @@
   function agentHtml() {
     const agent = st.status?.agent;
     if (!agent) return '<span class="pub-chip none">проверяем…</span>';
-    if (!agent.online) return '<span class="pub-chip err">ПК не в сети</span><small>запустите агента: «Видео» → «Настроить компьютер»</small>';
+    if (!agent.online) return '<span class="pub-chip err">ПК не в сети</span><small>запустите агента: «Настройки» → «Компьютер»</small>';
     if (!agent.supportsPublish) return '<span class="pub-chip run">агент обновляется…</span><small>он скачает модуль публикации сам, это меньше минуты</small>';
     return `<span class="pub-chip ok">ПК в сети</span><small>${esc(agent.name || '')}</small>`;
   }
@@ -299,8 +307,16 @@
 
   function renderAccounts() {
     el('pubAgent').innerHTML = agentHtml();
+    // Шаг «Публикация»: коротко, кто где вошёл; кнопки входа — в «Настройках».
+    el('pubAccountsMini').innerHTML = CHANNELS.map(ch => {
+      const pc = st.status?.[ch] || {}, remote = st.status?.[ch]?.server || {};
+      const mark = (state, label) => `<span class="pub-mini ${state === 'ok' ? 'ok' : 'off'}">${state === 'ok' ? '✓' : '—'} ${label}</span>`;
+      return `<span class="pub-mini-item"><b>${channelName(ch)}</b>${mark(pc.state, pc.state === 'ok' && pc.account ? 'ПК · ' + esc(pc.account) : 'ПК')}${mark(remote.state, 'сервер')}</span>`;
+    }).join('');
+    if (!accountsCard) return;
+    accountsCard.querySelector('#pubAgentSettings').innerHTML = agentHtml();
     const html = CHANNELS.map(accountRow).join('');
-    const box = el('pubAccounts');
+    const box = accountsCard.querySelector('#pubAccounts');
     if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
   }
 
@@ -395,7 +411,7 @@
     for (const ch of on) {
       const src = sourceFor(ch), name = channelName(ch);
       if (st.source === 'build' && !src) out.push(`${name}: нет готовой сборки ${channelLang(ch) === 'en' ? 'английского' : 'русского'} видео`);
-      if (st.status && !loggedIn(ch)) out.push(whereOf(ch) === 'server' ? `${name}: перенесите сессию на сервер (блок «Аккаунты»)` : `войдите в ${name}`);
+      if (st.status && !loggedIn(ch)) out.push(whereOf(ch) === 'server' ? `${name}: перенесите сессию на сервер («Настройки» → «Аккаунты»)` : `войдите в ${name}`);
       if (whereOf(ch) === 'server' && src && src.where === 'pc') out.push(`${name}: сборка лежит только на ПК — для публикации с сервера соберите видео на сервере или выберите файл`);
       if (platformOf(ch) === 'youtube') {
         if (!field(ch, 'title').value.trim()) out.push(`${name}: укажите название`);
@@ -477,6 +493,7 @@
   }
 
   function render() {
+    renderAccounts();  // карточка в «Настройках» работает и без открытого проекта
     if (!S.story) return;
     const key = `${S.story.id}:${part()}`;
     if (key !== st.key) {
@@ -485,7 +502,6 @@
       renderJobs();
       loadJobs();
     }
-    renderAccounts();
     renderSource();
     renderRule();
     CHANNELS.forEach(renderChannel);
@@ -669,15 +685,22 @@
     else if (b.dataset.cancel) jobAction(b.dataset.cancel, 'cancel');
   });
 
+  accountsCard?.addEventListener('click', event => {
+    const b = event.target.closest('button');
+    if (b && !b.disabled && b.dataset.cmd) runCommand(b.dataset.channel, b.dataset.cmd, b.dataset.where || 'pc');
+  });
+
   let active = false;
+  /** Состояние аккаунтов опрашивается на шаге «Публикация» и в «Настройках». */
   function sync() {
-    if (!S.story) return;
-    const now = S.tab === 'content' && S.step === 10;
+    const now = (S.tab === 'content' && S.step === 10 && !!S.story) || S.tab === 'settings';
     if (now && !active) { active = true; loadStatus().then(pollStatus); }
     if (!now && active) { active = false; clearTimeout(st.statusPoll); }
     render();
   }
   window.addEventListener('studio-context', sync);
+  const settingsTab = document.querySelector('.tab[data-tab="settings"]');
+  if (settingsTab) new MutationObserver(sync).observe(settingsTab, { attributes: true, attributeFilter: ['class'] });
   window.addEventListener('export-status', () => { if (S.story) render(); });
   window.addEventListener('speech-languages', () => { if (S.story) render(); });
   document.querySelector('#animPart')?.addEventListener('change', () => setTimeout(sync, 0));
