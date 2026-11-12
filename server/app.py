@@ -76,6 +76,34 @@ DEFAULT_VOICES = [
     ("b8eb94494a8f4f698201f5d14f70f535", "Женский 2", "женский", "второй"),
 ]
 
+# Категория «English»: те же голоса Fish Audio (модели S1/S2 многоязычные) под своими ID, чтобы
+# английские и русские реплики можно было озвучивать разными голосами. Свой голос — кнопкой «Добавить голос».
+LANGUAGES = ('ru', 'en')
+LANGUAGE_NAMES = {'ru': 'Русский', 'en': 'English'}
+DEFAULT_VOICES_EN = [
+    ("en_cc4f2b3b8e2e4ceca4ac7ce19859a1f7", "Narrator — neutral", "мужской", "диктор"),
+    ("en_af5a794626ce47988446235baed3b0af", "Male hero", "мужской", "герой"),
+    ("en_9b9bf923f0824c8ba6f92553f33d2169", "Female hero", "женский", "герой"),
+    ("en_be241b39602049c4bea976fb6a353e9a", "Male narrator", "мужской", "диктор"),
+    ("en_d47c1d717ae94a5297f1a8dc9c2631aa", "Male 2", "мужской", "второй"),
+    ("en_b8eb94494a8f4f698201f5d14f70f535", "Female 2", "женский", "второй"),
+]
+
+
+def voice_lang(value) -> str:
+    """Язык из запроса: 'ru' (по умолчанию) или 'en'."""
+    if value in (None, ''):
+        return 'ru'
+    if value not in LANGUAGES:
+        raise ValueError('Неизвестный язык: ожидается ru или en')
+    return value
+
+
+def lang_key(item, lang: str) -> str:
+    """Ключ словарей настроек истории (cueTexts, voiceAssignments, speechDrafts…): русский — как раньше, английский — «id:en»."""
+    return str(item) if lang == 'ru' else f'{item}:{lang}'
+
+
 # Все промпты моделей живут в server/prompts.py и редактируются из вкладки «Настройки».
 
 
@@ -217,9 +245,35 @@ class Store:
         is_new = self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='voices'").fetchone() is None
         self._repair_versioned_rows()
         self.conn.executescript(SCHEMA_PATH.read_text("utf-8"))
+        self._migrate()
         self.conn.commit()
         if is_new:
             self._seed()
+        self._seed_languages()
+
+    def _migrate(self) -> None:
+        """Колонки, добавленные после первой версии схемы: старая база дополняется без потери данных."""
+        added = {
+            'voices': (('lang', "TEXT NOT NULL DEFAULT 'ru'"), ('ref', "TEXT NOT NULL DEFAULT ''")),
+        }
+        for table, columns in added.items():
+            have = {row['name'] for row in self.conn.execute(f"PRAGMA table_info({table})")}
+            for name, decl in columns:
+                if name not in have:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+
+    def _seed_languages(self) -> None:
+        """Категория «English» появляется один раз; удалённые пользователем голоса не возвращаются."""
+        if self.conn.execute("SELECT 1 FROM settings WHERE key='voicesEnSeeded'").fetchone():
+            return
+        start = self.conn.execute("SELECT COALESCE(MAX(pos),0)+1 AS p FROM voices").fetchone()['p']
+        for pos, (vid, name, gender, role) in enumerate(DEFAULT_VOICES_EN, start):
+            self.conn.execute(
+                "INSERT OR IGNORE INTO voices(id,name,gender,role,builtin,pos,lang,ref) VALUES (?,?,?,?,1,?,'en',?)",
+                (vid, name, gender, role, pos, vid.removeprefix('en_')),
+            )
+        self.conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES ('voicesEnSeeded','1')")
+        self.conn.commit()
 
     def _repair_versioned_rows(self) -> None:
         """Normalize rows written before version/final uniqueness was enforced."""
@@ -523,12 +577,23 @@ def call_sonnet(messages: list[dict], *, max_tokens: int, system: str = "", mode
     return anthropic_text(data, model, max_tokens)
 
 
+def voice_reference(voice_id: str) -> str:
+    """Fish Audio reference_id голоса: у английских копий встроенных голосов он задан в колонке ref."""
+    if store is None:
+        return voice_id
+    try:
+        row = store.one("SELECT ref FROM voices WHERE id=?", (voice_id,))
+    except sqlite3.Error:
+        return voice_id
+    return (row['ref'] or voice_id) if row else voice_id
+
+
 def call_fish_tts(text: str, voice_id: str, model: str) -> bytes:
     s = get_settings()
     key = s["fishApiKey"]
     if not key:
         raise UpstreamError(401, "Не задан API_FISH (вкладка «Настройки» или переменная окружения)")
-    body = {"text": text, "reference_id": voice_id, "format": "mp3"}
+    body = {"text": text, "reference_id": voice_reference(voice_id), "format": "mp3"}
     headers = {
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
@@ -1657,7 +1722,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.ok(s)
         if path == "/api/voices":
             rows = store.q("SELECT * FROM voices ORDER BY pos, name")
-            return self.ok([dict(r) for r in rows])
+            lang = parse_qs(urlparse(self.path).query).get('lang', [''])[0]
+            return self.ok([dict(r) for r in rows if not lang or r['lang'] == lang])
 
         if path == "/api/stories":
             rows = store.q("SELECT id,title,status,settings_json,created_at,updated_at FROM stories ORDER BY updated_at DESC")
@@ -1920,7 +1986,14 @@ class Handler(BaseHTTPRequestHandler):
             return studio.post_route(sys.modules[__name__], self, path, data)
         m = re.fullmatch(r"/api/voices/([A-Za-z0-9_-]+)", path)
         if m:
-            patch = {k: data[k] for k in ("name", "gender", "role") if k in data}
+            patch = {k: str(data[k]) for k in ("name", "gender", "role", "ref") if k in data}
+            if 'ref' in patch and patch['ref'] and not re.fullmatch(r'[A-Za-z0-9_-]{1,120}', patch['ref']):
+                return self.fail(400, 'Некорректный Fish Audio Voice ID')
+            if 'lang' in data:
+                try:
+                    patch['lang'] = voice_lang(data['lang'])
+                except ValueError as error:
+                    return self.fail(400, str(error))
             if patch:
                 sets = ", ".join(f"{k}=?" for k in patch)
                 store.x(f"UPDATE voices SET {sets} WHERE id=?", (*patch.values(), m.group(1)))
@@ -2102,12 +2175,24 @@ class Handler(BaseHTTPRequestHandler):
 
         # ---- голоса
         if path == "/api/voices" and data.get("id"):
+            try:
+                lang = voice_lang(data.get("lang"))
+            except ValueError as error:
+                return self.fail(400, str(error))
+            vid, ref = str(data["id"]).strip(), str(data.get("ref") or "").strip()
+            if not re.fullmatch(r'[A-Za-z0-9_-]{1,120}', vid) or (ref and not re.fullmatch(r'[A-Za-z0-9_-]{1,120}', ref)):
+                return self.fail(400, 'Некорректный Fish Audio Voice ID')
+            existing = store.one("SELECT lang FROM voices WHERE id=?", (vid,))
+            if existing and existing['lang'] != lang:
+                # Один и тот же голос Fish Audio в двух категориях: английская копия получает свой ID.
+                ref, vid = ref or vid, f"{lang}_{vid}"
             store.x(
-                "INSERT INTO voices(id,name,gender,role,builtin,pos) VALUES (?,?,?,?,0,999)"
-                " ON CONFLICT(id) DO UPDATE SET name=excluded.name, gender=excluded.gender, role=excluded.role",
-                (data["id"], data.get("name") or "Голос", data.get("gender") or "", data.get("role") or ""),
+                "INSERT INTO voices(id,name,gender,role,builtin,pos,lang,ref) VALUES (?,?,?,?,0,999,?,?)"
+                " ON CONFLICT(id) DO UPDATE SET name=excluded.name, gender=excluded.gender, role=excluded.role,"
+                " lang=excluded.lang, ref=excluded.ref",
+                (vid, data.get("name") or "Голос", data.get("gender") or "", data.get("role") or "", lang, ref),
             )
-            return self.ok({"ok": True})
+            return self.ok({"ok": True, "id": vid})
 
         if path == "/api/settings/reset":
             SETTINGS_PATH.write_text(json.dumps(stored_settings(DEFAULT_SETTINGS), ensure_ascii=False, indent=2), "utf-8")
@@ -2385,7 +2470,14 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/stories/(\d+)/voices/assign", path)
         if m:
             sid = int(m.group(1))
-            voices = store.q("SELECT * FROM voices ORDER BY pos")
+            try:
+                lang = voice_lang(data.get("lang"))
+            except ValueError as error:
+                return self.fail(400, str(error))
+            # Только голоса категории языка реплик: русские — русскими, английские — английскими.
+            voices = store.q("SELECT * FROM voices WHERE lang=? ORDER BY pos", (lang,))
+            if not voices:
+                return self.fail(400, f'Нет голосов категории «{LANGUAGE_NAMES[lang]}» — добавьте их в «Настройках»')
             cues = data.get("cues") or []          # [{key, text}] из анимации
             if not cues:
                 return self.fail(400, "Сначала сгенерируйте анимацию — она даёт реплики")

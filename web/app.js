@@ -24,6 +24,7 @@ const S = {
   animHtml: '',
   cues: [],          // [{key,start,end,text}]
   assign: {},        // cueKey -> voiceId
+  lang: 'ru',        // язык озвучки и субтитров, который сейчас открыт: 'ru' | 'en'
   audioUrl: new Map(),
   busy: false,
   step: 1,
@@ -252,6 +253,10 @@ async function loadSettings() {
   updateScriptPromptPreview();
 }
 
+/** Голоса категории текущего языка: русские реплики — русскими голосами, английские — английскими. */
+function langVoices(lang = S.lang) {
+  return S.voices.filter(v => (v.lang === 'en' ? 'en' : 'ru') === lang);
+}
 async function loadVoices() {
   S.voices = await api('/api/voices');
   renderVoiceEditor();
@@ -933,7 +938,7 @@ function syncCues() {
   for (const c of S.cues) {
     c.text = plainCue(c.text);
     if (!S.assign[c.key]) {
-      const narrator = S.voices.find((v) => v.role === 'диктор') || S.voices[0];
+      const narrator = langVoices().find((v) => v.role === 'диктор') || langVoices()[0];
       S.assign[c.key] = narrator?.id || '';
     }
   }
@@ -952,7 +957,7 @@ function renderCueList() {
       <span class="cue-voice">
         <span class="vdot" style="background:${voiceColor(S.assign[c.key] || '#555')}" title="Цвет голоса: ${esc(S.voices.find((v) => v.id === S.assign[c.key])?.name || 'не назначен')}"></span>
         <select data-cue="${esc(c.key)}">
-          ${S.voices.map((v) => `<option value="${v.id}" ${S.assign[c.key] === v.id ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}
+          ${langVoices().map((v) => `<option value="${v.id}" ${S.assign[c.key] === v.id ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}
         </select>
       </span>
     </div>`).join('');
@@ -1386,7 +1391,7 @@ function renderVoiceTable() {
   const durationToken=String(Date.now())+Math.random();durationBadge.dataset.token=durationToken;durationBadge.hidden=true;
   const narrator=$('#narratorControls');
   const custom=S.cues.filter(c=>speechText(c)!==c.text).length;
-  narrator.innerHTML=`<label class="field"><span>Один голос для всех реплик</span><select id="allNarrator">${S.voices.map(v=>`<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')}</select></label><button type="button" class="btn btn-ghost" id="applyNarrator">Применить ко всем</button>${voiceSpeedControl()}<button type="button" class="btn btn-ghost" id="resetSpeech" ${custom?'':'disabled'} title="Голос снова прочитает тексты реплик. Реплики и субтитры не меняются">Сбросить озвучку к репликам${custom?` (${custom})`:''}</button>`;
+  narrator.innerHTML=`<label class="field"><span>Один голос для всех реплик</span><select id="allNarrator">${langVoices().map(v=>`<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')}</select></label><button type="button" class="btn btn-ghost" id="applyNarrator">Применить ко всем</button>${voiceSpeedControl()}<button type="button" class="btn btn-ghost" id="resetSpeech" ${custom?'':'disabled'} title="Голос снова прочитает тексты реплик. Реплики и субтитры не меняются">Сбросить озвучку к репликам${custom?` (${custom})`:''}</button>`;
   syncVoiceSpeed();
   $('#applyNarrator').onclick=async()=>{if(ttsRunning)return toast('Остановите озвучку перед сменой голоса','warn');const voice=$('#allNarrator').value;if(!voice)return;S.assign=Object.fromEntries(S.cues.map(c=>[c.key,voice]));try{await saveVoiceAssignments();renderCueList();renderVoiceTable();toast('Голос применён ко всем репликам','ok');}catch(e){toast(e.message,'err');}};
   $('#resetSpeech').onclick=async()=>{
@@ -1434,7 +1439,7 @@ function renderVoiceTable() {
         ${tr ? `<audio controls preload="none" src="${url}"></audio>` : '<span class="muted tiny">аудио ещё нет</span>'}
       </span>
       <span style="display:flex;align-items:center;gap:8px;justify-content:flex-end">
-        <select data-voice-cue="${esc(c.key)}" aria-label="Голос реплики ${i+1}">${S.voices.map(v=>`<option value="${v.id}" ${vid===v.id?'selected':''}>${esc(v.name)}</option>`).join('')}</select>
+        <select data-voice-cue="${esc(c.key)}" aria-label="Голос реплики ${i+1}">${langVoices().map(v=>`<option value="${v.id}" ${vid===v.id?'selected':''}>${esc(v.name)}</option>`).join('')}</select>
         <span class="vdot" style="background:${voiceColor(vid)}" title="Цвет голоса: ${esc(S.voices.find((v) => v.id === vid)?.name || 'не назначен')}"></span>${state}
         <button class="btn btn-ghost btn-sm" data-tts-cue="${i}">${tr ? icon('redo') + ' Заново' : 'Озвучить'}</button>
       </span>
@@ -1660,53 +1665,76 @@ $('#btnClearLogs').onclick = async () => {
   catch(error){toast(error.message,'err');}
 };
 
+/* Голоса разделены на две категории: «Русский» и «English». Реплики каждого языка озвучиваются голосами своей категории. */
+const VOICE_LANGS = [['ru', 'Русский', 'Русские голоса озвучивают русские реплики.'], ['en', 'English', 'Английские голоса озвучивают английские реплики. Встроенные — те же голоса Fish Audio (модели многоязычные); добавьте свои по Voice ID.']];
+const voiceLang = v => v?.lang === 'en' ? 'en' : 'ru';
 async function saveVoices() {
   const rows = $$('#voiceList .voice-edit');
-  const ids = new Set(S.voices.map(v => v.id));
+  const ids = new Set(S.voices.map(v => `${voiceLang(v)}:${v.ref || v.id}`));
   for (const r of rows.filter(row => row.dataset.draft === 'true')) {
     const input = $('[data-f=id]', r), id = input.value.trim();
     if (!/^[A-Za-z0-9_-]+$/.test(id)) { input.focus(); throw Error('Введите корректный Fish Audio Voice ID: латинские буквы, цифры, дефис или подчёркивание'); }
-    if (ids.has(id)) { input.focus(); throw Error('Голос с таким ID уже добавлен'); }
-    ids.add(id);
+    if (ids.has(`${r.dataset.lang}:${id}`)) { input.focus(); throw Error('Голос с таким ID уже есть в этой категории'); }
+    ids.add(`${r.dataset.lang}:${id}`);
   }
   for (const r of rows) {
     const isDraft = r.dataset.draft === 'true';
     const id = isDraft ? $('[data-f=id]', r).value.trim() : r.dataset.id;
     if (!id) continue;
-    await api(isDraft ? '/api/voices' : `/api/voices/${encodeURIComponent(id)}`, { method: 'POST', body: {
-      ...(isDraft ? { id } : {}),
+    const saved = await api(isDraft ? '/api/voices' : `/api/voices/${encodeURIComponent(id)}`, { method: 'POST', body: {
+      ...(isDraft ? { id, lang: r.dataset.lang } : {}),
       name: $('[data-f=name]', r).value,
       gender: $('[data-f=gender]', r).value,
       role: $('[data-f=role]', r).value,
     }});
-    if (isDraft) { r.dataset.id = id; delete r.dataset.draft; $('[data-f=id]', r).readOnly = true; S.voices.push({ id, name: $('[data-f=name]', r).value, gender: $('[data-f=gender]', r).value, role: $('[data-f=role]', r).value }); }
+    if (isDraft) {
+      const sid = saved?.id || id;
+      r.dataset.id = sid; delete r.dataset.draft; $('[data-f=id]', r).readOnly = true;
+      S.voices.push({ id: sid, ref: sid !== id ? id : '', lang: r.dataset.lang, name: $('[data-f=name]', r).value, gender: $('[data-f=gender]', r).value, role: $('[data-f=role]', r).value });
+    }
   }
+}
+
+function voiceRow(v) {
+  const fish = v.ref || v.id;
+  return `
+    <div class="voice-edit" data-id="${esc(v.id)}" data-lang="${voiceLang(v)}">
+      <input data-f="id" value="${esc(fish)}" readonly title="Fish Audio Voice ID: ${esc(fish)}" aria-label="Fish Audio Voice ID">
+      <input data-f="name" value="${esc(v.name)}" placeholder="Название">
+      <input data-f="gender" value="${esc(v.gender)}" placeholder="пол">
+      <input data-f="role" value="${esc(v.role)}" placeholder="роль">
+      <button class="icon-btn" data-del="${esc(v.id)}" title="Удалить">🗑</button>
+    </div>`;
 }
 
 function renderVoiceEditor() {
   const box = $('#voiceList');
-  box.innerHTML = S.voices.map((v) => `
-    <div class="voice-edit" data-id="${v.id}">
-      <input data-f="id" value="${esc(v.id)}" readonly title="${esc(v.id)}" aria-label="Fish Audio Voice ID">
-      <input data-f="name" value="${esc(v.name)}" placeholder="Название">
-      <input data-f="gender" value="${esc(v.gender)}" placeholder="пол">
-      <input data-f="role" value="${esc(v.role)}" placeholder="роль">
-      <button class="icon-btn" data-del="${v.id}" title="Удалить">🗑</button>
-    </div>`).join('');
+  box.innerHTML = VOICE_LANGS.map(([lang, title, hint]) => {
+    const list = S.voices.filter(v => voiceLang(v) === lang);
+    return `<section class="voice-group" data-voice-lang="${lang}">
+      <h4>${title} <span class="muted tiny">${list.length}</span></h4>
+      <p class="muted tiny">${hint}</p>
+      <div class="voice-group-list">${list.map(voiceRow).join('') || '<p class="muted tiny voice-empty">Нет голосов — добавьте хотя бы один.</p>'}</div>
+      <button type="button" class="btn btn-ghost btn-sm" data-add-voice="${lang}">＋ Добавить голос (${title})</button>
+    </section>`;
+  }).join('');
   $$('#voiceList [data-del]').forEach((b) => b.onclick = async () => {
-    await api(`/api/voices/${b.dataset.del}`, { method: 'DELETE' });
+    await api(`/api/voices/${encodeURIComponent(b.dataset.del)}`, { method: 'DELETE' });
     await loadVoices();
   });
+  $$('#voiceList [data-add-voice]').forEach((b) => b.onclick = () => addVoiceRow(b.dataset.addVoice));
 }
-$('#btnAddVoice').onclick = () => {
+function addVoiceRow(lang) {
   const row = document.createElement('div');
-  row.className = 'voice-edit'; row.dataset.draft = 'true';
-  row.innerHTML = '<input data-f="id" placeholder="Fish Audio Voice ID" aria-label="Fish Audio Voice ID" autocomplete="off"><input data-f="name" placeholder="Название"><input data-f="gender" placeholder="пол"><input data-f="role" placeholder="роль"><button type="button" class="icon-btn" title="Удалить">🗑</button>';
+  row.className = 'voice-edit'; row.dataset.draft = 'true'; row.dataset.lang = lang;
+  row.innerHTML = '<input data-f="id" placeholder="Fish Audio Voice ID" aria-label="Fish Audio Voice ID" autocomplete="off"><input data-f="name" placeholder="Название"><input data-f="gender" placeholder="пол"><input data-f="role" placeholder="роль: диктор, герой или второй"><button type="button" class="icon-btn" title="Удалить">🗑</button>';
   row.querySelector('button').onclick = () => row.remove();
-  $('#voiceList').append(row); S.settingsDirty = true;
+  const group = $(`#voiceList [data-voice-lang="${lang}"] .voice-group-list`);
+  group.querySelector('.voice-empty')?.remove();
+  group.append(row); S.settingsDirty = true;
   $('#settingsStatus').textContent = 'Введите ID голоса Fish Audio и сохраните настройки';
   $('[data-f=id]', row).focus();
-};
+}
 
 $('#btnTestKeys').onclick = async () => {
   busy($('#btnTestKeys'), true, 'Проверяю…');

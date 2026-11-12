@@ -170,6 +170,12 @@ select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='ht
 .voice-list{display:flex;flex-direction:column;gap:7px}
 .voice-edit{display:grid;grid-template-columns:1fr 120px 110px 90px auto;gap:8px;align-items:center}
 .voice-edit input{min-height:34px}
+.voice-langs{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:14px}
+.voice-group{display:flex;flex-direction:column;gap:7px;padding:12px;border:1px solid var(--line);border-radius:var(--r-md)}
+.voice-group h4{margin:0;font-size:14px}
+.voice-group p{margin:0}
+.voice-group-list{display:flex;flex-direction:column;gap:7px}
+.voice-group>button{align-self:flex-start}
 .toasts{position:fixed;top:24px;right:24px;left:auto;bottom:auto;z-index:100;display:flex;flex-direction:column;gap:8px;width:min(420px,calc(100vw - 48px));pointer-events:none}
 .toast{display:flex;gap:12px;padding:12px 14px;border:0;border-radius:10px;background:#ecece80b;color:var(--text);font-size:13px;line-height:1.55;box-shadow:none;pointer-events:auto}
 .toast.ok{background:#6bc89e14;color:var(--ok)}

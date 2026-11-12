@@ -75,7 +75,9 @@ CREATE TABLE IF NOT EXISTS voices (
     gender   TEXT NOT NULL DEFAULT '',
     role     TEXT NOT NULL DEFAULT '',
     builtin  INTEGER NOT NULL DEFAULT 1,
-    pos      INTEGER NOT NULL DEFAULT 0
+    pos      INTEGER NOT NULL DEFAULT 0,
+    lang     TEXT NOT NULL DEFAULT 'ru',               -- категория голоса: ru | en
+    ref      TEXT NOT NULL DEFAULT ''                  -- reference_id Fish Audio, если отличается от id
 );
 
 CREATE TABLE IF NOT EXISTS voicetracks (
