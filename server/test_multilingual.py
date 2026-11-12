@@ -220,5 +220,51 @@ class AnimationFirstLanguageTests(ServerCase):
         self.assertEqual([(t['cueKey'], t['lang']) for t in tracks], [('c1', 'en')])
 
 
+class TwoVideoExportTests(ServerCase):
+    """Экспорт: русское и английское видео — отдельные задания со своей озвучкой и именем файла."""
+
+    def setUp(self):
+        super().setUp()
+        import video_export
+        self.video = video_export
+        self.folder = patch.object(video_export, 'FOLDER', Path(self.tmp.name) / 'exports')
+        self.folder.start()
+        self.launch = patch.object(video_export, 'launch')
+        self.launch.start()
+        self.store.x("INSERT INTO stories(created_at,updated_at,title,settings_json) VALUES ('now','now','t','{}')")
+        self.store.x("INSERT INTO animations(story_id,part,version,html,created_at) VALUES (1,2,1,'<html></html>','now')")
+        self.tracks = {}
+        for lang, voice in (('ru', 'ru-voice'), ('en', 'en_voice')):
+            cur = self.store.x("INSERT INTO voicetracks(story_id,part,anim_id,cue_key,voice_id,ok,created_at,lang,bytes) VALUES (1,2,1,'c1',?,1,'now',?,3)", (voice, lang))
+            self.store.x("INSERT INTO voice_audio(track_id,audio) VALUES (?,?)", (cur.lastrowid, b'mp3'))
+            self.tracks[lang] = cur.lastrowid
+
+    def tearDown(self):
+        self.launch.stop()
+        self.folder.stop()
+        super().tearDown()
+
+    def body(self, lang, track):
+        return {'animationId': 1, 'duration': 3, 'cues': [{'key': 'c1', 'text': 'x', 'start': 0, 'end': 2}],
+                'tracks': {'c1': track}, 'lang': lang}
+
+    def test_each_language_gets_its_own_video(self):
+        status, ru = self.call('/api/stories/1/exports', self.body('ru', self.tracks['ru']))
+        self.assertEqual((status, ru['lang']), (202, 'ru'))
+        status, en = self.call('/api/stories/1/exports', self.body('en', self.tracks['en']))
+        self.assertEqual((status, en['lang']), (202, 'en'))
+        self.assertNotEqual(ru['id'], en['id'])
+        self.assertEqual(self.video.output_name(ru), 'story-1-part2-ru-1080p60.mp4')
+        self.assertEqual(self.video.output_name(en), 'story-1-part2-en-1080p60.mp4')
+        self.assertEqual(self.video.output_name({'storyId': 1, 'part': 2}), 'story-1-part2-1080p60.mp4')
+        files = sorted(p.name for p in self.video.folder(en['id']).iterdir())
+        self.assertIn(f'voice-{self.tracks["en"]}.mp3', files)
+
+    def test_track_of_another_language_is_rejected(self):
+        status, reply = self.call('/api/stories/1/exports', self.body('en', self.tracks['ru']))
+        self.assertEqual(status, 400)
+        self.assertEqual(self.call('/api/stories/1/exports', self.body('de', self.tracks['ru']))[0], 400)
+
+
 if __name__ == '__main__':
     unittest.main()

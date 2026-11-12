@@ -200,7 +200,7 @@ def _int(value, lo, hi, default=0):
 
 
 def descriptor(job):
-    out = {k: job.get(k) for k in ('id', 'storyId', 'animationId', 'part', 'totalFrames', 'fps', 'width', 'height', 'attempt')}
+    out = {k: job.get(k) for k in ('id', 'storyId', 'animationId', 'part', 'lang', 'totalFrames', 'fps', 'width', 'height', 'attempt')}
     out['filename'] = video.output_name(job)
     return out
 
