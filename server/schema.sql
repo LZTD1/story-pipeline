@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS voicetracks (
     ok         INTEGER NOT NULL DEFAULT 0,
     error      TEXT    NOT NULL DEFAULT '',
     created_at TEXT    NOT NULL,
+    lang       TEXT    NOT NULL DEFAULT 'ru',          -- язык реплики: ru | en
     UNIQUE(story_id, part, anim_id, cue_key, voice_id)
 );
 CREATE INDEX IF NOT EXISTS idx_vt_story ON voicetracks(story_id, part);

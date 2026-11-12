@@ -99,5 +99,126 @@ class VoiceCategoryTests(ServerCase):
             self.assertTrue(set(reply['assign'].values()).isdisjoint(english))
 
 
+class BilingualSpeechTests(ServerCase):
+    """«Сначала озвучка»: русские и английские реплики, перевод, озвучка голосами своей категории."""
+
+    def setUp(self):
+        super().setUp()
+        self.store.x("INSERT INTO stories(created_at,updated_at,title,settings_json) VALUES ('now','now','Тест','{}')")
+        self.store.x("INSERT INTO revisions(story_id,part,version,body,is_final,created_at) VALUES (1,1,1,?,1,'now')",
+                     ('Первая реплика истории.\n\n— Кто там?',))
+        self.ru_voice = self.store.one("SELECT id FROM voices WHERE lang='ru' ORDER BY pos")['id']
+        self.en_voice = self.store.one("SELECT id FROM voices WHERE lang='en' ORDER BY pos")['id']
+        self.lengths = iter([])
+        self.patches = [patch.object(app, 'call_fish_tts', side_effect=lambda text, voice, model: f'{voice}:{text}'.encode()),
+                        patch('voice_first.duration', side_effect=lambda audio: 2.0 if b'en_' not in audio else 3.0),
+                        patch('speech_speed.tempo', side_effect=lambda audio, speed: audio),
+                        patch.object(app, 'translate_cues', side_effect=lambda texts, **kw: [f'EN {i}: {t}' for i, t in enumerate(texts, 1)])]
+        for item in self.patches:
+            item.start()
+
+    def tearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        super().tearDown()
+
+    def speech(self, action, **body):
+        return self.call(f'/api/stories/1/speech/{action}', {'part': 1, **body})
+
+    def test_languages_are_saved_and_validated(self):
+        self.assertEqual(self.call('/api/stories/1')[1]['speechLanguages'], ['ru'])
+        self.assertEqual(self.call('/api/stories/1/speech/languages', {'languages': ['en', 'ru']})[1]['languages'], ['ru', 'en'])
+        self.assertEqual(self.call('/api/stories/1')[1]['speechLanguages'], ['ru', 'en'])
+        self.assertEqual(self.call('/api/stories/1/speech/languages', {'languages': []})[0], 400)
+        self.assertEqual(self.call('/api/stories/1/speech/languages', {'languages': ['de']})[0], 400)
+
+    def test_english_cues_follow_russian_and_are_translated(self):
+        status, ru = self.speech('prepare')
+        self.assertEqual(status, 200)
+        keys = [c['key'] for c in ru['draft']['cues']]
+        status, en = self.speech('prepare', lang='en')
+        self.assertEqual([c['key'] for c in en['draft']['cues']], keys)
+        self.assertTrue(all(c['untranslated'] for c in en['draft']['cues']))
+        # Непереведённую реплику нельзя озвучить.
+        self.speech('save', lang='en', cues=[{'key': k, 'text': ''} for k in keys], assign={k: self.en_voice for k in keys})
+        status, reply = self.speech('tts', lang='en', key=keys[0], model=app.FISH_MODELS[0])
+        self.assertEqual(status, 400)
+        status, en = self.speech('translate', lang='en')
+        self.assertEqual(status, 200)
+        self.assertEqual(en['translated'], 2)
+        self.assertFalse(any(c.get('untranslated') for c in en['draft']['cues']))
+        self.assertTrue(en['draft']['cues'][0]['text'].startswith('EN 1: '))
+        # Русская реплика изменилась — английская снова ждёт перевода, остальные переводы сохраняются.
+        changed = [dict(c) for c in ru['draft']['cues']]
+        changed[1]['text'] = '— Кто стучит?'
+        self.speech('save', cues=changed, assign={k: self.ru_voice for k in keys})
+        status, en = self.speech('prepare', lang='en')
+        flags = [bool(c.get('untranslated')) for c in en['draft']['cues']]
+        self.assertEqual(flags, [False, True])
+        # Разбивать реплики можно только на русской вкладке.
+        self.assertEqual(self.speech('split', lang='en')[0], 400)
+
+    def test_each_language_is_voiced_with_its_own_voices_and_tracks(self):
+        keys = [c['key'] for c in self.speech('prepare')[1]['draft']['cues']]
+        self.speech('translate', lang='en')
+        en_cues = self.speech('prepare', lang='en')[1]['draft']['cues']
+        # Русский голос не подходит для английских реплик.
+        status, _ = self.speech('save', lang='en', cues=en_cues, assign={k: self.ru_voice for k in keys})
+        self.assertEqual(status, 400)
+        self.assertEqual(self.speech('save', lang='en', cues=en_cues, assign={k: self.en_voice for k in keys})[0], 200)
+        ru_cues = self.speech('prepare')[1]['draft']['cues']
+        self.assertEqual(self.speech('save', cues=ru_cues, assign={k: self.ru_voice for k in keys})[0], 200)
+        for key in keys:
+            self.assertEqual(self.speech('tts', key=key, model=app.FISH_MODELS[0])[0], 200)
+            status, reply = self.speech('tts', lang='en', key=key, model=app.FISH_MODELS[0])
+            self.assertEqual(status, 200, reply)
+        story = self.call('/api/stories/1')[1]
+        ru_draft, en_draft = story['speechDrafts']['1'], story['speechDrafts']['1:en']
+        self.assertTrue(all(t['voice'] == self.ru_voice for t in ru_draft['tracks'].values()))
+        self.assertTrue(all(t['voice'] == self.en_voice for t in en_draft['tracks'].values()))
+        langs = {t['id']: t['lang'] for t in story['voiceTracks']}
+        self.assertEqual({langs[t['id']] for t in en_draft['tracks'].values()}, {'en'})
+        self.assertEqual({langs[t['id']] for t in ru_draft['tracks'].values()}, {'ru'})
+        # Английский синтез идёт исходным голосом Fish Audio.
+        spoken = [call.args for call in app.call_fish_tts.call_args_list]
+        self.assertIn(self.en_voice, [args[1] for args in spoken])
+
+
+class AnimationFirstLanguageTests(ServerCase):
+    """«Сначала анимация»: английские тексты, голоса и дорожки ролика хранятся под ключом «id:en»."""
+
+    def setUp(self):
+        super().setUp()
+        self.store.x("INSERT INTO stories(created_at,updated_at,title,settings_json) VALUES ('now','now','Тест','{}')")
+        self.store.x("INSERT INTO animations(story_id,part,version,html,created_at) VALUES (1,1,1,'<html></html>','now')")
+        self.en_voice = self.store.one("SELECT id FROM voices WHERE lang='en' ORDER BY pos")['id']
+        self.ru_voice = self.store.one("SELECT id FROM voices WHERE lang='ru' ORDER BY pos")['id']
+
+    def test_translate_endpoint_and_english_assignments(self):
+        with patch.object(app, 'call_terra', return_value='[{"n": 1, "text": "Hello."}, {"n": 2, "text": "Who is there?"}]'):
+            status, reply = self.call('/api/stories/1/translate', {'cues': [{'key': 'c1', 'text': 'Привет.'}, {'key': 'c2', 'text': 'Кто тАм?'}]})
+        self.assertEqual(status, 200)
+        self.assertEqual(reply['texts'], {'c1': 'Hello.', 'c2': 'Who is there?'})
+        with patch.object(app, 'call_terra', return_value='[{"n": 1, "text": "Hello."}]'):
+            self.assertEqual(self.call('/api/stories/1/translate', {'cues': [{'key': 'c1', 'text': 'А'}, {'key': 'c2', 'text': 'Б'}]})[0], 502)
+        body = {'assign': {'c1': self.en_voice}, 'texts': {'c1': 'Hello.'}, 'speech': {}, 'lang': 'en'}
+        self.assertEqual(self.call('/api/stories/1/voice-assignments/1', body)[0], 200)
+        self.assertEqual(self.call('/api/stories/1/voice-assignments/1', {**body, 'assign': {'c1': self.ru_voice}})[0], 400)
+        story = self.call('/api/stories/1')[1]
+        self.assertEqual(story['cueTexts']['1:en'], {'c1': 'Hello.'})
+        self.assertNotIn('1', story['cueTexts'])
+
+    def test_english_tts_is_stored_separately(self):
+        with patch.object(app, 'call_fish_tts', return_value=b'mp3'), patch('speech_speed.tempo', side_effect=lambda a, s: a):
+            body = {'animationId': 1, 'cues': [{'key': 'c1', 'text': 'Hello.'}], 'assign': {'c1': self.en_voice}, 'model': 'x'}
+            status, reply = self.call('/api/stories/1/voices/tts', {**body, 'lang': 'en'})
+            self.assertEqual((status, reply['failed']), (200, []))
+            # Английский голос для русских реплик не подходит.
+            status, reply = self.call('/api/stories/1/voices/tts', body)
+            self.assertEqual(len(reply['failed']), 1)
+        tracks = self.call('/api/stories/1')[1]['voiceTracks']
+        self.assertEqual([(t['cueKey'], t['lang']) for t in tracks], [('c1', 'en')])
+
+
 if __name__ == '__main__':
     unittest.main()
