@@ -165,6 +165,7 @@
     if (!job?.id) return;
     builds.set(slot(job.storyId, job.animationId, job.lang === 'en' ? 'en' : 'ru'), job);
     renderLangs();
+    window.dispatchEvent(new CustomEvent('export-status'));
   }
   function langRow(lang) {
     const job = builds.get(slot(S.story.id, S.viewedAnimId, lang));

@@ -1360,7 +1360,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self.agent_allowed():
             return self.fail(401, "Нужен ключ компьютера")
-        clip = re.fullmatch(r"/api/agent/publish/([a-f0-9]{24})/(youtube|tiktok)/video", path)
+        clip = re.fullmatch(r"/api/agent/publish/([a-f0-9]{24})/(youtube2?|tiktok2?)/video", path)
         if clip:
             agent_hub.touch()
             try:
@@ -1386,7 +1386,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if command:
                 return self.ok(publish.command_report(command[1], data))
-            action = re.fullmatch(r"/api/agent/publish/([a-f0-9]{24})/(youtube|tiktok)/(progress|done|fail)", path)
+            action = re.fullmatch(r"/api/agent/publish/([a-f0-9]{24})/(youtube2?|tiktok2?)/(progress|done|fail)", path)
             if not action:
                 return self.fail(404, "Неизвестный маршрут")
             jid, platform, name = action.groups()
@@ -1566,7 +1566,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/publish/status":
             self.ok(publish.status(self.publish_agent_state()))
             return True
-        shot = re.fullmatch(r"/api/stories/(\d+)/publish/([a-f0-9]{24})/(youtube|tiktok)/screenshot", path)
+        shot = re.fullmatch(r"/api/stories/(\d+)/publish/([a-f0-9]{24})/(youtube2?|tiktok2?)/screenshot", path)
         if shot:
             try:
                 self.send_publish_file(publish.screenshot_path(int(shot[1]), shot[2], shot[3]), "image/jpeg")
@@ -1615,7 +1615,7 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def publish_post(self, path: str, data: dict) -> bool:
-        command = re.fullmatch(r"/api/publish/(youtube|tiktok)/(login|check|logout)", path)
+        command = re.fullmatch(r"/api/publish/(youtube2?|tiktok2?)/(login|check|logout)", path)
         if command:
             agent = self.publish_agent_state()
             if not agent["online"]:

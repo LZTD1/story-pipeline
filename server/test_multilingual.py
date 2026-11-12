@@ -341,5 +341,99 @@ class TwoVideoExportTests(ServerCase):
         self.assertEqual(self.call('/api/stories/1/exports', self.body('de', self.tracks['ru']))[0], 400)
 
 
+class TwoAccountPublishTests(unittest.TestCase):
+    """Публикация: по два аккаунта YouTube и TikTok, у каждого своё описание и свой профиль браузера на ПК."""
+
+    def setUp(self):
+        import publish
+        import test_publish
+        self.publish, self.helpers = publish, test_publish
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__('shutil').rmtree, self.tmp, True)
+        for name, value in (('FOLDER', self.tmp / 'publish'), ('SHORTS_MAX', 180.0)):
+            patcher = patch.object(publish, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def upload(self, seconds=5):
+        video = self.tmp / 'v.mp4'
+        self.helpers.make_video(video, seconds)
+        with video.open('rb') as stream:
+            return self.publish.receive_upload(7, 1, 'v.mp4', video.stat().st_size, stream)['id']
+
+    def login(self, *channels):
+        for channel in channels:
+            self.publish.set_account(channel, state='ok', account=f'{channel}-acc', checkedAt=1, message='')
+
+    def test_status_has_four_accounts_and_second_accounts_log_in_separately(self):
+        status = self.publish.status({'online': True})
+        self.assertEqual(status['channels'], ['youtube', 'youtube2', 'tiktok', 'tiktok2'])
+        self.assertEqual((status['youtube2']['platform'], status['tiktok2']['platform']), ('youtube', 'tiktok'))
+        self.publish.request_command('youtube2', 'login')
+        self.publish.request_command('youtube', 'login')  # другой аккаунт — своя команда
+        task = self.publish.claim('PC')
+        self.assertEqual((task['platform'], task['channel']), ('youtube', 'youtube2'))
+        self.publish.command_report(task['id'], {'final': True, 'state': 'ok', 'account': 'English channel'})
+        status = self.publish.status({})
+        self.assertEqual(status['youtube2']['account'], 'English channel')
+        self.assertEqual(status['youtube']['state'], 'none')
+        with self.assertRaises(ValueError):
+            self.publish.request_command('youtube3', 'login')
+
+    def test_each_account_gets_its_own_description(self):
+        self.login('youtube', 'youtube2', 'tiktok', 'tiktok2')
+        uid = self.upload()
+        job = self.publish.start(7, {'part': 1, 'source': {'uploadId': uid}, 'confirm': 'auto', 'targets': {
+            'youtube': {'enabled': True, 'title': 'Стук ночью', 'description': '#история'},
+            'youtube2': {'enabled': True, 'title': 'Knock at night', 'description': '#story', 'privacy': 'unlisted'},
+            'tiktok': {'enabled': True, 'caption': 'Стук ночью #тикток'},
+            'tiktok2': {'enabled': True, 'caption': 'Knock at night #tiktok', 'aigc': False},
+            }})
+        self.assertEqual(list(job['targets']), ['youtube', 'youtube2', 'tiktok', 'tiktok2'])
+        tasks = {}
+        for _ in range(4):
+            task = self.publish.claim('PC')
+            tasks[task['channel']] = task
+        self.assertEqual((tasks['youtube']['title'], tasks['youtube2']['title']), ('Стук ночью', 'Knock at night'))
+        self.assertIn('#story', tasks['youtube2']['description'])
+        self.assertIn('#Shorts', tasks['youtube2']['description'])
+        self.assertNotIn('#история', tasks['youtube2']['description'])
+        self.assertEqual(tasks['youtube2']['privacy'], 'unlisted')
+        self.assertEqual((tasks['tiktok']['caption'], tasks['tiktok2']['caption']), ('Стук ночью #тикток', 'Knock at night #tiktok'))
+        self.assertEqual((tasks['tiktok2']['platform'], tasks['tiktok2']['aigc'], tasks['tiktok2']['account']), ('tiktok', False, 'tiktok2-acc'))
+        self.assertTrue(tasks['tiktok2']['source']['path'].endswith('/tiktok2/video'))
+        self.publish.agent_done(job['id'], 'youtube2', {'url': 'https://www.youtube.com/shorts/abc', 'account': 'English channel'})
+        self.publish.agent_fail(job['id'], 'tiktok2', {'reason': 'login', 'message': 'нет входа'})
+        saved = self.publish.read_job(job['id'])
+        self.assertEqual(saved['targets']['youtube2']['status'], 'done')
+        self.assertIn('TikTok 2', saved['targets']['tiktok2']['message'])
+        self.assertEqual(self.publish.status({})['tiktok2']['state'], 'expired')
+        self.assertEqual(self.publish.status({})['tiktok']['state'], 'ok')
+
+    def test_second_account_needs_its_own_login_and_title(self):
+        self.login('youtube')
+        uid = self.upload()
+        with self.assertRaisesRegex(ValueError, 'YouTube 2'):
+            self.publish.start(7, {'source': {'uploadId': uid}, 'targets': {'youtube2': {'enabled': True, 'title': 'T'}}})
+        self.login('youtube2')
+        with self.assertRaisesRegex(ValueError, 'YouTube 2: укажите название'):
+            self.publish.start(7, {'source': {'uploadId': uid}, 'targets': {'youtube2': {'enabled': True}}})
+        with self.assertRaises(ValueError):
+            self.publish.start(7, {'source': {'uploadId': uid}, 'targets': {'vk': {'enabled': True}}})
+
+    def test_agent_keeps_a_browser_profile_per_account(self):
+        import publish_agent as agent
+        config = {'profiles': str(self.tmp / 'profiles')}
+        agent.profile_dir('youtube', config).mkdir(parents=True)
+        # Профиль первого аккаунта есть, второго — нет: второй аккаунт ещё не входил.
+        self.assertEqual(agent.check('youtube', config, profile='youtube2')['state'], 'none')
+        self.assertEqual(agent.logout('youtube', config, 'youtube2')['state'], 'none')
+        self.assertTrue(agent.profile_dir('youtube', config).exists())
+        agent.profile_dir('youtube2', config).mkdir(parents=True)
+        self.assertEqual(agent.logout('youtube', config, 'youtube2')['state'], 'none')
+        self.assertFalse(agent.profile_dir('youtube2', config).exists())
+        self.assertTrue(agent.profile_dir('youtube', config).exists())
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -135,6 +135,24 @@ cookie должна быть без него, иначе браузер её н�
   длину ролика, публикация завершится понятной ошибкой со снимком экрана — ролик
   не обрезается, файл хранится 6 ч для кнопки «Повторить».
 
+### Два аккаунта YouTube и два аккаунта TikTok
+
+На каждой площадке можно подключить **два аккаунта**: «YouTube · аккаунт 1/2» и «TikTok · аккаунт 1/2»
+(внутренние имена `youtube`, `youtube2`, `tiktok`, `tiktok2`). У каждого аккаунта:
+
+- свой профиль браузера на ПК (`profiles/youtube`, `profiles/youtube2`, `profiles/tiktok`, `profiles/tiktok2`) —
+  входите во второй аккаунт своим логином кнопкой «Войти в YouTube 2» / «Войти в TikTok 2»;
+- своя подпись: у YouTube — название и описание, у TikTok — подпись; черновики сохраняются в браузере по части;
+- свой доступ, «Снят для детей» / «Создано ИИ» и своя обрезка для Shorts;
+- своё видео: если отмечены оба языка, у аккаунта есть поле «Видео: Русское / Английское» (по умолчанию
+  аккаунт 1 — русское, аккаунт 2 — английское). Аккаунты с одним и тем же роликом уходят одним заданием,
+  с разными — отдельными; «Другой файл» отправляет один выбранный MP4 во все отмеченные аккаунты.
+
+API: `POST /api/publish/<youtube|youtube2|tiktok|tiktok2>/<login|check|logout>`; `POST /api/stories/<id>/publish`
+принимает `targets: {"youtube": {enabled, title, description, privacy, madeForKids, trim}, "tiktok2": {enabled,
+caption, privacy, aigc}, …}` (старый формат `youtube` / `tiktok` + общие `title` / `description` по-прежнему
+работает и означает первые аккаунты). Агент обновляется сам и получает в задании `channel` — профиль аккаунта.
+
 ### Вход в аккаунты
 
 1. Запустите агента на ПК и дождитесь в блоке «Аккаунты» на шаге 10 отметки, что ПК
@@ -498,7 +516,7 @@ POST /api/stories/<id>/audio-generate/<part>   {mode: "music-prompt"} — пол
 POST /api/stories/<id>/exports            {target: "server" | "pc", lang: "ru" | "en"} — собрать MP4 языка
 GET  /api/stories/<id>/exports/<jobId>    POST …/cancel | …/resume {target}
 GET  /api/publish/status                 аккаунты YouTube/TikTok на ПК, агент на связи, лимит Shorts
-POST /api/publish/<youtube|tiktok>/<login|check|logout>   вход в окне на ПК, проверка, выход (409 — ПК не на связи или занят)
+POST /api/publish/<youtube|youtube2|tiktok|tiktok2>/<login|check|logout>   вход в окне на ПК, проверка, выход (409 — ПК не на связи или занят)
 POST /api/stories/<id>/publish/upload?part=&name=   MP4 с компьютера (тело запроса — файл)
 POST /api/stories/<id>/publish           запуск публикации (202)   GET …/publish?part= — список
 GET  /api/stories/<id>/publish/<jobId>   POST …/<jobId>/retry | …/<jobId>/cancel

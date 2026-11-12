@@ -34,6 +34,17 @@ ROOT = Path(__file__).resolve().parent.parent
 FOLDER = ROOT / 'server' / 'publish'
 PLATFORMS = ('youtube', 'tiktok')
 NAMES = {'youtube': 'YouTube', 'tiktok': 'TikTok'}
+# Два аккаунта на площадку: «youtube» и «tiktok» — первые (как раньше), «youtube2» и «tiktok2» — вторые.
+# У каждого аккаунта свой профиль браузера на ПК, своя подпись и своё описание.
+CHANNELS = ('youtube', 'youtube2', 'tiktok', 'tiktok2')
+CHANNEL_NAMES = {'youtube': 'YouTube', 'youtube2': 'YouTube 2', 'tiktok': 'TikTok', 'tiktok2': 'TikTok 2'}
+
+
+def platform_of(channel):
+    """youtube2 → youtube, tiktok2 → tiktok."""
+    if channel not in CHANNELS:
+        raise ValueError('Неизвестный аккаунт')
+    return channel.rstrip('2')
 
 SHORTS_MAX = shorts.SHORTS_MAX
 UPLOAD_LIMIT = 4 * 1024 ** 3   # TikTok принимает до 4 ГБ
@@ -106,12 +117,13 @@ def _accounts():
         data = {}
     if not isinstance(data, dict):
         data = {}
-    for platform in PLATFORMS:
-        item = data.get(platform) if isinstance(data.get(platform), dict) else {}
-        data[platform] = {'state': item.get('state') if item.get('state') in ACCOUNT_STATES else 'none',
-                          'account': str(item.get('account') or '')[:120], 'checkedAt': item.get('checkedAt') or 0,
-                          'message': str(item.get('message') or '')[:400]}
-    data['commands'] = [c for c in data.get('commands') or [] if isinstance(c, dict) and c.get('platform') in PLATFORMS]
+    for channel in CHANNELS:
+        item = data.get(channel) if isinstance(data.get(channel), dict) else {}
+        data[channel] = {'state': item.get('state') if item.get('state') in ACCOUNT_STATES else 'none',
+                         'account': str(item.get('account') or '')[:120], 'checkedAt': item.get('checkedAt') or 0,
+                         'message': str(item.get('message') or '')[:400]}
+    # Поле platform команды хранит аккаунт (youtube2 и т. п.); старые команды — youtube / tiktok.
+    data['commands'] = [c for c in data.get('commands') or [] if isinstance(c, dict) and c.get('platform') in CHANNELS]
     return data
 
 
@@ -149,7 +161,8 @@ def _expire_commands(data, now):
 
 
 def request_command(platform, kind, now=None):
-    if platform not in PLATFORMS or kind not in COMMANDS:
+    """platform — аккаунт: youtube, youtube2, tiktok или tiktok2."""
+    if platform not in CHANNELS or kind not in COMMANDS:
         raise ValueError('Неизвестная команда')
     now = now or time.time()
     with LOCK:
@@ -157,7 +170,7 @@ def request_command(platform, kind, now=None):
         _expire_commands(data, now)
         busy = next((c for c in data['commands'] if c['platform'] == platform), None)
         if busy:
-            raise ValueError(f'{NAMES[platform]}: уже выполняется {COMMAND_TEXT[busy["type"]]} — дождитесь окончания')
+            raise ValueError(f'{CHANNEL_NAMES[platform]}: уже выполняется {COMMAND_TEXT[busy["type"]]} — дождитесь окончания')
         data['commands'].append({'id': secrets.token_hex(8), 'platform': platform, 'type': kind, 'status': 'waiting',
                                  'createdAt': now, 'message': 'Ждём компьютер…'})
         data[platform]['message'] = ''
@@ -199,10 +212,12 @@ def status(agent=None, now=None):
     out = {'shortsMaxSeconds': SHORTS_MAX,
            'agent': {'online': bool(agent.get('online')), 'name': agent.get('name') or '',
                      'supportsPublish': bool(agent.get('supportsPublish'))}}
-    for platform in PLATFORMS:
-        command = next((c for c in data['commands'] if c['platform'] == platform), None)
-        out[platform] = {**data[platform], 'command': {'type': command['type'], 'status': command['status'],
-                                                       'message': command.get('message') or ''} if command else None}
+    for channel in CHANNELS:
+        command = next((c for c in data['commands'] if c['platform'] == channel), None)
+        out[channel] = {**data[channel], 'platform': platform_of(channel), 'name': CHANNEL_NAMES[channel],
+                        'command': {'type': command['type'], 'status': command['status'],
+                                    'message': command.get('message') or ''} if command else None}
+    out['channels'] = list(CHANNELS)
     return out
 
 
@@ -339,14 +354,28 @@ def youtube_description(title, description):
     return description
 
 
+def requested_targets(data):
+    """Аккаунты задания: {"targets": {канал: {...}}}; старый формат youtube / tiktok + общая подпись
+    превращается в первые аккаунты обеих площадок."""
+    targets = data.get('targets')
+    if isinstance(targets, dict):
+        unknown = [key for key in targets if key not in CHANNELS]
+        if unknown:
+            raise ValueError('Неизвестный аккаунт: ' + ', '.join(map(str, unknown))[:100])
+        return {key: dict(value) for key, value in targets.items() if isinstance(value, dict)}
+    title, description = data.get('title'), data.get('description')
+    youtube, tiktok = dict(data.get('youtube') or {}), dict(data.get('tiktok') or {})
+    youtube.setdefault('title', title)
+    youtube.setdefault('description', description)
+    tiktok.setdefault('title', title)
+    tiktok.setdefault('description', description)
+    return {'youtube': youtube, 'tiktok': tiktok}
+
+
 def validate(data, meta):
-    youtube, tiktok = data.get('youtube') or {}, data.get('tiktok') or {}
-    if not youtube.get('enabled') and not tiktok.get('enabled'):
-        raise ValueError('Выберите хотя бы одну площадку')
-    title = re.sub(r'[<>]', '', str(data.get('title') or '')).strip()
-    description = str(data.get('description') or '').strip()
-    if len(description) > 4800:
-        raise ValueError('Описание длиннее 4800 символов')
+    wanted = {key: value for key, value in requested_targets(data).items() if value.get('enabled')}
+    if not wanted:
+        raise ValueError('Выберите хотя бы один аккаунт')
     confirm = data.get('confirm') or 'auto'
     if confirm not in CONFIRM:
         raise ValueError('Неизвестный режим подтверждения')
@@ -354,31 +383,46 @@ def validate(data, meta):
     now = time.time()
     waiting = {'status': 'waiting', 'message': 'Ждём компьютер…', 'progress': 0, 'waitingSince': now}
     targets = {}
-    for platform, options in (('youtube', youtube), ('tiktok', tiktok)):
-        if options.get('enabled') and account(platform)['state'] != 'ok':
-            raise ValueError(f'Сначала войдите в {NAMES[platform]}: кнопка «Войти» в блоке «Аккаунты»')
-    if youtube.get('enabled'):
-        if not title:
-            raise ValueError('Укажите название — без него YouTube не примет ролик')
-        if len(title) > 100:
-            raise ValueError('Название для YouTube — не длиннее 100 символов')
-        privacy = youtube.get('privacy') or YT_DEFAULT_PRIVACY
-        if privacy not in YT_PRIVACY:
-            raise ValueError('Выберите доступ для YouTube')
-        if meta['width'] > meta['height']:
-            raise ValueError('YouTube Shorts принимает только вертикальные или квадратные ролики')
-        if not plan['fits'] and not youtube.get('trim'):
-            raise ValueError(f'Ролик длится {clock(meta["duration"])}, а YouTube Shorts принимает до {clock(SHORTS_MAX)}. '
-                             'Согласитесь обрезать конец или снимите галочку YouTube Shorts.')
-        targets['youtube'] = {**waiting, 'privacy': privacy, 'madeForKids': bool(youtube.get('madeForKids')),
-                              'trim': not plan['fits'], 'sendDuration': round(plan['youtube'], 3)}
-    if tiktok.get('enabled'):
-        privacy = tiktok.get('privacy') or TT_DEFAULT_PRIVACY
-        if privacy not in TT_PRIVACY:
-            raise ValueError('Выберите, кто увидит ролик в TikTok')
-        caption = str(tiktok.get('caption') or ' '.join(x for x in (title, description) if x)).strip()
-        targets['tiktok'] = {**waiting, 'privacy': privacy, 'caption': caption[:TT_CAPTION_MAX], 'aigc': bool(tiktok.get('aigc', True)),
-                             'trim': False, 'sendDuration': meta['duration']}  # TikTok: всегда целиком
+    for channel in wanted:
+        if account(channel)['state'] != 'ok':
+            raise ValueError(f'Сначала войдите в {CHANNEL_NAMES[channel]}: кнопка «Войти» в блоке «Аккаунты»')
+    for channel in CHANNELS:
+        options = wanted.get(channel)
+        if not options:
+            continue
+        name = CHANNEL_NAMES[channel]
+        # У каждого аккаунта своя подпись: название и описание (YouTube) или подпись TikTok.
+        title = re.sub(r'[<>]', '', str(options.get('title') or data.get('title') or '')).strip()
+        description = str(options.get('description') if options.get('description') is not None else data.get('description') or '').strip()
+        if len(description) > 4800:
+            raise ValueError(f'{name}: описание длиннее 4800 символов')
+        if platform_of(channel) == 'youtube':
+            if not title:
+                raise ValueError(f'{name}: укажите название — без него YouTube не примет ролик')
+            if len(title) > 100:
+                raise ValueError(f'{name}: название — не длиннее 100 символов')
+            privacy = options.get('privacy') or YT_DEFAULT_PRIVACY
+            if privacy not in YT_PRIVACY:
+                raise ValueError(f'{name}: выберите доступ')
+            if meta['width'] > meta['height']:
+                raise ValueError('YouTube Shorts принимает только вертикальные или квадратные ролики')
+            if not plan['fits'] and not options.get('trim'):
+                raise ValueError(f'Ролик длится {clock(meta["duration"])}, а YouTube Shorts принимает до {clock(SHORTS_MAX)}. '
+                                 f'Согласитесь обрезать конец для {name} или снимите его галочку.')
+            targets[channel] = {**waiting, 'platform': 'youtube', 'title': title, 'description': description, 'privacy': privacy,
+                                'madeForKids': bool(options.get('madeForKids')),
+                                'trim': not plan['fits'], 'sendDuration': round(plan['youtube'], 3)}
+        else:
+            privacy = options.get('privacy') or TT_DEFAULT_PRIVACY
+            if privacy not in TT_PRIVACY:
+                raise ValueError(f'{name}: выберите, кто увидит ролик')
+            caption = str(options.get('caption') or ' '.join(x for x in (title, description) if x)).strip()
+            targets[channel] = {**waiting, 'platform': 'tiktok', 'privacy': privacy, 'caption': caption[:TT_CAPTION_MAX],
+                                'aigc': bool(options.get('aigc', True)),
+                                'trim': False, 'sendDuration': meta['duration']}  # TikTok: всегда целиком
+    first = next((t for t in targets.values() if t.get('title')), {})
+    title = re.sub(r'[<>]', '', str(data.get('title') or first.get('title') or '')).strip()[:100]
+    description = str(data.get('description') or first.get('description') or '').strip()[:4800]
     return title, description, confirm, targets
 
 
@@ -449,19 +493,23 @@ def expire(now=None):
                 finish(job['id'])
 
 
-def task_for(job, platform):
-    target = job['targets'][platform]
+def task_for(job, channel):
+    target = job['targets'][channel]
+    platform = platform_of(channel)
     source = job['source']
     if source['kind'] == 'pc':
         src = {'kind': 'pc', 'path': source.get('path'), 'name': source.get('name')}
     else:
-        src = {'kind': 'download', 'path': f'/api/agent/publish/{job["id"]}/{platform}/video',
+        src = {'kind': 'download', 'path': f'/api/agent/publish/{job["id"]}/{channel}/video',
                'size': job.get('size'), 'name': source.get('name')}
-    task = {'kind': 'publish', 'jid': job['id'], 'platform': platform, 'confirm': job.get('confirm') or 'auto',
+    # channel — профиль браузера на ПК (youtube2 → profiles/youtube2), platform — сайт.
+    task = {'kind': 'publish', 'jid': job['id'], 'platform': platform, 'channel': channel, 'confirm': job.get('confirm') or 'auto',
             'duration': job['duration'], 'source': src, 'privacy': target.get('privacy'),
-            'shortsMax': SHORTS_MAX, 'trim': None, 'account': account(platform).get('account') or ''}
+            'shortsMax': SHORTS_MAX, 'trim': None, 'account': account(channel).get('account') or ''}
     if platform == 'youtube':
-        task.update(title=job['title'][:100], description=youtube_description(job['title'], job['description']),
+        title = target.get('title') or job['title']
+        description = target['description'] if target.get('description') is not None else job['description']
+        task.update(title=title[:100], description=youtube_description(title, description),
                     madeForKids=bool(target.get('madeForKids')))
         if target.get('trim'):
             task['trim'] = {'keep': target['sendDuration'], 'fade': FADE}
@@ -480,24 +528,25 @@ def claim(agent_name='ПК', now=None):
         if command:
             command.update(status='running', leaseAt=now, agent=agent_name, message='Компьютер взял команду…')
             _atomic_write(accounts_path(), data)
-            return {'kind': command['type'], 'id': command['id'], 'platform': command['platform']}
+            return {'kind': command['type'], 'id': command['id'], 'platform': platform_of(command['platform']),
+                    'channel': command['platform']}
         if changed:
             _atomic_write(accounts_path(), data)
         expire(now)
         for job in all_jobs():
             if job.get('status') != 'running':
                 continue
-            for platform in PLATFORMS:
-                target = job['targets'].get(platform)
+            for channel in CHANNELS:
+                target = job['targets'].get(channel)
                 if target and target['status'] == 'waiting':
-                    job = update_target(job['id'], platform, status='running', leaseAt=now, agent=agent_name, cancel=False,
+                    job = update_target(job['id'], channel, status='running', leaseAt=now, agent=agent_name, cancel=False,
                                         progress=0, message=f'Компьютер «{agent_name}» начал публикацию')
-                    return task_for(job, platform)
+                    return task_for(job, channel)
     return None
 
 
 def _running_target(jid, platform):
-    if platform not in PLATFORMS:
+    if platform not in CHANNELS:
         raise FileNotFoundError(platform)
     job = read_job(jid)
     target = job['targets'].get(platform)
@@ -540,11 +589,12 @@ def agent_done(jid, platform, data):
         if target['status'] != 'running':
             return job
         name = str(data.get('account') or '')[:120]
-        if platform == 'youtube':
+        who = f' · {name}' if name else ''
+        if platform_of(platform) == 'youtube':
             trimmed = f' · обрезано до {clock(target["sendDuration"])}' if target.get('trim') else ''
-            message = f'Опубликовано в YouTube Shorts ({YT_PRIVACY_NAMES.get(target["privacy"], target["privacy"])}){trimmed}.'
+            message = f'Опубликовано в YouTube Shorts{who} ({YT_PRIVACY_NAMES.get(target["privacy"], target["privacy"])}){trimmed}.'
         else:
-            message = (f'Опубликовано в TikTok целиком, {clock(job["duration"])} '
+            message = (f'Опубликовано в TikTok{who} целиком, {clock(job["duration"])} '
                        f'(видят: {TT_PRIVACY_NAMES.get(target["privacy"], target["privacy"])}).')
         if data.get('manual'):
             message += ' Подтверждено вами в окне на ПК.'
@@ -569,10 +619,11 @@ def agent_fail(jid, platform, data):
         if reason == 'cancelled':
             patch.update(status='cancelled', message='Отменено')
         elif reason == 'login':
-            patch['message'] = f'{NAMES[platform]}: сессия истекла — нажмите «Войти», затем «Повторить»'
+            patch['message'] = f'{CHANNEL_NAMES[platform]}: сессия истекла — нажмите «Войти», затем «Повторить»'
             set_account(platform, state='expired', checkedAt=time.time(), message='Сессия истекла — войдите заново')
         else:
-            patch['message'] = message if message.startswith(NAMES[platform]) else f'{NAMES[platform]}: {message}'
+            site = NAMES[platform_of(platform)]
+            patch['message'] = message if message.startswith(site) else f'{CHANNEL_NAMES[platform]}: {message}'
         shot = data.get('screenshot')
         if isinstance(shot, str) and shot:
             try:
@@ -589,7 +640,7 @@ def agent_fail(jid, platform, data):
 def screenshot_path(sid, jid, platform):
     job = read_job(jid)
     path = job_dir(jid) / f'{platform}.jpg'
-    if job['storyId'] != int(sid) or platform not in PLATFORMS or not path.is_file():
+    if job['storyId'] != int(sid) or platform not in CHANNELS or not path.is_file():
         raise FileNotFoundError(jid)
     return path
 
@@ -642,7 +693,7 @@ def retry(sid, jid):
             raise ValueError('Файл ролика уже удалён с сервера — выберите ролик заново')
         for platform in failed:
             if account(platform)['state'] != 'ok':
-                raise ValueError(f'Сначала войдите в {NAMES[platform]}, затем нажмите «Повторить»')
+                raise ValueError(f'Сначала войдите в {CHANNEL_NAMES[platform]}, затем нажмите «Повторить»')
         now = time.time()
         for platform in failed:
             job['targets'][platform].update(status='waiting', message='Ждём компьютер…', progress=0,

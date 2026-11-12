@@ -803,3 +803,6 @@ b.sfx-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .export-lang{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .export-lang .pub-bar{width:120px}
 .export-lang[data-state="error"] .muted,.export-lang[data-state="interrupted"] .muted{color:var(--danger)}
+.pub-source{margin-top:14px}
+.pub-lang[hidden]{display:none}
+.pub-platform.is-off .pub-lang{opacity:.45}
