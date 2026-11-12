@@ -42,6 +42,7 @@ import sound_fx
 import video_export
 import agent_hub
 import publish
+import warmup
 import content_profiles
 import runtime_dependencies
 import style_design
@@ -1413,6 +1414,17 @@ class Handler(BaseHTTPRequestHandler):
     def agent_post(self, path: str):
         if not self.agent_allowed():
             return self.fail(401, "Нужен ключ компьютера")
+        heat = re.fullmatch(r"/api/agent/warmup/([a-f0-9]{24})/(progress|done|fail)", path)
+        if heat:
+            # Отчёты агента о прогреве TikTok: статистика, «пора остановиться», итог.
+            agent_hub.touch()
+            data = self.body_json()
+            try:
+                if heat[2] == 'progress':
+                    return self.ok(warmup.progress(heat[1], data))
+                return self.ok(warmup.finish(heat[1], data, failed=heat[2] == 'fail'))
+            except FileNotFoundError:
+                return self.fail(404, 'Сеанс прогрева не найден')
         if path == "/api/agent/heartbeat":
             data = self.body_json()
             reply = agent_hub.heartbeat(data)
@@ -1660,6 +1672,8 @@ class Handler(BaseHTTPRequestHandler):
     def api_get(self, path: str):
         if PUBLISH_PATH.match(path) and self.publish_get(path):
             return
+        if path == '/api/warmup':
+            return self.ok(warmup.status(self.publish_agent_state()))
         export_job = re.fullmatch(r'/api/stories/(\d+)/exports/([a-f0-9]{24})', path)
         if export_job:
             try:
@@ -1878,6 +1892,19 @@ class Handler(BaseHTTPRequestHandler):
         data = self.body_json()
         if publishing and self.publish_post(path, data):
             return
+        heat = re.fullmatch(r'/api/warmup/(tiktok2?)(?:/(start|stop))?', path)
+        if heat:
+            # Прогрев TikTok («Настройки»): сохранить настройки аккаунта, запустить или остановить сеанс.
+            try:
+                if heat[2] == 'start':
+                    warmup.start(heat[1])
+                elif heat[2] == 'stop':
+                    warmup.stop(heat[1])
+                else:
+                    warmup.set_config(heat[1], data.get('config'))
+            except ValueError as error:
+                return self.fail(400, str(error))
+            return self.ok(warmup.status(self.publish_agent_state()))
         export_start = re.fullmatch(r'/api/stories/(\d+)/exports', path)
         if export_start:
             try:
@@ -2760,6 +2787,7 @@ def main():
     video_export.start_pruner()
     publish.restore()   # незавершённые публикации → «Повторить», старые файлы удаляются
     publish.start_pruner()
+    warmup.start_scheduler()   # прогрев TikTok по расписанию
     load_settings()   # прогрев кеша и создание settings.json
 
     pwd = auth.get_password()

@@ -1,0 +1,371 @@
+"""Прогрев TikTok: настройки, расписание, автоотключение, сеансы на сервере и просмотр ленты агентом."""
+import json
+import random
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+import publish
+import publish_agent as agent
+import warmup
+from test_publish_agent import BROWSER, FFMPEG
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        patcher = patch.object(publish, 'FOLDER', self.tmp / 'publish')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def login(channel='tiktok'):
+        publish.set_account(channel, state='ok', account='@warm', checkedAt=time.time(), message='')
+
+    @staticmethod
+    def at(text, zone='Europe/Moscow'):
+        return datetime.fromisoformat(text).replace(tzinfo=ZoneInfo(zone)).timestamp()
+
+
+class ConfigTests(Base):
+    def test_defaults_and_validation(self):
+        config = warmup.account_config('tiktok')
+        self.assertFalse(config['enabled'])
+        self.assertEqual(config['duration'], 30)
+        saved = warmup.set_config('tiktok', {'enabled': True, 'duration': 45, 'timezone': 'Europe/Moscow',
+                                             'schedule': {'enabled': True, 'times': ['21:05', '9:30', '14:00'], 'duration': 25}})
+        self.assertEqual(saved['schedule']['times'], ['09:30', '14:00', '21:05'])
+        self.assertEqual((saved['duration'], saved['timezone']), (45, 'Europe/Moscow'))
+        self.assertEqual(warmup.account_config('tiktok')['schedule']['duration'], 25)
+        self.assertFalse(warmup.account_config('tiktok2')['enabled'])  # у второго аккаунта свои настройки
+        for bad in ({'duration': 2}, {'duration': 30.5}, {'schedule': {'times': ['10:00', '11:00', '12:00', '13:00']}},
+                    {'schedule': {'times': ['25:00']}}, {'schedule': {'times': ['10:00', '10:00']}},
+                    {'rules': {'like': 70, 'comment': 40}}, {'rules': {'skip': 0, 'half': 0, 'full': 0, 'halfPlus': 0}}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                warmup.set_config('tiktok', bad)
+        self.assertEqual(warmup.set_config('tiktok', {'timezone': 'Mars/Base'})['timezone'], 'UTC')
+        with self.assertRaises(ValueError):
+            warmup.set_config('youtube', {'enabled': True})
+
+
+class SessionTests(Base):
+    def test_manual_start_needs_switch_and_login(self):
+        with self.assertRaisesRegex(ValueError, 'включите'):
+            warmup.start('tiktok')
+        warmup.set_config('tiktok', {'enabled': True})
+        with self.assertRaisesRegex(ValueError, 'войдите'):
+            warmup.start('tiktok')
+        self.login()
+        session = warmup.start('tiktok', now=1000)
+        self.assertEqual((session['status'], session['duration']), ('queued', 30 * 60))
+        with self.assertRaisesRegex(ValueError, 'уже идёт'):
+            warmup.start('tiktok')
+
+    def test_agent_session_auto_shutoff_and_stop(self):
+        warmup.set_config('tiktok', {'enabled': True, 'duration': 30, 'rules': {'like': 50, 'comment': 20}})
+        self.login()
+        session = warmup.start('tiktok', now=1000)
+        task = publish.claim('PC', now=1001)  # прогрев идёт тем же каналом, что и публикации
+        self.assertEqual((task['kind'], task['id'], task['platform'], task['channel']), ('warmup', session['id'], 'tiktok', 'tiktok'))
+        self.assertEqual((task['seconds'], task['rules']['like'], task['rules']['comment']), (1800, 50, 20))
+        reply = warmup.progress(session['id'], {'stats': {'videos': 3, 'likes': 1}, 'url': 'https://www.tiktok.com/@a/video/123'}, now=1100)
+        self.assertFalse(reply['cancel'])
+        # Автоотключение: через 30 минут сервер просит остановиться.
+        reply = warmup.progress(session['id'], {'stats': {'videos': 70}}, now=1001 + 1800)
+        self.assertEqual((reply['cancel'], reply['reason']), (True, 'Время вышло (автоотключение)'))
+        done = warmup.finish(session['id'], {'reason': reply['reason'], 'stats': {'videos': 71, 'likes': 9, 'comments': 2}})
+        self.assertEqual(done['status'], 'done')
+        self.assertIn('Роликов: 71, лайков: 9, комментариев: 2', done['message'])
+        # «Остановить» и выключатель.
+        second = warmup.start('tiktok', now=5000)
+        warmup.claim('PC', now=5001)
+        warmup.stop('tiktok')
+        self.assertTrue(warmup.progress(second['id'], {}, now=5010)['cancel'])
+        self.assertEqual(warmup.finish(second['id'], {})['status'], 'stopped')
+        third = warmup.start('tiktok', now=6000)
+        warmup.set_config('tiktok', {'enabled': False})  # ещё в очереди — снимается сразу
+        self.assertEqual(warmup.status(now=6001)['accounts']['tiktok']['sessions'][0]['status'], 'stopped')
+        self.assertIsNone(warmup.claim('PC', now=6002))
+        self.assertEqual(third['status'], 'queued')
+
+    def test_publication_has_priority(self):
+        warmup.set_config('tiktok', {'enabled': True})
+        self.login()
+        session = warmup.start('tiktok', now=1000)
+        warmup.claim('PC', now=1001)
+        with patch.object(publish, 'all_jobs', return_value=[{'status': 'running', 'targets': {'tiktok': {'status': 'waiting'}}}]):
+            reply = warmup.progress(session['id'], {}, now=1010)
+        self.assertTrue(reply['cancel'])
+        self.assertIn('публикация', reply['reason'])
+
+    def test_lost_agent_and_expired_login(self):
+        warmup.set_config('tiktok', {'enabled': True})
+        self.login()
+        session = warmup.start('tiktok', now=1000)
+        warmup.claim('PC', now=1000)
+        warmup.tick(now=1000 + warmup.LEASE + 5)
+        self.assertEqual(warmup.status(now=1200)['accounts']['tiktok']['sessions'][0]['status'], 'error')
+        session = warmup.start('tiktok', now=2000)
+        warmup.claim('PC', now=2000)
+        warmup.finish(session['id'], {'reason': 'login', 'message': 'нет входа'}, failed=True, now=2010)
+        self.assertEqual(publish.account('tiktok')['state'], 'expired')
+
+    def test_schedule_runs_two_or_three_times_a_day_in_user_timezone(self):
+        warmup.set_config('tiktok', {'enabled': True, 'timezone': 'Europe/Moscow',
+                                     'schedule': {'enabled': True, 'times': ['09:00', '14:30', '21:00'], 'duration': 20}})
+        self.login()
+        self.assertEqual(warmup.tick(now=self.at('2026-11-12T08:59:00')), [])
+        self.assertEqual(warmup.next_run(warmup.account_config('tiktok'), self.at('2026-11-12T08:59:00')), self.at('2026-11-12T09:00:00'))
+        created = warmup.tick(now=self.at('2026-11-12T09:03:00'))
+        self.assertEqual([(s['slot'], s['trigger'], s['duration']) for s in created], [('2026-11-12 09:00', 'schedule', 1200)])
+        self.assertEqual(warmup.tick(now=self.at('2026-11-12T09:04:00')), [])  # слот уже запущен
+        task = warmup.claim('PC', now=self.at('2026-11-12T09:05:00'))
+        warmup.finish(task['id'], {'reason': 'Время вышло'}, now=self.at('2026-11-12T09:25:00'))
+        self.assertEqual(warmup.tick(now=self.at('2026-11-12T14:20:00')), [])
+        self.assertEqual(len(warmup.tick(now=self.at('2026-11-12T14:31:00'))), 1)
+        # ПК не в сети: сеанс ждёт и через 2 часа помечается пропущенным, вечерний запуск не мешает.
+        warmup.tick(now=self.at('2026-11-12T16:40:00'))
+        sessions = warmup.status(now=self.at('2026-11-12T16:41:00'))['accounts']['tiktok']['sessions']
+        self.assertEqual(sessions[0]['status'], 'missed')
+        self.assertEqual(len(warmup.tick(now=self.at('2026-11-12T21:00:30'))), 1)
+        # Выключенное расписание и выключенный прогрев ничего не запускают.
+        warmup.set_config('tiktok', {'schedule': {'enabled': False}})
+        self.assertIsNone(warmup.next_run(warmup.account_config('tiktok'), self.at('2026-11-13T08:00:00')))
+        self.assertEqual(warmup.tick(now=self.at('2026-11-13T09:01:00')), [])
+
+
+class PlanTests(unittest.TestCase):
+    def test_watch_plan_follows_the_rules(self):
+        rng = random.Random(7)
+        rules = {'skip': 30, 'half': 25, 'full': 25, 'halfPlus': 20, 'like': 40, 'comment': 15}
+        plans = [agent.plan_watch(20.0, rules, rng) for _ in range(4000)]
+        share = {kind: sum(p['kind'] == kind for p in plans) / len(plans) for kind in agent.WATCH_KINDS}
+        for kind, expected in (('skip', .30), ('half', .25), ('full', .25), ('halfPlus', .20)):
+            self.assertAlmostEqual(share[kind], expected, delta=0.03)
+        for plan in plans:
+            seconds, kind = plan['seconds'], plan['kind']
+            if kind == 'skip':
+                self.assertLessEqual(seconds, 2.5)
+            elif kind == 'half':
+                self.assertTrue(9.4 <= seconds <= 10.6)
+            elif kind == 'full':
+                self.assertTrue(20.3 <= seconds <= 21.2)
+            else:
+                self.assertTrue(11 <= seconds <= 20)
+            if kind in ('skip', 'half'):
+                self.assertFalse(plan['like'] or plan['comment'])  # лайки — только дальше середины
+            if plan['like']:
+                self.assertTrue(10 < plan['likeAt'] < seconds)
+            if plan['comment']:
+                self.assertTrue(plan['like'])  # комментарий всегда с лайком
+                self.assertTrue(plan['likeAt'] < plan['commentAt'] <= seconds)
+        past = [p for p in plans if p['kind'] in ('full', 'halfPlus')]
+        self.assertAlmostEqual(sum(p['comment'] for p in past) / len(past), .15, delta=0.03)
+        self.assertAlmostEqual(sum(p['like'] and not p['comment'] for p in past) / len(past), .40, delta=0.04)
+
+    def test_unknown_and_long_videos(self):
+        plan = agent.plan_watch(None, {'skip': 0, 'half': 0, 'full': 100, 'halfPlus': 0}, random.Random(1))
+        self.assertEqual(plan['duration'], agent.UNKNOWN_DURATION)
+        plan = agent.plan_watch(900, {'skip': 0, 'half': 0, 'full': 100, 'halfPlus': 0, 'like': 100, 'comment': 0}, random.Random(1), 240)
+        self.assertEqual(plan['seconds'], 240)
+        self.assertFalse(plan['like'])  # 4 минуты из 15 — не дальше середины
+
+
+FEED = '''<!doctype html><html><head><meta charset="utf-8"><style>
+body{margin:0} article{height:100vh;display:flex;align-items:center;gap:10px} video{height:80vh;width:45vh;background:#000}
+#panel{position:fixed;right:0;top:0;width:300px;height:100vh;background:#eee} #panel[hidden]{display:none}</style></head><body>
+%ITEMS%
+<div id="panel" hidden><div data-e2e="comment-input"><div contenteditable="true" role="textbox"></div></div>
+<button data-e2e="comment-post">Post</button><ul id="list"></ul></div>
+<script>
+const send = (kind, value) => fetch('/event', {method: 'POST', body: JSON.stringify({kind, value})});
+document.querySelectorAll('[data-e2e="like-icon"]').forEach(b => b.onclick = () => {
+  const on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', String(on));
+  send(on ? 'like' : 'unlike', b.closest('article').querySelector('a').getAttribute('href')); });
+document.querySelectorAll('[data-e2e="comment-icon"]').forEach(b => b.onclick = () => { document.getElementById('panel').hidden = false; });
+document.querySelector('[data-e2e="comment-post"]').onclick = () => {
+  const box = document.querySelector('[contenteditable]'); const text = box.innerText.trim(); if (!text) return;
+  send('comment', text); box.innerText = ''; };
+document.addEventListener('keydown', e => {
+  if (e.key !== 'ArrowDown') return; if (!location.search.includes('jumpy')) e.preventDefault(); const items = [...document.querySelectorAll('article')];
+  const i = items.findIndex(a => Math.abs(a.getBoundingClientRect().top) < 5); items[i + 1]?.scrollIntoView(); });
+</script></body></html>'''
+ITEM = ('<article><video src="/clip.mp4" muted autoplay loop playsinline></video><div><a href="/@author{n}/video/{id}">@author{n}</a>'
+        '<button data-e2e="like-icon" aria-pressed="false">♥</button><button data-e2e="comment-icon">💬</button></div></article>')
+
+
+class Site(BaseHTTPRequestHandler):
+    events = []
+    clip = b''
+
+    def log_message(self, *args):
+        pass
+
+    def send(self, body, ctype):
+        self.send_response(200)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path.startswith('/feed'):
+            items = ''.join(ITEM.format(n=n, id=7300000000000000000 + n) for n in range(40))
+            return self.send(FEED.replace('%ITEMS%', items).encode(), 'text/html; charset=utf-8')
+        if self.path == '/clip.mp4':
+            return self.send(Site.clip, 'video/mp4')
+        if self.path == '/account':
+            return self.send(json.dumps({'data': {'username': 'warm'}}).encode(), 'application/json')
+        self.send_error(404)
+
+    def do_POST(self):
+        Site.events.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+        self.send(b'{}', 'application/json')
+
+
+class Api:
+    server, key = 'http://127.0.0.1:1', 'key'
+
+    def __init__(self, stop_after=None):
+        self.posts, self.stop_after, self.started = [], stop_after, time.time()
+
+    def json(self, method, path, body, timeout=20):
+        self.posts.append((path, body))
+        if self.stop_after and time.time() - self.started > self.stop_after:
+            return {'cancel': True, 'reason': 'Остановлено вами'}
+        return {'cancel': False}
+
+
+@unittest.skipUnless(BROWSER and FFMPEG, 'нужны Chromium и FFmpeg')
+class FeedTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = Path(tempfile.mkdtemp())
+        subprocess.run(['ffmpeg', '-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=180x320:rate=25', '-t', '9',
+                        '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(tmp / 'c.mp4')], check=True)
+        Site.clip = (tmp / 'c.mp4').read_bytes()
+        shutil.rmtree(tmp, True)
+        cls.http = ThreadingHTTPServer(('127.0.0.1', 0), Site)
+        threading.Thread(target=cls.http.serve_forever, daemon=True).start()
+        cls.base = f'http://127.0.0.1:{cls.http.server_port}'
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.http.shutdown()
+        cls.http.server_close()
+
+    def setUp(self):
+        Site.events = []
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.config = {'browser': BROWSER, 'browserArgs': ['--no-sandbox', '--autoplay-policy=no-user-gesture-required'],
+                       'publishHeadless': True, 'profiles': str(self.tmp / 'profiles'), 'warmupFeed': self.base + '/feed'}
+        for patcher in (patch.object(agent, 'HERE', self.tmp),
+                        patch.dict(agent.SITES, {'tiktok': dict(agent.SITES['tiktok'], account=self.base + '/account')})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def task(self, seconds, **rules):
+        return {'kind': 'warmup', 'id': 'a' * 24, 'platform': 'tiktok', 'channel': 'tiktok2', 'seconds': seconds,
+                'rules': {'skip': 0, 'half': 0, 'full': 0, 'halfPlus': 100, 'like': 50, 'comment': 50, **rules},
+                'limits': {'likes': 60, 'comments': 10, 'maxWatch': 240}}
+
+    def test_scrolls_watches_likes_and_comments_with_video_link(self):
+        api = Api()
+        stats, failure = agent.handle(api, self.task(55), self.config)
+        self.assertIsNone(failure)
+        self.assertGreaterEqual(stats['videos'], 4)
+        self.assertEqual(stats['videos'], stats['halfPlus'])
+        likes = [e['value'] for e in Site.events if e['kind'] == 'like']
+        comments = [e['value'] for e in Site.events if e['kind'] == 'comment']
+        self.assertFalse([e for e in Site.events if e['kind'] == 'unlike'], 'лайк не снимается повторным кликом')
+        self.assertEqual((len(likes), len(comments)), (stats['likes'], stats['comments']))
+        self.assertTrue(comments, 'хотя бы один комментарий при 50 %')
+        for text in comments:
+            # Комментарий — ссылка на ролик, к которому он оставлен, и этому же ролику поставлен лайк.
+            self.assertRegex(text, r'^http://127\.0\.0\.1:\d+/@author\d+/video/73\d+$')
+            self.assertIn(text.split(str(self.http.server_port))[1], likes)
+        self.assertEqual(len(set(likes)), len(likes), 'один лайк на ролик')
+        self.assertTrue((self.tmp / 'profiles' / 'tiktok2').is_dir(), 'второй аккаунт — свой профиль браузера')
+        path, body = api.posts[-1]
+        self.assertEqual(path, '/api/agent/warmup/' + 'a' * 24 + '/done')
+        self.assertEqual(body['reason'], 'Время вышло (автоотключение)')
+        self.assertEqual(body['stats']['videos'], stats['videos'])
+
+    def test_skips_and_stop_from_server(self):
+        # «Дёрганая» лента: стрелка иногда возвращает к уже просмотренному ролику — агент к нему не возвращается.
+        api = Api(stop_after=12)
+        config = dict(self.config, warmupFeed=self.base + '/feed?jumpy=1')
+        stats, failure = agent.handle(api, self.task(120, skip=100, halfPlus=0), config)
+        self.assertIsNone(failure)
+        self.assertGreaterEqual(stats['skip'], 2)
+        urls = [b['url'] for _, b in api.posts if isinstance(b, dict) and b.get('url')]
+        self.assertEqual(len(set(urls)), stats['videos'], 'каждый ролик — новый')
+        self.assertEqual(stats['likes'] + stats['comments'], 0)
+        self.assertEqual(api.posts[-1][1]['reason'], 'Остановлено вами')
+        self.assertLess(time.time() - api.started, 40)
+
+
+class RouteTests(Base):
+    """API: «Настройки» → «Прогрев TikTok» и отчёты агента."""
+
+    def setUp(self):
+        super().setUp()
+        import os
+        import agent_hub
+        import app
+        import auth
+        from test_multilingual import ServerCase
+        self.case = ServerCase()
+        self.case.setUp()
+        self.addCleanup(self.case.tearDown)
+        token = patch.object(agent_hub, 'TOKEN_PATH', self.tmp / 'render_agent.json')
+        token.start()
+        self.addCleanup(token.stop)
+        self.key = 'Bearer ' + agent_hub.token(create=True)
+
+    def agent_call(self, path, body):
+        import urllib.request
+        request = urllib.request.Request(f'http://127.0.0.1:{self.case.server.server_port}{path}', data=json.dumps(body).encode(),
+                                         method='POST', headers={'Authorization': self.key, 'Content-Type': 'application/json'})
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return json.loads(response.read())
+
+    def test_settings_start_stop_and_agent_reports(self):
+        call = self.case.call
+        status, data = call('/api/warmup')
+        self.assertEqual((status, data['channels']), (200, ['tiktok', 'tiktok2']))
+        self.assertFalse(data['accounts']['tiktok']['config']['enabled'])
+        status, data = call('/api/warmup/tiktok', {'config': {'enabled': True, 'duration': 30, 'timezone': 'Europe/Moscow',
+                                                               'schedule': {'enabled': True, 'times': ['10:00', '18:00']}}})
+        self.assertEqual(status, 200)
+        self.assertTrue(data['accounts']['tiktok']['config']['enabled'])
+        self.assertIsNotNone(data['accounts']['tiktok']['nextRun'])
+        self.assertEqual(call('/api/warmup/tiktok', {'config': {'duration': 1000}})[0], 400)
+        self.assertEqual(call('/api/warmup/youtube', {'config': {}})[0], 404)
+        self.assertEqual(call('/api/warmup/tiktok/start', {})[0], 400)  # нет входа в аккаунт
+        self.login()
+        status, data = call('/api/warmup/tiktok/start', {})
+        self.assertEqual(data['accounts']['tiktok']['active']['status'], 'queued')
+        task = publish.claim('PC')
+        reply = self.agent_call(f'/api/agent/warmup/{task["id"]}/progress', {'stats': {'videos': 4, 'likes': 1}})
+        self.assertFalse(reply['cancel'])
+        call('/api/warmup/tiktok/stop', {})
+        self.assertTrue(self.agent_call(f'/api/agent/warmup/{task["id"]}/progress', {})['cancel'])
+        done = self.agent_call(f'/api/agent/warmup/{task["id"]}/done', {'stats': {'videos': 5, 'likes': 1, 'comments': 1}})
+        self.assertEqual(done['status'], 'stopped')
+        session = call('/api/warmup')[1]['accounts']['tiktok']['sessions'][0]
+        self.assertEqual((session['stats']['videos'], session['stats']['comments']), (5, 1))
+
+
+if __name__ == '__main__':
+    unittest.main()
