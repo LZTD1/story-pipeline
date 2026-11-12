@@ -59,6 +59,8 @@
     return fallback;
   };
   const enabled = ch => pref(ch, 'on', number(ch) === 1) !== false;
+  /** Где публиковать: браузер ПК (агент) или браузер сервера (сессия перенесена с ПК, ПК может быть выключен). */
+  const whereOf = ch => (pref(ch, 'where', 'pc') === 'server' ? 'server' : 'pc');
   /** Язык видео аккаунта: по умолчанию первый аккаунт — русское, второй — английское (если отмечены оба языка). */
   function channelLang(ch) {
     const langs = S.story ? storyLanguages() : ['ru'];
@@ -75,7 +77,7 @@
     <section class="card pub-card pub-accounts">
       <header class="pub-accounts-head"><h3>Аккаунты</h3><span class="pub-agent" id="pubAgent"></span></header>
       <div class="pub-acc-grid" id="pubAccounts"></div>
-      <p class="muted tiny">«Войти» откроет на компьютере окно браузера со страницей входа самого сайта. Войдите как обычно — пароль, код из SMS, капча — и закройте окно. У каждого аккаунта свой профиль браузера на ПК (profiles/youtube, profiles/youtube2, profiles/tiktok, profiles/tiktok2), поэтому во второй аккаунт входите своим логином. Сессия хранится только на ПК; пароль приложение не видит. «Выйти» удаляет сессию с компьютера.</p>
+      <p class="muted tiny">«Войти» откроет на компьютере окно браузера со страницей входа самого сайта. Войдите как обычно — пароль, код из SMS, капча — и закройте окно. У каждого аккаунта свой профиль браузера на ПК (profiles/youtube, profiles/youtube2, profiles/tiktok, profiles/tiktok2), поэтому во второй аккаунт входите своим логином. Пароль приложение не видит. «Выйти» удаляет сессию с компьютера. «Перенести на сервер» один раз копирует сессию (cookies) профиля ПК в браузер сервера — тогда публикация и прогрев могут идти на сервере, даже когда ПК выключен; «Удалить с сервера» её стирает.</p>
     </section>
     <section class="card pub-card pub-source">
       <h3>Ролик</h3>
@@ -117,7 +119,10 @@
          <label class="pub-check"><input type="checkbox" data-opt="aigc"> Метка «Создано ИИ»</label>`;
     return `<section class="card pub-card pub-platform" data-channel="${ch}" data-platform="${platformOf(ch)}">
       <header class="pub-platform-head"><label class="pub-check pub-check-lg"><input type="checkbox" data-opt="on"><b>${channelLabel(ch)}</b></label><span class="pub-account" data-badge></span></header>
-      <label class="field pub-lang"><span>Видео</span><select data-opt="lang"><option value="ru">Русское (RU)</option><option value="en">Английское (EN)</option></select></label>
+      <div class="pub-card-line">
+        <label class="field pub-where"><span>Где публиковать</span><select data-opt="where"><option value="pc">На ПК (браузер компьютера)</option><option value="server">На сервере (ПК может быть выключен)</option></select></label>
+        <label class="field pub-lang"><span>Видео</span><select data-opt="lang"><option value="ru">Русское (RU)</option><option value="en">Английское (EN)</option></select></label>
+      </div>
       <div data-trim></div>
       <div class="pub-options" data-options>${texts}${options}
         ${yt ? '' : '<p class="muted tiny">Перед публикацией агент включает все проверки TikTok и ждёт их окончания — обычно до 10 минут. Если TikTok найдёт замечания, агент оставит решение вам в окне на ПК. Загрузка в высоком качестве (HD).</p>'}
@@ -132,6 +137,7 @@
     for (const ch of CHANNELS) {
       const box = card(ch), yt = platformOf(ch) === 'youtube';
       box.querySelector('[data-opt="on"]').checked = enabled(ch);
+      box.querySelector('[data-opt="where"]').value = whereOf(ch);
       // По умолчанию ролик видят все: YouTube «Открытый», TikTok «Все». Другой выбор запоминается в браузере.
       const privacy = pref(ch, 'privacy', yt ? 'public' : 'everyone');
       box.querySelector('[data-opt="privacy"]').value = (yt ? YT_PRIVACY : TT_PRIVACY).includes(privacy) ? privacy : (yt ? 'public' : 'everyone');
@@ -236,7 +242,8 @@
 
   // --- аккаунты ---------------------------------------------------------------------
   const agentReady = () => !!(st.status?.agent?.online && st.status.agent.supportsPublish);
-  const loggedIn = ch => st.status?.[ch]?.state === 'ok';
+  const session = (ch, where = whereOf(ch)) => (where === 'server' ? st.status?.[ch]?.server : st.status?.[ch]) || {};
+  const loggedIn = (ch, where = whereOf(ch)) => session(ch, where).state === 'ok';
 
   function agentHtml() {
     const agent = st.status?.agent;
@@ -264,9 +271,29 @@
          <button class="btn btn-ghost btn-sm" type="button" data-cmd="logout" data-channel="${ch}"${off}>Выйти</button>` : '';
     return `<div class="pub-acc" data-channel="${ch}" data-state="${command ? 'run' : esc(state)}">
       <div class="pub-acc-top"><b class="pub-acc-name">${site} · аккаунт ${number(ch)}</b>${chip}</div>
-      <div class="pub-acc-who">${who}${checked}</div>
+      <div class="pub-acc-who"><small>ПК:</small>${who}${checked}</div>
       ${message ? `<p class="pub-acc-msg">${esc(message)}</p>` : ''}
       <div class="row-btns">${login}${extra}</div>
+      ${serverRow(ch, state === 'ok' && !command)}
+    </div>`;
+  }
+
+  /** Сессия этого аккаунта в браузере сервера: перенос с ПК, проверка, удаление. */
+  function serverRow(ch, pcReady) {
+    const info = st.status?.[ch]?.server || {}, command = info.command, state = info.state || 'none';
+    const chip = command ? `<span class="pub-chip run">${command.type === 'check' ? 'Сервер проверяет' : 'Выполняем'}…</span>`
+      : `<span class="pub-chip ${esc(state)}">${state === 'none' ? 'сессии нет' : ACCOUNT_TEXT[state] || esc(state)}</span>`;
+    const transferring = st.status?.[ch]?.command?.type === 'transfer';
+    const buttons = [
+      `<button class="btn ${state === 'ok' ? 'btn-ghost' : 'btn-primary'} btn-sm" type="button" data-cmd="transfer" data-channel="${ch}"${agentReady() && pcReady && !transferring ? '' : ' disabled'} title="Сессия профиля ПК (cookies) переносится в браузер сервера — дальше публикация и прогрев идут на сервере, даже когда ПК выключен">${transferring ? 'Переносим…' : state === 'ok' ? 'Перенести заново' : 'Перенести на сервер'}</button>`,
+      state !== 'none' ? `<button class="btn btn-ghost btn-sm" type="button" data-cmd="check" data-where="server" data-channel="${ch}"${command ? ' disabled' : ''}>Проверить на сервере</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-cmd="logout" data-where="server" data-channel="${ch}"${command ? ' disabled' : ''}>Удалить с сервера</button>` : '',
+    ].join('');
+    const message = command ? command.message : info.message;
+    return `<div class="pub-acc-server" data-state="${command ? 'run' : esc(state)}">
+      <div class="pub-acc-who"><small>Сервер:</small>${chip}${state === 'ok' && info.account ? `<b>${esc(info.account)}</b>` : ''}${info.checkedAt ? `<small>проверено ${when(info.checkedAt)}</small>` : ''}</div>
+      ${message ? `<p class="pub-acc-msg">${esc(message)}</p>` : ''}
+      <div class="row-btns">${buttons}</div>
     </div>`;
   }
 
@@ -279,6 +306,12 @@
 
   function accountBadge(ch) {
     if (!st.status) return '<span class="muted">проверяем…</span>';
+    if (whereOf(ch) === 'server') {
+      const remote = session(ch, 'server');
+      if (remote.command) return '<span class="pub-chip run">Сервер проверяет…</span>';
+      if (remote.state === 'ok') return `<span class="pub-dot ok"></span>сервер · ${esc(remote.account || 'вход выполнен')}`;
+      return '<span class="pub-chip none">на сервере нет сессии</span>';
+    }
     const info = st.status[ch] || {};
     if (info.command) return `<span class="pub-chip run">${COMMAND_TEXT[info.command.type] || 'Выполняем'}…</span>`;
     if (info.state === 'ok') return `<span class="pub-dot ok"></span>${esc(info.account || 'вход выполнен')}`;
@@ -318,7 +351,7 @@
     el('pubRule').innerHTML = on.map(ch => {
       const src = sourceFor(ch), text = routeText(ch, src);
       const warn = !src || (platformOf(ch) === 'youtube' && plan(src.duration).over && !st.trim[ch]);
-      return `<div class="pub-route"><span>${channelLabel(ch)}${two ? ` · ${channelLang(ch) === 'en' ? 'EN' : 'RU'}` : ''}</span><b class="${warn ? 'warn' : ''}">${text}</b></div>`;
+      return `<div class="pub-route"><span>${channelLabel(ch)}${two ? ` · ${channelLang(ch) === 'en' ? 'EN' : 'RU'}` : ''} · ${whereOf(ch) === 'server' ? 'сервер' : 'ПК'}</span><b class="${warn ? 'warn' : ''}">${text}</b></div>`;
     }).join('');
   }
 
@@ -362,7 +395,8 @@
     for (const ch of on) {
       const src = sourceFor(ch), name = channelName(ch);
       if (st.source === 'build' && !src) out.push(`${name}: нет готовой сборки ${channelLang(ch) === 'en' ? 'английского' : 'русского'} видео`);
-      if (st.status && !loggedIn(ch)) out.push(`войдите в ${name}`);
+      if (st.status && !loggedIn(ch)) out.push(whereOf(ch) === 'server' ? `${name}: перенесите сессию на сервер (блок «Аккаунты»)` : `войдите в ${name}`);
+      if (whereOf(ch) === 'server' && src && src.where === 'pc') out.push(`${name}: сборка лежит только на ПК — для публикации с сервера соберите видео на сервере или выберите файл`);
       if (platformOf(ch) === 'youtube') {
         if (!field(ch, 'title').value.trim()) out.push(`${name}: укажите название`);
         if (src && src.width > src.height) out.push(`${name}: для Shorts нужен вертикальный ролик`);
@@ -380,7 +414,9 @@
     let hint = out.length ? 'Чтобы опубликовать: ' + out.join(', ') + '.' : '';
     if (!out.length) {
       hint = 'Уйдёт: ' + CHANNELS.filter(enabled).map(ch => `${channelName(ch)} — ${routeText(ch, sourceFor(ch))}`).join(' · ') + '.';
-      if (st.status && !agentReady()) hint += ' ПК сейчас не в сети — публикация начнётся, когда агент запустится.';
+      const pcTargets = CHANNELS.filter(ch => enabled(ch) && whereOf(ch) === 'pc');
+      if (st.status && !agentReady() && pcTargets.length) hint += ' ПК сейчас не в сети — публикация на ПК начнётся, когда агент запустится.';
+      if (CHANNELS.some(ch => enabled(ch) && whereOf(ch) === 'server')) hint += ' Аккаунты «на сервере» публикуются браузером сервера — ПК для них не нужен.';
     }
     el('pubHint').textContent = hint;
   }
@@ -460,9 +496,15 @@
   // --- сервер ------------------------------------------------------------------------
   function announceCommands(before, after) {
     for (const ch of CHANNELS) {
+      const wasRemote = before?.[ch]?.server?.command, remote = after?.[ch]?.server;
+      if (wasRemote && remote && !remote.command) {
+        if (remote.state === 'ok') toast(`${channelName(ch)}: сессия работает на сервере${remote.account ? ' · ' + remote.account : ''}`, 'ok', 7000);
+        else toast(`${channelName(ch)} на сервере: ${remote.message || ACCOUNT_TEXT[remote.state] || 'сессия не работает'}`, 'err', 10000);
+      }
       const was = before?.[ch]?.command;
       const now = after?.[ch];
       if (!was || !now || now.command) continue;
+      if (was.type === 'transfer') continue; // итог переноса сообщит проверка на сервере
       const who = now.account ? ` · ${now.account}` : '';
       if (was.type === 'logout') toast(`${channelName(ch)}: сессия удалена с компьютера`, 'ok', 5000);
       else if (now.state === 'ok') toast(`${channelName(ch)}: вход выполнен${who}`, 'ok', 6000);
@@ -480,15 +522,18 @@
   function pollStatus() {
     clearTimeout(st.statusPoll);
     if (!active) return;
-    const busy = CHANNELS.some(ch => st.status?.[ch]?.command);
+    const busy = CHANNELS.some(ch => st.status?.[ch]?.command || st.status?.[ch]?.server?.command);
     st.statusPoll = setTimeout(async () => { await loadStatus(); pollStatus(); }, busy ? 2000 : 6000);
   }
 
-  async function runCommand(ch, kind) {
-    if (kind === 'logout' && !window.confirm(`Выйти из ${channelName(ch)}? Сессия будет удалена с компьютера, для публикации понадобится войти снова.`)) return;
+  async function runCommand(ch, kind, where = 'pc') {
+    if (kind === 'logout' && !window.confirm(where === 'server'
+      ? `Удалить сессию ${channelName(ch)} с сервера? Публикация и прогрев на сервере станут недоступны, пока вы не перенесёте сессию снова.`
+      : `Выйти из ${channelName(ch)}? Сессия будет удалена с компьютера, для публикации понадобится войти снова.`)) return;
     try {
-      st.status = await api(`/api/publish/${ch}/${kind}`, { method: 'POST', body: {} });
+      st.status = await api(`/api/publish/${ch}/${kind}`, { method: 'POST', body: { where } });
       if (kind === 'login') toast(`На компьютере откроется окно ${SITE[platformOf(ch)]}: войдите в аккаунт ${number(ch)} и закройте окно`, 'ok', 9000);
+      if (kind === 'transfer') toast(`${channelName(ch)}: ПК передаёт сессию на сервер, затем сервер проверит вход — это около минуты`, 'ok', 9000);
     } catch (error) { toast(error.message, 'err', 8000); }
     render();
     pollStatus();
@@ -539,10 +584,10 @@
   function targetBody(ch) {
     const box = card(ch);
     if (platformOf(ch) === 'youtube') {
-      return { enabled: true, title: field(ch, 'title').value.trim(), description: field(ch, 'description').value.trim(),
+      return { enabled: true, where: whereOf(ch), title: field(ch, 'title').value.trim(), description: field(ch, 'description').value.trim(),
         privacy: box.querySelector('[data-opt="privacy"]').value, madeForKids: box.querySelector('[data-opt="kids"]').checked, trim: !!st.trim[ch] };
     }
-    return { enabled: true, caption: field(ch, 'caption').value.trim(), privacy: box.querySelector('[data-opt="privacy"]').value,
+    return { enabled: true, where: whereOf(ch), caption: field(ch, 'caption').value.trim(), privacy: box.querySelector('[data-opt="privacy"]').value,
       aigc: box.querySelector('[data-opt="aigc"]').checked };
   }
 
@@ -618,7 +663,7 @@
     if (!b || b.disabled) return;
     if (b.id === 'pubPick') el('pubFile').click();
     else if (b.id === 'pubStart') startPublish();
-    else if (b.dataset.cmd) runCommand(b.dataset.channel, b.dataset.cmd);
+    else if (b.dataset.cmd) runCommand(b.dataset.channel, b.dataset.cmd, b.dataset.where || 'pc');
     else if (b.dataset.confirm) { prefs.confirm = b.dataset.confirm; savePrefs(); render(); }
     else if (b.dataset.retry) jobAction(b.dataset.retry, 'retry');
     else if (b.dataset.cancel) jobAction(b.dataset.cancel, 'cancel');
