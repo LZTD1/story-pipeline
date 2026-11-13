@@ -10,7 +10,7 @@ import unittest
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
 import publish
@@ -199,6 +199,35 @@ class SessionTests(Base):
         self.assertEqual(warmup.tick(now=self.at('2026-11-13T09:01:00')), [])
 
 
+class CommentFailureTests(unittest.TestCase):
+    def test_optional_comment_timeout_does_not_abort_watch_or_count_comment(self):
+        run = Mock(warmup_warnings=[], reporter=None)
+        field = Mock()
+        field.fill.side_effect = TimeoutError('Locator.fill: Timeout 5000ms exceeded')
+        run.find.return_value = field
+        stats = {'likes': 0, 'comments': 0}
+        plan = {'like': False, 'comment': True, 'commentAt': 0, 'seconds': 0}
+        agent.watch(run, plan, stats, time.time() + 30, {}, 'https://www.tiktok.com/@a/video/123')
+        self.assertEqual(stats, {'likes': 0, 'comments': 0})
+        self.assertEqual(len(run.warmup_warnings), 1)
+        self.assertIn('прогрев продолжается', run.warmup_warnings[0])
+        run.page.keyboard.press.assert_not_called()
+
+    def test_cancel_login_and_captcha_are_not_swallowed(self):
+        for failure in (agent.Cancelled('stop'), agent.LoginNeeded('login'), agent.Fail('captcha')):
+            with self.subTest(failure=type(failure).__name__):
+                run = Mock(warmup_warnings=[], reporter=None)
+                run.guard.side_effect = failure
+                with self.assertRaises(type(failure)):
+                    agent.warmup_comment(run, 'link')
+                self.assertEqual(run.warmup_warnings, [])
+        run = Mock(warmup_warnings=[], reporter=None)
+        run.find.return_value.fill.side_effect = TimeoutError('timeout')
+        run.guard.side_effect = [None, agent.Fail('captcha appeared during fill')]
+        with self.assertRaisesRegex(agent.Fail, 'captcha appeared'):
+            agent.warmup_comment(run, 'link')
+
+
 class PlanTests(unittest.TestCase):
     def test_watch_plan_follows_the_rules(self):
         rng = random.Random(7)
@@ -367,6 +396,53 @@ class FeedTests(unittest.TestCase):
             self.assertIn('не найдена кнопка', run.warmup_warnings[0])
             self.assertFalse(agent.warmup_like(run))
             self.assertEqual(len(run.warmup_warnings), 2)  # одинаковая ошибка не раздувает отчёт
+
+    def test_comment_editor_covered_center_does_not_require_pointer_click(self):
+        with agent.Browser('tiktok', self.config) as browser:
+            browser.page.goto(self.base + '/feed')
+            run = agent.Run(browser, 'tiktok')
+            current = agent.current_video(run)
+            browser.page.evaluate('''() => {
+              document.querySelector('#panel').hidden = false;
+              const field = document.querySelector('[contenteditable]');
+              field.style.minHeight = '40px';
+              const r = field.getBoundingClientRect(), cover = document.createElement('div');
+              Object.assign(cover.style, {position:'fixed', left:r.x+'px', top:r.y+'px',
+                width:r.width+'px', height:r.height+'px', zIndex:100, background:'transparent'});
+              document.body.append(cover);
+            }''')
+            self.assertTrue(agent.warmup_comment(run, current['url']))
+            self.assertEqual([e['value'] for e in Site.events if e['kind'] == 'comment'], [current['url']])
+
+    def test_comment_opener_timeout_is_a_warning(self):
+        with agent.Browser('tiktok', self.config) as browser:
+            browser.page.goto(self.base + '/feed')
+            run = agent.Run(browser, 'tiktok')
+            current = agent.current_video(run)
+            browser.page.evaluate('''() => {
+              const cover = document.createElement('div');
+              Object.assign(cover.style, {position:'fixed', inset:0, zIndex:100});
+              document.body.append(cover);
+            }''')
+            self.assertFalse(agent.warmup_comment(run, current['url']))
+            self.assertIn('прогрев продолжается', run.warmup_warnings[0])
+            self.assertEqual(Site.events, [])
+
+    def test_rejected_text_and_disabled_post_never_submit_or_count_comment(self):
+        for mode in ('reject', 'disabled'):
+            with self.subTest(mode=mode), agent.Browser('tiktok', self.config) as browser:
+                browser.page.goto(self.base + '/feed')
+                run = agent.Run(browser, 'tiktok')
+                current = agent.current_video(run)
+                browser.page.evaluate('''mode => {
+                  const field = document.querySelector('[contenteditable]');
+                  if (mode === 'reject') field.addEventListener('input', () => { field.innerText = ''; });
+                  else document.querySelector('[data-e2e="comment-post"]').disabled = true;
+                  document.addEventListener('keydown', e => { if (e.key === 'Enter') send('unexpected-enter', ''); });
+                }''', mode)
+                self.assertFalse(agent.warmup_comment(run, current['url']))
+                self.assertEqual(len(run.warmup_warnings), 1)
+                self.assertEqual(Site.events, [])
 
     def test_anchored_controls_use_current_video_identity_not_preloaded_live_author(self):
         with agent.Browser('tiktok', self.config) as browser:

@@ -1701,32 +1701,54 @@ def warmup_like(run):
 
 
 def warmup_comment(run, text):
+    """Недоступный комментарий — предупреждение, а не обрыв всего прогрева."""
+    try:
+        return _warmup_comment(run, text)
+    except Fail:
+        raise  # отмена, закрытый браузер и необходимость входа остаются причинами остановки
+    except Exception:  # noqa: BLE001 — поле/кнопка могут исчезнуть или перестать отвечать
+        run.check()
+        run.guard()  # капча или истёкшая сессия не должны превращаться в обычный пропуск
+        return warmup_issue(run, 'Комментарий не подтверждён: поле ввода или кнопка недоступны; прогрев продолжается')
+
+
+def _warmup_comment(run, text):
     """Комментарий — ссылка на текущее видео. Если поле комментариев закрыто — открываем его."""
+    run.check()
+    run.guard()
     field = run.find('warmupCommentInput')
     if not field:
         opener = run.find('warmupCommentOpen')
         if not opener:
             return warmup_issue(run, 'Комментарий не отправлен: не найдена кнопка комментариев у текущего ролика')
-        run.tap(opener)
+        opener.click(timeout=4000)
         end = time.time() + 8
         while not field and time.time() < end:
             run.check()
+            run.guard()
             time.sleep(0.4)
             field = run.find('warmupCommentInput')
     if not field:
         return warmup_issue(run, 'Комментарий не отправлен: TikTok не открыл поле ввода')
-    run.type_into(field, text)
+    # Draft.js поддерживает fill: Playwright фокусирует именно редактор и вставляет
+    # текст через input. Клик по его центру в ленте TikTok может зависнуть на 15 с
+    # из-за перекрытия/перерисовки; глобальная клавиатура тогда получает неверный фокус.
+    field.fill(text, timeout=5000)
+    if (field.inner_text(timeout=1000) or '').strip() != text.strip():
+        return warmup_issue(run, 'Комментарий не отправлен: TikTok не принял текст в поле ввода')
     run.sleep(random.uniform(0.6, 1.4))
+    run.guard()
     post = run.find('warmupCommentPost')
     if post and enabled(post):
-        run.tap(post)
+        post.click(timeout=4000)
     else:
-        run.page.keyboard.press('Enter')
+        return warmup_issue(run, 'Комментарий не отправлен: кнопка отправки недоступна')
     end = time.time() + 6
     while time.time() < end:
         run.check()
+        run.guard()
         try:
-            if text not in (field.inner_text(timeout=1000) or ''):
+            if not (field.inner_text(timeout=1000) or '').strip():
                 return True
         except Exception:  # noqa: BLE001 — исчезновение поля не подтверждает отправку
             return warmup_issue(run, 'Комментарий не подтверждён: поле ввода исчезло после отправки')
