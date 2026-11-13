@@ -40,7 +40,7 @@ STAT_KEYS = ('videos', 'skip', 'half', 'full', 'halfPlus', 'likes', 'comments', 
 
 
 def defaults():
-    return {'enabled': False, 'duration': 30, 'timezone': 'UTC', 'where': 'pc',
+    return {'enabled': False, 'duration': 30, 'maxVideoDuration': 30, 'timezone': 'UTC', 'where': 'pc',
             'schedule': {'enabled': False, 'times': ['10:00', '19:00'], 'duration': 20},
             'rules': dict(DEFAULT_RULES)}
 
@@ -98,6 +98,11 @@ def normalize(patch, base):
         out['where'] = patch['where']
     if 'duration' in patch:
         out['duration'] = _minutes(patch['duration'], 'Автоотключение')
+    if 'maxVideoDuration' in patch:
+        value = patch['maxVideoDuration']
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 1 <= value <= 3600 or value != int(value):
+            raise ValueError('Максимальная длительность ролика: целое число секунд от 1 до 3600')
+        out['maxVideoDuration'] = int(value)
     if 'timezone' in patch:
         zone = str(patch['timezone'] or 'UTC')[:64]
         out['timezone'] = zone if _zone(zone).key == zone else 'UTC'
@@ -296,11 +301,11 @@ def claim(agent_name='ПК', now=None, where='pc'):
             _save(data)
             return None
         session.update(status='running', startedAt=now, leaseAt=now, until=now + session['duration'], agent=agent_name,
-                       rules=dict(config['rules']), limits=dict(LIMITS),
+                       rules=dict(config['rules']), limits={**LIMITS, 'maxVideoDuration': config['maxVideoDuration']},
                        message='Сервер открывает ленту TikTok' if where == 'server' else f'Компьютер «{agent_name}» открывает ленту TikTok')
         _save(data)
         return {'kind': 'warmup', 'id': session['id'], 'platform': 'tiktok', 'channel': session['channel'], 'where': where,
-                'seconds': session['duration'], 'rules': dict(config['rules']), 'limits': dict(LIMITS),
+                'seconds': session['duration'], 'rules': dict(config['rules']), 'limits': dict(session['limits']),
                 'account': publish.account(session['channel'], where).get('account') or ''}
 
 

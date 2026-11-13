@@ -39,15 +39,17 @@ class Base(unittest.TestCase):
 class ConfigTests(Base):
     def test_session_keeps_applied_rules_and_reports_action_warnings(self):
         self.login()
-        warmup.set_config('tiktok', {'enabled': True, 'rules': {'like': 60, 'comment': 35}})
+        warmup.set_config('tiktok', {'enabled': True, 'maxVideoDuration': 45, 'rules': {'like': 60, 'comment': 35}})
         session = warmup.start('tiktok', now=1000)
         task = warmup.claim('PC', now=1001)
-        warmup.set_config('tiktok', {'rules': {'like': 0, 'comment': 0}})
+        warmup.set_config('tiktok', {'maxVideoDuration': 20, 'rules': {'like': 0, 'comment': 0}})
         warning = 'Лайк не поставлен: не найдена кнопка у текущего ролика'
         warmup.progress(session['id'], {'warnings': [warning, warning], 'stats': {'videos': 2}}, now=1002)
         done = warmup.finish(session['id'], {'reason': 'Время вышло', 'stats': {'videos': 3}}, now=1003)
         self.assertEqual(done['rules'], task['rules'])
         self.assertEqual(done['rules']['like'], 60)
+        self.assertEqual(task['limits']['maxVideoDuration'], 45)
+        self.assertEqual(done['limits']['maxVideoDuration'], 45)
         self.assertEqual(done['warnings'], [warning])
         self.assertIn('Роликов: 3', done['message'])
         self.assertIn('Не все действия выполнены: ' + warning, done['message'])
@@ -70,6 +72,21 @@ class ConfigTests(Base):
         self.assertEqual(warmup.set_config('tiktok', {'timezone': 'Mars/Base'})['timezone'], 'UTC')
         with self.assertRaises(ValueError):
             warmup.set_config('youtube', {'enabled': True})
+
+    def test_video_duration_limit_defaults_persists_and_validates_per_account(self):
+        # Старый файл настроек без нового поля получает безопасное значение по умолчанию.
+        warmup.path().parent.mkdir(parents=True)
+        warmup.path().write_text(json.dumps({'accounts': {'tiktok': {'duration': 45}}}))
+        self.assertEqual(warmup.account_config('tiktok')['maxVideoDuration'], 30)
+        self.assertEqual(warmup.account_config('tiktok')['duration'], 45)
+        for value in (1, 45, 3600):
+            warmup.set_config('tiktok', {'maxVideoDuration': value})
+            self.assertEqual(warmup.account_config('tiktok')['maxVideoDuration'], value)
+            self.assertEqual(warmup.account_config('tiktok2')['maxVideoDuration'], 30)
+        for value in (True, None, '30', 0, -1, 30.5, 3601, float('nan'), float('inf')):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'длительность ролика'):
+                warmup.set_config('tiktok', {'maxVideoDuration': value})
+        self.assertEqual(warmup.account_config('tiktok')['maxVideoDuration'], 3600)
 
 
 class SessionTests(Base):
@@ -229,6 +246,45 @@ class CommentFailureTests(unittest.TestCase):
 
 
 class PlanTests(unittest.TestCase):
+    def test_long_video_skips_immediately_before_random_watch_and_reactions(self):
+        for limit, duration in ((30, 30.001), (30, 31), (30, 7200), (10, 10.1), (60, 61)):
+            with self.subTest(limit=limit, duration=duration):
+                rng = Mock()
+                plan = agent.plan_watch(duration, {'full': 100, 'comment': 100}, rng,
+                                        max_video_duration=limit)
+                self.assertEqual((plan['kind'], plan['seconds'], plan['duration']), ('skip', 0, duration))
+                self.assertFalse(plan['like'] or plan['comment'])
+                self.assertIsNone(plan['likeAt'])
+                self.assertIsNone(plan['commentAt'])
+                self.assertEqual(rng.mock_calls, [])
+        rules = {'skip': 0, 'half': 0, 'full': 100, 'halfPlus': 0, 'like': 0, 'comment': 100}
+        for limit in (30, 60):
+            plan = agent.plan_watch(limit, rules, random.Random(1), max_video_duration=limit)
+            self.assertEqual(plan['kind'], 'full')
+            self.assertTrue(plan['comment'])
+        self.assertEqual(agent.plan_watch(31)['seconds'], 0)  # старое задание без настройки
+
+    def test_warmup_advances_long_video_without_watch_reactions_or_delay(self):
+        for limits, duration in (({}, 31), ({'maxVideoDuration': 10}, 11)):
+            with self.subTest(limits=limits):
+                run = Mock()
+                api = Api()
+                task = {'id': 'b' * 24, 'seconds': 60, 'limits': limits,
+                        'rules': {'skip': 0, 'full': 100, 'comment': 100}}
+                with patch.object(agent, 'Browser'), patch.object(agent, 'Run', return_value=run), \
+                        patch.object(agent, 'open_feed'), \
+                        patch.object(agent, 'current_video', return_value={'duration': duration, 'key': 'long', 'url': 'video'}), \
+                        patch.object(agent, 'watch') as watch, \
+                        patch.object(agent, 'next_video', side_effect=agent.Cancelled('stop after skip')) as advance:
+                    stats, failure = agent.warmup(api, task, {})
+                self.assertIsNone(failure)
+                self.assertEqual((stats['videos'], stats['skip'], stats['watchedSeconds']), (1, 1, 0))
+                self.assertEqual((stats['likes'], stats['comments']), (0, 0))
+                watch.assert_not_called()
+                run.sleep.assert_not_called()
+                run.page.evaluate.assert_not_called()
+                advance.assert_called_once()
+
     def test_watch_plan_follows_the_rules(self):
         rng = random.Random(7)
         rules = {'skip': 30, 'half': 25, 'full': 25, 'halfPlus': 20, 'like': 40, 'comment': 15}
@@ -260,7 +316,8 @@ class PlanTests(unittest.TestCase):
     def test_unknown_and_long_videos(self):
         plan = agent.plan_watch(None, {'skip': 0, 'half': 0, 'full': 100, 'halfPlus': 0}, random.Random(1))
         self.assertEqual(plan['duration'], agent.UNKNOWN_DURATION)
-        plan = agent.plan_watch(900, {'skip': 0, 'half': 0, 'full': 100, 'halfPlus': 0, 'like': 100, 'comment': 0}, random.Random(1), 240)
+        plan = agent.plan_watch(900, {'skip': 0, 'half': 0, 'full': 100, 'halfPlus': 0, 'like': 100, 'comment': 0},
+                                random.Random(1), 240, max_video_duration=3600)
         self.assertEqual(plan['seconds'], 240)
         self.assertFalse(plan['like'])  # 4 минуты из 15 — не дальше середины
 
@@ -364,6 +421,43 @@ class FeedTests(unittest.TestCase):
         return {'kind': 'warmup', 'id': 'a' * 24, 'platform': 'tiktok', 'channel': 'tiktok2', 'seconds': seconds,
                 'rules': {'skip': 0, 'half': 0, 'full': 0, 'halfPlus': 100, 'like': 50, 'comment': 50, **rules},
                 'limits': {'likes': 60, 'comments': 10, 'maxWatch': 240}}
+
+    def test_settings_duration_limit_autosaves_for_selected_account(self):
+        with agent.Browser('tiktok', self.config) as browser:
+            page = browser.page
+            page.goto(self.base + '/empty')
+            page.set_content('<div class="tab" data-tab="settings"><div id="warmupCard"></div></div>')
+            page.evaluate('''config => {
+              window.S = {tab:'settings'}; window.esc = value => String(value ?? '');
+              window.toast = () => {}; window.calls = [];
+              const data = {accounts:Object.fromEntries(['tiktok','tiktok2'].map(channel =>
+                [channel, {config:structuredClone(config), sessions:[]}]))};
+              window.api = async (path, options) => {
+                if (options) {
+                  calls.push({path, config:options.body.config});
+                  Object.assign(data.accounts[path.split('/').pop()].config, options.body.config);
+                }
+                return structuredClone(data);
+              };
+            }''', warmup.defaults())
+            page.add_script_tag(path=str(Path(__file__).resolve().parent.parent / 'web' / 'warmup.js'))
+            field = page.locator('[data-warm="maxVideoDuration"]')
+            field.wait_for()
+            self.assertEqual(field.input_value(), '30')
+            field.fill('45')
+            field.press('Tab')
+            page.wait_for_function('calls.length === 1')
+            self.assertEqual(page.evaluate('calls[0].path'), '/api/warmup/tiktok')
+            self.assertEqual(page.evaluate('calls[0].config.maxVideoDuration'), 45)
+            page.get_by_role('radio', name='TikTok 2', exact=True).click()
+            self.assertEqual(field.input_value(), '30')
+            field.fill('15')
+            field.press('Tab')
+            page.wait_for_function('calls.length === 2')
+            self.assertEqual(page.evaluate('calls[1].path'), '/api/warmup/tiktok2')
+            self.assertEqual(page.evaluate('calls[1].config.maxVideoDuration'), 15)
+            page.get_by_role('radio', name='TikTok 1', exact=True).click()
+            self.assertEqual(field.input_value(), '45')
 
     def test_reactions_and_link_outside_the_inner_feed_video(self):
         # Реальная лента TikTok: feed-video — вложенный плеер, автор и реакции — его соседи.
@@ -469,6 +563,17 @@ class FeedTests(unittest.TestCase):
             browser.page.locator('[data-more-menu-item-id]').evaluate("el => el.setAttribute('data-more-menu-item-id', '7300000000000000002')")
             self.assertIsNone(agent.current_video(run, wait=0))  # панель от другого ролика: реакции запрещены
 
+    def test_configured_duration_limit_skips_live_feed_without_reactions(self):
+        api = Api()
+        task = self.task(8)
+        task['limits']['maxVideoDuration'] = 5  # локальные тестовые ролики длятся 9 секунд
+        stats, failure = agent.handle(api, task, self.config)
+        self.assertIsNone(failure)
+        self.assertGreaterEqual(stats['videos'], 2)
+        self.assertEqual(stats['skip'], stats['videos'])
+        self.assertEqual((stats['likes'], stats['comments'], stats['watchedSeconds']), (0, 0, 0))
+        self.assertEqual(Site.events, [])
+
     def test_scrolls_watches_likes_and_comments_with_video_link(self):
         api = Api()
         stats, failure = agent.handle(api, self.task(55), self.config)
@@ -535,10 +640,13 @@ class RouteTests(Base):
         status, data = call('/api/warmup')
         self.assertEqual((status, data['channels']), (200, ['tiktok', 'tiktok2']))
         self.assertFalse(data['accounts']['tiktok']['config']['enabled'])
-        status, data = call('/api/warmup/tiktok', {'config': {'enabled': True, 'duration': 30, 'timezone': 'Europe/Moscow',
+        self.assertEqual(data['accounts']['tiktok']['config']['maxVideoDuration'], 30)
+        status, data = call('/api/warmup/tiktok', {'config': {'enabled': True, 'duration': 30, 'maxVideoDuration': 45, 'timezone': 'Europe/Moscow',
                                                                'schedule': {'enabled': True, 'times': ['10:00', '18:00']}}})
         self.assertEqual(status, 200)
         self.assertTrue(data['accounts']['tiktok']['config']['enabled'])
+        self.assertEqual(call('/api/warmup')[1]['accounts']['tiktok']['config']['maxVideoDuration'], 45)
+        self.assertEqual(call('/api/warmup/tiktok', {'config': {'maxVideoDuration': 0}})[0], 400)
         self.assertIsNotNone(data['accounts']['tiktok']['nextRun'])
         self.assertEqual(call('/api/warmup/tiktok', {'config': {'duration': 1000}})[0], 400)
         self.assertEqual(call('/api/warmup/youtube', {'config': {}})[0], 404)
@@ -547,6 +655,7 @@ class RouteTests(Base):
         status, data = call('/api/warmup/tiktok/start', {})
         self.assertEqual(data['accounts']['tiktok']['active']['status'], 'queued')
         task = publish.claim('PC')
+        self.assertEqual(task['limits']['maxVideoDuration'], 45)
         reply = self.agent_call(f'/api/agent/warmup/{task["id"]}/progress', {'stats': {'videos': 4, 'likes': 1}})
         self.assertFalse(reply['cancel'])
         call('/api/warmup/tiktok/stop', {})

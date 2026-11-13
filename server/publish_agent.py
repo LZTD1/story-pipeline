@@ -18,6 +18,7 @@ selectors.json рядом с агентом, не дожидаясь обнов�
 import base64
 import difflib
 import json
+import math
 import os
 import random
 import re
@@ -1560,13 +1561,19 @@ DEFAULT_RULES = {'skip': 30, 'half': 25, 'full': 25, 'halfPlus': 20, 'like': 40,
 UNKNOWN_DURATION = 15.0  # если плеер не сообщил длину ролика
 
 
-def plan_watch(duration, rules=None, rng=random, max_watch=240):
+def plan_watch(duration, rules=None, rng=random, max_watch=240, max_video_duration=30):
     """Сколько смотреть ролик и что с ним сделать. Всё случайно, но по-человечески:
 
     пропуск — 1–2,5 с; «до середины» — около 50 %; «целиком» — до конца и чуть больше;
     «дальше середины» — половина плюс случайная часть второй половины. Лайк и комментарий
     бывают только у роликов, досмотренных дальше середины: лайк — после середины, комментарий
     (он всегда с лайком) — через пару секунд после лайка."""
+    # Ограничение на длину всего ролика важнее вероятностей просмотра и реакций.
+    # Проверяем исходную длительность до подстановки UNKNOWN_DURATION (в том числе > часа).
+    if (not isinstance(duration, bool) and isinstance(duration, (int, float))
+            and math.isfinite(duration) and duration > max_video_duration):
+        return {'kind': 'skip', 'duration': duration, 'seconds': 0.0, 'like': False, 'comment': False,
+                'likeAt': None, 'commentAt': None, 'tooLong': True}
     rules = {**DEFAULT_RULES, **(rules or {})}
     if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not 1 <= duration <= 3600:
         duration = UNKNOWN_DURATION
@@ -1867,17 +1874,23 @@ def warmup(api, task, config):
                 info = current_video(run)
                 if not info or not info.get('key'):
                     raise Fail('Не удалось определить текущий ролик TikTok — просмотр и реакции не засчитаны')
-                try:
-                    run.page.evaluate(PLAY_JS)
-                except Exception:  # noqa: BLE001
-                    pass
-                plan = plan_watch(info.get('duration'), rules, rng, limits.get('maxWatch', 240))
+                max_duration = limits.get('maxVideoDuration', 30)
+                plan = plan_watch(info.get('duration'), rules, rng, limits.get('maxWatch', 240), max_duration)
                 url = info.get('url') or ''
                 seen.add(info.get('key'))
                 likes, comments = stats['likes'], stats['comments']
                 reporter.update(stats=dict(stats), url=url)
-                run.say(f'{label}: ролик {stats["videos"] + 1} — {WATCH_NAMES[plan["kind"]]} ({plan["seconds"]:.0f} с из {plan["duration"]:.0f})')
-                watched = watch(run, plan, stats, deadline, limits, url)
+                if plan.get('tooLong'):
+                    run.say(f'{label}: ролик {stats["videos"] + 1} — сразу пропущен: '
+                            f'длительность {plan["duration"]:g} с больше лимита {max_duration:g} с')
+                    watched = 0.0
+                else:
+                    try:
+                        run.page.evaluate(PLAY_JS)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    run.say(f'{label}: ролик {stats["videos"] + 1} — {WATCH_NAMES[plan["kind"]]} ({plan["seconds"]:.0f} с из {plan["duration"]:.0f})')
+                    watched = watch(run, plan, stats, deadline, limits, url)
                 stats['videos'] += 1
                 stats[plan['kind']] += 1
                 stats['watchedSeconds'] = round(stats['watchedSeconds'] + watched, 1)
@@ -1887,7 +1900,8 @@ def warmup(api, task, config):
                 reporter.update(stats=dict(stats), url=url)
                 if time.time() >= deadline:
                     continue
-                run.sleep(rng.uniform(0.4, 1.8))  # человек не листает мгновенно
+                if not plan.get('tooLong'):
+                    run.sleep(rng.uniform(0.4, 1.8))  # длинные ролики листаем без задержки
                 next_video(run, info.get('key'), seen)
     except Cancelled:
         reason = reporter.reason or 'Остановлено'

@@ -130,6 +130,9 @@
             : `<button type="button" class="btn btn-primary" data-warm-action="start"${blocked ? ' disabled' : ''}>Запустить сейчас на ${config.duration} мин</button>`}
           ${!active && blocked ? `<span class="muted tiny warm-blocked">${blocked}</span>` : ''}
         </div>
+        <label class="field"><span>Максимальная длительность ролика, сек</span>
+          <input type="number" min="1" max="3600" step="1" data-warm="maxVideoDuration" value="${config.maxVideoDuration ?? 30}">
+          <small class="muted tiny">Ролики длиннее лимита сразу пропускаются без лайков и комментариев. По умолчанию — 30 секунд. Изменение применяется со следующего сеанса.</small></label>
         <div class="warm-live">${activeHtml(active, config)}</div>
         <div class="warm-schedule">
           <label class="warm-switch"><input type="checkbox" data-warm="schedule.enabled"${config.schedule.enabled ? ' checked' : ''}><b>По расписанию</b>
@@ -214,6 +217,7 @@
     if (t.dataset.warm === 'where') return save({ where: t.value });
     if (t.dataset.warm === 'schedule.enabled') return save({ schedule: { enabled: t.checked } });
     if (t.dataset.warm === 'duration') return save({ duration: +t.value });
+    if (t.dataset.warm === 'maxVideoDuration') return save({ maxVideoDuration: +t.value });
     if (t.dataset.warm === 'schedule.duration') return save({ schedule: { duration: +t.value } });
     if (t.dataset.time !== undefined) return save({ schedule: { times: times() } });
     if (t.dataset.rule) return save({ rules: { [t.dataset.rule]: +t.value } });
