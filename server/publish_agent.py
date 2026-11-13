@@ -1893,24 +1893,106 @@ def warmup_issue(run, message):
 
 
 def warmup_like(run):
-    """Лайк ролику на экране. Уже лайкнутый не трогаем — повторный клик снял бы лайк."""
+    """Считаем лайк только после ответа API, а не оптимистичного сердечка в DOM."""
+    run.check()
+    run.guard()
+    video = current_video(run, wait=0)
+    url = (video or {}).get('url', '')
     item = run.find('warmupLike')
     if not item:
         return warmup_issue(run, 'Лайк не поставлен: не найдена кнопка у текущего ролика')
+    match = re.search(r'/video/(\d+)$', url)
+    if not match:
+        return warmup_issue(run, 'Лайк не поставлен: не удалось определить текущий ролик')
+    video_id = match[1]
+    attempts = getattr(run, 'warmup_like_attempts', None)
+    if attempts is None:
+        attempts = run.warmup_like_attempts = set()
+    if video_id in attempts:
+        return False  # не повторяем сомнительный клик после комментария
+    outcome = {}
+    pending = []
+    origin = urllib.parse.urlsplit(run.page.url)
+
+    def requested(request):
+        target = urllib.parse.urlsplit(request.url)
+        if ((target.scheme, target.netloc) != (origin.scheme, origin.netloc)
+                or target.path != '/api/commit/item/digg/' or request.method != 'POST'):
+            return
+        fields = urllib.parse.parse_qs(target.query)
+        fields.update(urllib.parse.parse_qs(request.post_data or ''))
+        if fields.get('aweme_id', fields.get('item_id')) == [video_id] and fields.get('type') == ['1']:
+            pending.append(request)
+            run.browser.record('like', phase='request', videoId=video_id)
+
+    def finished(request):
+        if request not in pending or outcome:
+            return
+        outcome['accepted'] = False
+        try:
+            response = request.response()
+            outcome['httpStatus'] = response.status
+            data = response.json()
+            code = data.get('status_code')
+            # Не сохраняем произвольное тело ответа: только код и состояние реакции.
+            outcome['statusCode'] = debug_text(code)[:80] if isinstance(code, str) else code if type(code) is int else None
+            state = data.get('is_digg')
+            outcome['isDigg'] = state if type(state) is int and state in (0, 1) else None
+            # В клиенте TikTok is_digg === запрошенному type означает отказ и откат
+            # сердечка через 3 с; поле не является новым состоянием реакции.
+            outcome['accepted'] = (response.ok and type(code) is int and code == 0
+                                   and state in (None, 0, '0', False))
+        except Exception as error:  # noqa: BLE001 — пустой/не-JSON ответ не подтверждает лайк
+            outcome.update(error='invalid-response', errorType=type(error).__name__, errorDetail=debug_text(error)[:300])
+        run.browser.record('like', phase='response', videoId=video_id, **outcome)
+
+    def failed(request):
+        if request in pending and not outcome:
+            outcome.update(accepted=False, error='request-failed')
+            run.browser.record('like', phase='response', videoId=video_id, **outcome)
+
+    listeners = {'request': requested, 'requestfinished': finished, 'requestfailed': failed}
     try:
-        if item.evaluate(LIKED_JS) is True:
+        state = item.evaluate(LIKED_JS)
+        if state is True:
             return False
-        run.tap(item)
-        end = time.time() + 3
+        if state is None:
+            return warmup_issue(run, 'Лайк не поставлен: неизвестно текущее состояние кнопки')
+        attempts.add(video_id)
+        for event, listener in listeners.items():
+            run.page.on(event, listener)
+        # Один клик: повтор при сетевой ошибке может снять уже принятый лайк.
+        item.click(timeout=4000)
+        end = time.time() + 8
+        confirmed_at = None
         while time.time() < end:
-            run.sleep(0.3)
-            if item.evaluate(LIKED_JS) is True:
-                return True
-        return warmup_issue(run, 'Лайк не подтверждён TikTok после нажатия кнопки')
-    except Cancelled:
+            run.check()
+            run.page.wait_for_timeout(200)  # обрабатываем сетевые события Playwright
+            run.guard()
+            if outcome and not outcome['accepted']:
+                detail = f"HTTP {outcome.get('httpStatus', '—')}, код {outcome.get('statusCode', '—')}, is_digg={outcome.get('isDigg', '—')}"
+                return warmup_issue(run, f'Лайк не подтверждён: TikTok отклонил запрос или вернул неверный ответ ({detail})')
+            current = current_video(run, wait=0)
+            if not current or current.get('url') != url:
+                return warmup_issue(run, 'Лайк не подтверждён: текущий ролик изменился')
+            if outcome.get('accepted') and item.evaluate(LIKED_JS) is True:
+                confirmed_at = confirmed_at or time.time()
+                if time.time() - confirmed_at >= 3.2:
+                    run.browser.record('like', phase='confirmed', videoId=video_id)
+                    return True
+            else:
+                confirmed_at = None
+        run.browser.record('like', phase='unconfirmed', videoId=video_id, **outcome)
+        return warmup_issue(run, 'Лайк не подтверждён: нет успешного ответа TikTok и активного сердечка')
+    except Fail:
         raise
     except Exception:  # noqa: BLE001
+        run.check()
+        run.guard()
         return warmup_issue(run, 'Лайк не поставлен: кнопка недоступна или страница изменилась')
+    finally:
+        for event, listener in listeners.items():
+            run.page.remove_listener(event, listener)
 
 
 def warmup_comment(run, text):

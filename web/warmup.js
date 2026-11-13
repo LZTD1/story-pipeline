@@ -15,7 +15,7 @@
     ['halfPlus', 'Середина + часть второй половины', 'случайная точка после середины'],
   ];
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  const st = { data: null, channel: localStorage.getItem('warmup-channel') === 'tiktok2' ? 'tiktok2' : 'tiktok', timer: 0, saving: 0 };
+  const st = { data: null, channel: localStorage.getItem('warmup-channel') === 'tiktok2' ? 'tiktok2' : 'tiktok', timer: 0, saving: 0, rulesOpen: {} };
   const clock = s => { s = Math.max(0, Math.round(s)); const m = Math.floor(s / 60); return `${m}:${String(s % 60).padStart(2, '0')}`; };
   const when = ts => ts ? new Date(ts * 1000).toLocaleString('ru-RU', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
   const info = () => st.data?.accounts?.[st.channel];
@@ -33,7 +33,7 @@
   const body = card.querySelector('#warmBody');
 
   function rulesHtml(rules) {
-    return `<details class="warm-rules"><summary>Правила просмотра</summary>
+    return `<details class="warm-rules"${st.rulesOpen[st.channel] ? ' open' : ''}><summary>Правила просмотра</summary>
       <p class="muted tiny">Как часто ролик досматривается так или иначе (доли нормируются, сумма не обязана быть 100 %). Всё случайно для каждого ролика.</p>
       <div class="warm-grid">${RULES.map(([key, title, hint]) => `<label class="field"><span>${title}, %</span><input type="number" min="0" max="100" step="1" data-rule="${key}" value="${rules[key]}"><small class="muted tiny">${hint}</small></label>`).join('')}</div>
       <p class="muted tiny">Из роликов, досмотренных дальше середины («Целиком» и «Середина + …»):</p>
@@ -88,6 +88,8 @@
   }
 
   function render() {
+    const rules = body.querySelector('.warm-rules');
+    if (rules) st.rulesOpen[body.dataset.channel] = rules.open;
     card.querySelectorAll('[data-warm-channel]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.warmChannel === st.channel)));
     const item = info();
     card.querySelector('#warmAgent').innerHTML = placeHtml(item?.config?.where === 'server' ? 'server' : 'pc');
@@ -112,6 +114,7 @@
       : `<span class="pub-chip ${esc(remote.state || 'none')}">Сервер: ${remote.state === 'expired' ? 'сессия истекла' : 'сессии нет'}</span>`;
     const transfer = `<button type="button" class="btn ${remote.state === 'ok' ? 'btn-ghost' : 'btn-primary'} btn-sm" data-warm-transfer${agentOnline && login.state === 'ok' && !transferring ? '' : ' disabled'}
       title="Сессия профиля ПК переносится в браузер сервера: дальше прогрев идёт на сервере, даже когда ПК выключен">${transferring ? 'Переносим…' : remote.state === 'ok' ? 'Перенести заново' : 'Перенести на сервер'}</button>`;
+    body.dataset.channel = st.channel;
     body.innerHTML = `
       <div class="warm-line">
         <label class="field warm-where"><span>Где прогревать</span><select data-warm="where">

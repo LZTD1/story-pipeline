@@ -333,7 +333,8 @@ const send = (kind, value) => fetch('/event', {method: 'POST', body: JSON.string
 if (location.search.includes('cookies')) send('cookie', document.cookie);
 document.querySelectorAll('[data-e2e="like-icon"]').forEach(b => b.onclick = () => {
   const on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', String(on));
-  send(on ? 'like' : 'unlike', b.closest('article').querySelector('a').getAttribute('href')); });
+  const value = b.closest('article').querySelector('a').getAttribute('href');
+  fetch('/api/commit/item/digg/', {method:'POST', body:new URLSearchParams({aweme_id:value.split('/').pop(), type:on?'1':'0'})}); });
 document.querySelectorAll('[data-e2e="comment-icon"]').forEach(b => b.onclick = () => { document.getElementById('panel').hidden = false; });
 document.querySelector('[data-e2e="comment-post"]').onclick = () => {
   const box = document.querySelector('[contenteditable]'); const text = box.innerText.trim(); if (!text) return;
@@ -371,6 +372,13 @@ class Site(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
+        if self.path.startswith('/api/commit/item/digg/'):
+            from urllib.parse import parse_qs
+            data = parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode())
+            n = int(data['aweme_id'][0]) - 7300000000000000000
+            Site.events.append({'kind': 'like' if data['type'] == ['1'] else 'unlike',
+                                'value': f'/@author{n}/video/{data["aweme_id"][0]}'})
+            return self.send(b'{"status_code":0,"is_digg":0}', 'application/json')
         Site.events.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
         self.send(b'{}', 'application/json')
 
@@ -421,6 +429,114 @@ class FeedTests(unittest.TestCase):
         return {'kind': 'warmup', 'id': 'a' * 24, 'platform': 'tiktok', 'channel': 'tiktok2', 'seconds': seconds,
                 'rules': {'skip': 0, 'half': 0, 'full': 0, 'halfPlus': 100, 'like': 50, 'comment': 50, **rules},
                 'limits': {'likes': 60, 'comments': 10, 'maxWatch': 240}}
+
+    def test_like_requires_backend_acceptance_even_when_heart_is_active(self):
+        cases = [(200, '{"status_code":8}'), (200, '{"status_code":0,"is_digg":1}'),
+                 (403, '{"status_code":0}'), (200, '{}'), (200, 'invalid json'),
+                 (200, '{"status_code":true}'), (200, '{"status_code":0}', 'abort')]
+        for case in cases:
+            with self.subTest(case=case), agent.Browser('tiktok', self.config) as browser:
+                page = browser.page
+                page.goto(self.base + '/feed')
+                page.route('**/api/commit/item/digg/**', lambda route: route.abort() if len(case) > 2 else
+                           route.fulfill(status=case[0], body=case[1], content_type='application/json'))
+                run = agent.Run(browser, 'tiktok')
+                current = agent.current_video(run)
+                stats = {'likes': 0, 'comments': 0}
+                agent.watch(run, {'like': True, 'comment': False, 'likeAt': 0, 'seconds': 0},
+                            stats, time.time() + 30, {}, current['url'])
+                self.assertEqual(stats['likes'], 0)
+                self.assertTrue(run.find('warmupLike').evaluate(agent.LIKED_JS), 'сердечко оптимистично активно')
+                self.assertIn('Лайк не подтверждён', run.warmup_warnings[0])
+                # Если сайт откатил сердечко, повторная попытка после комментария запрещена.
+                run.find('warmupLike').evaluate("el => el.setAttribute('aria-pressed', 'false')")
+                self.assertFalse(agent.warmup_like(run))
+                self.assertEqual(len([e for e in browser.events if e.get('phase') == 'request']), 1)
+
+    def test_optimistic_heart_without_matching_like_request_never_counts(self):
+        with agent.Browser('tiktok', self.config) as browser:
+            page = browser.page
+            page.goto(self.base + '/feed')
+            page.evaluate('''() => document.querySelector('[data-e2e="like-icon"]').onclick = e => {
+              e.currentTarget.setAttribute('aria-pressed', 'true');
+              fetch('/api/commit/item/digg/?aweme_id=7300000000000000002&type=1', {method:'POST'});
+              fetch('/api/commit/item/digg/?aweme_id=7300000000000000000&type=0', {method:'POST'});
+            }''')
+            page.route('**/api/commit/item/digg/**', lambda route: route.fulfill(
+                body='{"status_code":0}', content_type='application/json'))
+            run = agent.Run(browser, 'tiktok')
+            self.assertFalse(agent.warmup_like(run))
+            self.assertFalse([e for e in browser.events if e.get('phase') == 'confirmed'])
+            self.assertIn('нет успешного ответа', run.warmup_warnings[0])
+
+    def test_like_accepts_query_parameters_but_detects_delayed_rollback(self):
+        for rollback in (False, True):
+            with self.subTest(rollback=rollback), agent.Browser('tiktok', self.config) as browser:
+                page = browser.page
+                page.goto(self.base + '/feed')
+                page.evaluate('''rollback => document.querySelector('[data-e2e="like-icon"]').onclick = e => {
+                  const b = e.currentTarget;
+                  b.setAttribute('aria-pressed', 'true');
+                  fetch('/api/commit/item/digg/?aweme_id=7300000000000000000&type=1', {method:'POST'});
+                  if (rollback) setTimeout(() => b.setAttribute('aria-pressed', 'false'), 1000);
+                }''', rollback)
+                page.route('**/api/commit/item/digg/**', lambda route: route.fulfill(
+                    body='{"status_code":0}', content_type='application/json'))
+                run = agent.Run(browser, 'tiktok')
+                self.assertEqual(agent.warmup_like(run), not rollback)
+
+    def test_like_does_not_swallow_captcha_or_cancel(self):
+        for error in (agent.Fail('captcha'), agent.Cancelled('stop')):
+            with self.subTest(error=type(error).__name__):
+                run = Mock(reporter=None, warmup_warnings=[])
+                run.guard.side_effect = error
+                with self.assertRaises(type(error)):
+                    agent.warmup_like(run)
+                self.assertEqual(run.warmup_warnings, [])
+
+    def test_rules_remain_open_on_start_poll_save_and_account_switch(self):
+        with agent.Browser('tiktok', self.config) as browser:
+            page = browser.page
+            page.goto(self.base + '/empty')
+            page.set_content('<div class="tab" data-tab="settings"><div id="warmupCard"></div></div>')
+            page.evaluate('''config => {
+              window.S = {tab:'settings'}; window.esc = v => String(v ?? ''); window.toast = () => {};
+              window.calls = [];
+              const data = {accounts:Object.fromEntries(['tiktok','tiktok2'].map(ch =>
+                [ch,{config:{...structuredClone(config),enabled:true},login:{state:'ok'},sessions:[]}]))};
+              window.api = async (path, options) => {
+                calls.push(path);
+                if (options) {
+                  const a = data.accounts[path.split('/')[3]];
+                  if (path.endsWith('/start')) a.active = {status:'running',duration:1800,stats:{}};
+                  else {
+                    const patch = options.body.config;
+                    Object.assign(a.config, {...patch, schedule:{...a.config.schedule,...patch.schedule},
+                      rules:{...a.config.rules,...patch.rules}});
+                  }
+                }
+                return structuredClone(data);
+              };
+            }''', warmup.defaults())
+            page.add_script_tag(path=str(Path(__file__).resolve().parent.parent / 'web' / 'warmup.js'))
+            summary = page.locator('.warm-rules summary')
+            summary.wait_for()
+            summary.click()
+            page.locator('[data-warm-action="start"]').click()
+            page.locator('[data-warm-action="stop"]').wait_for()
+            self.assertTrue(page.locator('.warm-rules').evaluate('el => el.open'))
+            page.wait_for_function("calls.filter(p => p === '/api/warmup').length >= 2", timeout=6000)
+            self.assertTrue(page.locator('.warm-rules').evaluate('el => el.open'))
+            page.locator('[data-warm="schedule.enabled"]').check()
+            page.wait_for_function("calls.includes('/api/warmup/tiktok')")
+            self.assertTrue(page.locator('.warm-rules').evaluate('el => el.open'))
+            page.get_by_role('radio', name='TikTok 2', exact=True).click()
+            self.assertFalse(page.locator('.warm-rules').evaluate('el => el.open'))
+            page.get_by_role('radio', name='TikTok 1', exact=True).click()
+            self.assertTrue(page.locator('.warm-rules').evaluate('el => el.open'))
+            summary.click()
+            page.evaluate("window.dispatchEvent(new Event('runtime-status'))")
+            self.assertFalse(page.locator('.warm-rules').evaluate('el => el.open'))
 
     def test_settings_duration_limit_autosaves_for_selected_account(self):
         with agent.Browser('tiktok', self.config) as browser:
