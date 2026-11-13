@@ -31,6 +31,8 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
+from collections import deque
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -174,6 +176,50 @@ POST_TIMEOUT = 3 * 60
 POST_RECHECK = 15     # пауза перед повторным «Опубликовать», если TikTok ответил «проверка ещё идёт»
 TT_CAPTION_MAX = 4000  # запасной лимит описания, если счётчик на странице не прочитался
 DEBUG_KEEP = 6        # сколько страниц с ошибками хранить в папке publish-debug
+CAPTCHA_DEBUG_KEEP = 10
+CAPTCHA_DEBUG_BYTES = 200 * 1024 * 1024
+DEBUG_FILE_LIMIT = 20 * 1024 * 1024
+DEBUG_BUNDLE_LIMIT = 40 * 1024 * 1024
+
+
+def debug_url(value):
+    """В журнале нужны путь и имена параметров, но не токены из query/fragment."""
+    try:
+        parts = urllib.parse.urlsplit(str(value))
+        if parts.scheme not in ('http', 'https'):
+            return parts.scheme + ':' if parts.scheme else str(value)[:500]
+        host = parts.netloc.rsplit('@', 1)[-1]
+        query = urllib.parse.urlencode([(key, '[redacted]') for key, _ in urllib.parse.parse_qsl(parts.query)])
+        return urllib.parse.urlunsplit((parts.scheme, host, parts.path, query, ''))[:2000]
+    except ValueError:
+        return '[invalid URL]'
+
+
+def debug_text(value):
+    text = re.sub(r'https?://[^\s\"<>]+', lambda match: debug_url(match[0]), str(value))
+    return re.sub(r'(?i)(authorization|cookie|token|password|sessionid)([\"\s:=]+)[^\s,;\"}]+',
+                  r'\1\2[redacted]', text)[:1500]
+
+
+CAPTCHA_PAGE_JS = r"""selectors => {
+  const visible = el => { const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden'; };
+  const matches = [];
+  for (const selector of selectors) {
+    try { for (const el of [...document.querySelectorAll(selector)].slice(0, 6)) {
+      if (visible(el) && matches.length < 6) matches.push({selector, tag:el.tagName, id:el.id,
+        text:(el.innerText || '').slice(0, 8000), html:el.outerHTML.slice(0, 50000),
+        rect:el.getBoundingClientRect().toJSON()});
+    }} catch (_) {}
+  }
+  return {title:document.title, readyState:document.readyState, language:navigator.language,
+    userAgent:navigator.userAgent, viewport:{width:innerWidth, height:innerHeight, dpr:devicePixelRatio},
+    text:(document.body?.innerText || '').slice(0, 40000), matches,
+    frames:[...document.querySelectorAll('iframe')].slice(0, 30).map(el =>
+      ({title:el.title, src:el.src, visible:visible(el)})),
+    links:[...document.querySelectorAll('a[href]')].filter(el =>
+      /captcha|verify|challenge/i.test(el.href)).slice(0, 30).map(el => ({text:el.innerText, url:el.href}))};
+}"""
 
 
 def say(text):
@@ -318,6 +364,9 @@ class Browser:
         # profile — аккаунт: второй аккаунт площадки (youtube2, tiktok2) живёт в своём профиле браузера.
         self.platform, self.config, self.profile = platform, config, profile or platform
         self.pw = self.ctx = self.page = None
+        self.run = None
+        self.events = deque(maxlen=200)
+        self.network = deque(maxlen=200)
 
     def __enter__(self):
         from playwright.sync_api import sync_playwright
@@ -341,8 +390,140 @@ class Browser:
             raise
         self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
         self.page.set_default_timeout(30000)
+        for page in self.ctx.pages:
+            self.observe(page)
+        self.ctx.on('page', self.observe)
         self.import_session()
         return self
+
+    def record(self, kind, **data):
+        target = self.network if kind in ('request', 'response', 'requestfailed') else self.events
+        target.append({'time': time.time(), 'kind': kind, **data})
+
+    def observe(self, page):
+        """Кольцевой журнал без тел запросов, заголовков авторизации и cookies."""
+        def safely(callback):
+            def handle(value):
+                try:
+                    callback(value)
+                except Exception:  # noqa: BLE001 — диагностика не ломает работу браузера
+                    pass
+            return handle
+        page.on('console', safely(lambda msg: self.record('console', level=msg.type, text=debug_text(msg.text))))
+        page.on('pageerror', safely(lambda error: self.record('pageerror', text=debug_text(error))))
+        page.on('request', safely(lambda req: self.record('request', url=debug_url(req.url),
+                method=req.method, resource=req.resource_type)))
+        page.on('requestfailed', safely(lambda req: self.record('requestfailed', url=debug_url(req.url),
+                method=req.method, resource=req.resource_type, error=debug_text(req.failure))))
+        page.on('response', safely(lambda response: self.record('response', url=debug_url(response.url),
+                status=response.status, method=response.request.method, resource=response.request.resource_type)))
+        page.on('framenavigated', safely(lambda frame: self.record('navigation', url=debug_url(frame.url), name=frame.name)))
+
+    def capture_captcha(self, run, captcha):
+        """Снимок делается в guard, пока окно и cross-origin фреймы ещё открыты."""
+        folder = None
+        try:
+            root = HERE / 'publish-debug'
+            root.mkdir(mode=0o700, exist_ok=True)
+            name = f'{self.profile}-captcha-{time.strftime("%Y%m%dT%H%M%S", time.gmtime())}-{uuid.uuid4().hex[:12]}'
+            folder = root / name
+            folder.mkdir(mode=0o700)
+            os.chmod(folder, 0o700)
+            report = {'id': name, 'capturedAt': time.time(), 'platform': self.platform, 'profile': self.profile,
+                      'url': debug_url(self.page.url), 'unattended': bool(self.config.get('unattended')),
+                      'captchaLocator': debug_text(captcha),
+                      'task': getattr(run.reporter, 'path', None),
+                      'operation': run.diagnostic_context,
+                      'stack': traceback.format_stack(limit=20), 'files': [], 'errors': [], 'frames': []}
+            error_type, error, error_traceback = sys.exc_info()
+            if error_type:
+                report['exception'] = {'type': error_type.__name__, 'message': debug_text(error),
+                    'stack': [debug_text(line) for line in traceback.format_exception(error_type, error, error_traceback, limit=20)]}
+            say(f'CAPTCHA обнаружена: {self.profile}; сохраняем диагностику в {folder}')
+            if run.reporter:
+                report['progress'] = run.reporter.body()
+            written_bytes = 0
+
+            def write(name, data):
+                nonlocal written_bytes
+                data = data.encode('utf-8', errors='replace') if isinstance(data, str) else data
+                if len(data) > DEBUG_FILE_LIMIT or written_bytes + len(data) > DEBUG_BUNDLE_LIMIT:
+                    raise ValueError(f'{name}: diagnostic size limit exceeded')
+                target = folder / name
+                with target.open('xb') as stream:
+                    os.chmod(target, 0o600)
+                    stream.write(data)
+                report['files'].append(name)
+                written_bytes += len(data)
+
+            def save_report():
+                target = folder / 'report.json.tmp'
+                target.touch(mode=0o600, exist_ok=True)
+                target.write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding='utf-8')
+                os.replace(target, folder / 'report.json')
+
+            def attempt(label, callback):
+                try:
+                    return callback()
+                except Exception as error:  # noqa: BLE001 — сохраняем всё остальное при частичном сбое
+                    report['errors'].append({'step': label, 'error': debug_text(error)})
+                    return None
+                finally:
+                    save_report()
+
+            # Даже при сбое скриншота останется исходный отчёт и уже собранный журнал.
+            report['events'] = list(self.events)
+            report['network'] = list(self.network)
+            save_report()
+            attempt('screenshot', lambda: write('viewport.png', self.page.screenshot(timeout=8000)))
+            attempt('captcha screenshot', lambda: write('captcha.png', captcha.screenshot(timeout=3000)))
+            attempt('HTML', lambda: write('page.html', self.page.content()))
+            frames = list(self.page.frames)
+            report['frameCount'] = len(frames)
+            for index, frame in enumerate(frames[:12]):
+                item = {'index': index, 'name': frame.name, 'url': debug_url(frame.url),
+                        'parent': debug_url(frame.parent_frame.url) if frame.parent_frame else None}
+                report['frames'].append(item)
+                if frame != self.page.main_frame:
+                    attempt(f'frame {index} HTML', lambda frame=frame, index=index:
+                            write(f'frame-{index}.html', frame.content()))
+                item['page'] = attempt(f'frame {index} details', lambda frame=frame:
+                                      frame.evaluate(CAPTCHA_PAGE_JS, as_list(run.S.get('captcha', []))))
+
+            # MHTML включает загруженные картинки, стили и фреймы, в отличие от одного HTML.
+            def mhtml():
+                session = self.ctx.new_cdp_session(self.page)
+                try:
+                    write('page.mhtml', session.send('Page.captureSnapshot', {'format': 'mhtml'})['data'])
+                finally:
+                    session.detach()
+            attempt('MHTML', mhtml)
+            report['events'] = list(self.events)
+            report['network'] = list(self.network)
+            report['completedAt'] = time.time()
+            save_report()
+            say(f'CAPTCHA: {self.profile}, task={report["task"]}, url={report["url"]}; '
+                f'диагностика: {folder} (файлов {len(report["files"])}, ошибок {len(report["errors"])})')
+            self.prune_captcha_debug(root)
+            return folder
+        except Exception as error:  # noqa: BLE001 — исходная причина остановки всегда остаётся капчей
+            say(f'CAPTCHA: не удалось полностью сохранить диагностику ({folder}): {debug_text(error)}')
+            return folder
+
+    @staticmethod
+    def prune_captcha_debug(root):
+        folders = []
+        for item in root.iterdir():
+            if (item.is_dir() and not item.is_symlink()
+                    and re.fullmatch(r'(?:tiktok2?|youtube2?)-captcha-\d{8}T\d{6}-[a-f0-9]{12}', item.name)):
+                size = sum(p.stat().st_size for p in item.iterdir() if p.is_file())
+                folders.append((item, size))
+        folders.sort(key=lambda pair: pair[0].name.split('-captcha-', 1)[1])
+        total = sum(size for _, size in folders)
+        while len(folders) > 1 and (len(folders) > CAPTCHA_DEBUG_KEEP or total > CAPTCHA_DEBUG_BYTES):
+            old, size = folders.pop(0)
+            shutil.rmtree(old)
+            total -= size
 
     def import_session(self):
         """Сервер: сессия, перенесённая с ПК (cookies + localStorage), попадает в профиль браузера сервера
@@ -391,6 +572,13 @@ class Browser:
             return None
 
     def __exit__(self, *exc):
+        # Капча могла появиться внутри долгого click/ожидания: guard ещё не успел
+        # выполниться. Последняя попытка снимает её перед закрытием контекста.
+        if exc[0] is not None and self.run:
+            try:
+                self.run.capture_visible_captcha()
+            except Exception as error:  # noqa: BLE001 — не подменять исходную ошибку
+                say(f'CAPTCHA: проверка перед закрытием браузера не удалась: {debug_text(error)}')
         try:
             if self.ctx:
                 self.ctx.close()
@@ -413,8 +601,12 @@ class Run:
         self.site = SITES[platform]
         self.reporter = reporter
         self.closed = {}  # сколько раз закрывали каждое окно поверх формы
+        self.captcha_evidence = None
+        self.diagnostic_context = {}
+        browser.run = self
 
     def say(self, message, progress=None):
+        self.browser.record('action', message=debug_text(message))
         if self.reporter:
             self.reporter.set(message, progress)
         else:
@@ -501,7 +693,7 @@ class Run:
             except Exception:  # noqa: BLE001
                 pass
         self.dismiss()
-        if 'captcha' in self.S and self.find('captcha'):
+        if self.capture_visible_captcha():
             if self.browser.config.get('unattended'):
                 raise Fail(f'{NAMES[self.platform]} показал проверку «я не робот» в браузере сервера — её некому пройти. '
                            'Выполните это действие на ПК (там капчу можно решить) или перенесите сессию на сервер заново')
@@ -512,6 +704,17 @@ class Run:
                 if time.time() > end:
                     raise Fail('Проверку «я не робот» не прошли за 5 минут')
                 time.sleep(1)
+            self.captcha_evidence = None
+
+    def capture_visible_captcha(self):
+        captcha = self.find('captcha') if 'captcha' in self.S else None
+        if not captcha:
+            self.captcha_evidence = None
+        elif not self.captcha_evidence:
+            self.captcha_evidence = True  # одна попытка на появление, даже если диск недоступен
+            self.browser.record('captcha', url=debug_url(self.page.url))
+            self.browser.capture_captcha(self, captcha)
+        return captcha
 
     def dismiss(self):
         """Закрывает окна, которые сайт показывает поверх формы и которые перехватывают клики.
@@ -553,6 +756,7 @@ class Run:
 
     def click(self, item):
         self.check()
+        self.browser.record('click', locator=debug_text(item))
         try:
             item.scroll_into_view_if_needed(timeout=5000)
         except Exception:  # noqa: BLE001
@@ -562,6 +766,7 @@ class Run:
     def tap(self, item):
         """Клик, который переживает внезапное окно поверх формы: закрыть окно и повторить, в конце — клик из страницы."""
         self.check()
+        self.browser.record('tap', locator=debug_text(item))
         for attempt in range(3):
             try:
                 item.scroll_into_view_if_needed(timeout=3000)
@@ -1442,6 +1647,7 @@ def publish(api, task, config):
         path, _meta = prepare(api, task, reporter, work)
         with Browser(platform, config, channel) as browser:
             run = Run(browser, platform, reporter)
+            run.diagnostic_context = {'kind': 'publish', 'id': jid, 'channel': channel}
             try:
                 result = (youtube if platform == 'youtube' else tiktok)(run, task, path)
             except Exception as error:
@@ -1740,6 +1946,7 @@ def _warmup_comment(run, text):
     # Draft.js поддерживает fill: Playwright фокусирует именно редактор и вставляет
     # текст через input. Клик по его центру в ленте TikTok может зависнуть на 15 с
     # из-за перекрытия/перерисовки; глобальная клавиатура тогда получает неверный фокус.
+    run.browser.record('comment', phase='fill', url=debug_url(run.page.url))
     field.fill(text, timeout=5000)
     if (field.inner_text(timeout=1000) or '').strip() != text.strip():
         return warmup_issue(run, 'Комментарий не отправлен: TikTok не принял текст в поле ввода')
@@ -1747,6 +1954,7 @@ def _warmup_comment(run, text):
     run.guard()
     post = run.find('warmupCommentPost')
     if post and enabled(post):
+        run.browser.record('comment', phase='submit', url=debug_url(run.page.url))
         post.click(timeout=4000)
     else:
         return warmup_issue(run, 'Комментарий не отправлен: кнопка отправки недоступна')
@@ -1863,6 +2071,8 @@ def warmup(api, task, config):
         with Browser('tiktok', config, channel) as browser:
             run = Run(browser, 'tiktok', reporter)
             run.warmup_warnings = warnings
+            run.diagnostic_context = {'kind': 'warmup', 'id': sid, 'channel': channel,
+                                      'rules': rules, 'limits': limits, 'stats': stats, 'phase': 'open_feed'}
             run.say(f'{label}: открываем ленту «Для вас»')
             open_feed(run, config)
             while True:
@@ -1876,6 +2086,7 @@ def warmup(api, task, config):
                     raise Fail('Не удалось определить текущий ролик TikTok — просмотр и реакции не засчитаны')
                 max_duration = limits.get('maxVideoDuration', 30)
                 plan = plan_watch(info.get('duration'), rules, rng, limits.get('maxWatch', 240), max_duration)
+                run.diagnostic_context.update(video=info, plan=plan, phase='watch')
                 url = info.get('url') or ''
                 seen.add(info.get('key'))
                 likes, comments = stats['likes'], stats['comments']
@@ -1902,6 +2113,7 @@ def warmup(api, task, config):
                     continue
                 if not plan.get('tooLong'):
                     run.sleep(rng.uniform(0.4, 1.8))  # длинные ролики листаем без задержки
+                run.diagnostic_context['phase'] = 'next_video'
                 next_video(run, info.get('key'), seen)
     except Cancelled:
         reason = reporter.reason or 'Остановлено'
