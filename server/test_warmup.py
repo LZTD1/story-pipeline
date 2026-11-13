@@ -245,6 +245,41 @@ class CommentFailureTests(unittest.TestCase):
             agent.warmup_comment(run, 'link')
 
 
+class ReactionTests(unittest.TestCase):
+    def reaction(self):
+        run = Mock()
+        run.page.url = 'https://www.tiktok.com/foryou'
+        reaction = agent.WarmupReaction(run, 'comment', '123', 'Test')
+        request = Mock(url='https://www.tiktok.com/api/comment/publish/?aweme_id=123&text=Test',
+                       method='POST', post_data=None)
+        response = request.response.return_value
+        response.status, response.ok, response.headers = 200, True, {'content-type': 'application/json'}
+        reaction.requested(request)
+        return reaction, request, response
+
+    def test_empty_http_200_is_not_accepted_and_records_body_size(self):
+        reaction, request, response = self.reaction()
+        response.body.return_value = b''
+        reaction.finished(request)
+        self.assertFalse(reaction.outcome['accepted'])
+        self.assertEqual(reaction.outcome['httpStatus'], 200)
+        self.assertEqual(reaction.outcome['bodyBytes'], 0)
+        self.assertEqual(reaction.outcome['errorType'], 'JSONDecodeError')
+        self.assertIn('пустой ответ', reaction.warning())
+
+    def test_pending_response_is_not_published_as_a_rejection(self):
+        reaction, request, response = self.reaction()
+        def body():
+            # Чтение тела отдаёт управление Playwright: основной цикл ещё не должен
+            # видеть частичный accepted=False и преждевременно отклонять реакцию.
+            self.assertEqual(reaction.outcome, {})
+            return b'{"status_code":0,"comment":{"cid":"456","text":"Test"}}'
+        response.body.side_effect = body
+        reaction.finished(request)
+        self.assertTrue(reaction.outcome['accepted'])
+        self.assertEqual(reaction.outcome['commentId'], '456')
+
+
 class PlanTests(unittest.TestCase):
     def test_long_video_skips_immediately_before_random_watch_and_reactions(self):
         for limit, duration in ((30, 30.001), (30, 31), (30, 7200), (10, 10.1), (60, 61)):
@@ -338,7 +373,9 @@ document.querySelectorAll('[data-e2e="like-icon"]').forEach(b => b.onclick = () 
 document.querySelectorAll('[data-e2e="comment-icon"]').forEach(b => b.onclick = () => { document.getElementById('panel').hidden = false; });
 document.querySelector('[data-e2e="comment-post"]').onclick = () => {
   const box = document.querySelector('[contenteditable]'); const text = box.innerText.trim(); if (!text) return;
-  send('comment', text); box.innerText = ''; };
+  const link = document.querySelector('[data-warmup-item] a').getAttribute('href');
+  fetch('/api/comment/publish/', {method:'POST', body:new URLSearchParams({aweme_id:link.split('/').pop(), text})});
+  box.innerText = ''; };
 document.addEventListener('keydown', e => {
   if (e.key !== 'ArrowDown') return; if (!location.search.includes('jumpy')) e.preventDefault(); const items = [...document.querySelectorAll('article')];
   const i = items.findIndex(a => Math.abs(a.getBoundingClientRect().top) < 5); items[i + 1]?.scrollIntoView(); });
@@ -372,6 +409,13 @@ class Site(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
+        if self.path.startswith('/api/comment/publish/'):
+            from urllib.parse import parse_qs
+            data = parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode())
+            text, video_id = data['text'][0], data['aweme_id'][0]
+            Site.events.append({'kind': 'comment', 'value': text})
+            return self.send(json.dumps({'status_code': 0, 'comment': {
+                'cid': str(7400000000000000000 + len(Site.events)), 'aweme_id': video_id, 'text': text}}).encode(), 'application/json')
         if self.path.startswith('/api/commit/item/digg/'):
             from urllib.parse import parse_qs
             data = parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode())
@@ -493,6 +537,62 @@ class FeedTests(unittest.TestCase):
                 with self.assertRaises(type(error)):
                     agent.warmup_like(run)
                 self.assertEqual(run.warmup_warnings, [])
+
+    def test_comment_requires_matching_backend_id_even_when_editor_clears(self):
+        text = 'Очень атмосферный кадр!'
+        cases = [(200, '\n'), (200, '{"status_code":8}'), (403, '{"status_code":0}'),
+                 (200, '{"status_code":0}'),
+                 (200, json.dumps({'status_code': 0, 'comment': {'cid': '123', 'text': 'other'}})),
+                 (200, json.dumps({'status_code': 0, 'comment': {'cid': '123', 'text': text, 'aweme_id': '999'}})),
+                 (200, json.dumps({'status_code': 0, 'comment': {'cid': '0', 'text': text}})),
+                 (200, '{}', 'abort')]
+        for case in cases:
+            with self.subTest(case=case), agent.Browser('tiktok', self.config) as browser:
+                page = browser.page
+                page.goto(self.base + '/feed')
+                page.route('**/api/comment/publish/**', lambda route: route.abort() if len(case) > 2 else
+                           route.fulfill(status=case[0], body=case[1], content_type='application/json'))
+                run = agent.Run(browser, 'tiktok')
+                agent.current_video(run)
+                self.assertFalse(agent.warmup_comment(run, text))
+                self.assertEqual(page.locator('[contenteditable]').inner_text().strip(), '')
+                self.assertIn('Комментарий не подтверждён', run.warmup_warnings[0])
+                self.assertFalse(agent.warmup_comment(run, text), 'не отправляем сомнительный комментарий повторно')
+                events = [e for e in browser.events if e.get('kind') == 'comment' and e.get('phase') == 'request']
+                self.assertEqual(len(events), 1)
+                if case == (200, '\n'):
+                    response = next(e for e in browser.events if e.get('kind') == 'comment' and e.get('phase') == 'response')
+                    self.assertEqual(response['bodyBytes'], 1)
+                    self.assertEqual(response['errorType'], 'JSONDecodeError')
+
+    def test_successful_comment_logs_backend_comment_id_and_does_not_duplicate(self):
+        with agent.Browser('tiktok', self.config) as browser:
+            browser.page.goto(self.base + '/feed')
+            run = agent.Run(browser, 'tiktok')
+            agent.current_video(run)
+            text = 'Очень атмосферный кадр!'
+            self.assertTrue(agent.warmup_comment(run, text))
+            event = next(e for e in browser.events if e.get('kind') == 'comment' and e.get('phase') == 'confirmed')
+            self.assertTrue(event['commentId'].isdigit())
+            self.assertTrue(event['accepted'])
+            self.assertFalse(agent.warmup_comment(run, text))
+            self.assertEqual([e for e in Site.events if e['kind'] == 'comment'], [{'kind': 'comment', 'value': text}])
+
+    def test_comment_wrong_request_or_uncleared_editor_does_not_count(self):
+        for mode in ('wrong-request', 'uncleared'):
+            with self.subTest(mode=mode), agent.Browser('tiktok', self.config) as browser:
+                page = browser.page
+                page.goto(self.base + '/feed')
+                page.evaluate('''mode => document.querySelector('[data-e2e="comment-post"]').onclick = () => {
+                  const box = document.querySelector('[contenteditable]'), text = box.innerText;
+                  fetch('/api/comment/publish/?aweme_id=7300000000000000000&text='+encodeURIComponent(mode==='wrong-request'?'other':text),{method:'POST'});
+                  if(mode==='wrong-request') box.innerText='';
+                }''', mode)
+                page.route('**/api/comment/publish/**', lambda route: route.fulfill(content_type='application/json',
+                           body='{"status_code":0,"comment":{"cid":"123","text":"Test"}}'))
+                run = agent.Run(browser, 'tiktok')
+                self.assertFalse(agent.warmup_comment(run, 'Test'))
+                self.assertIn('Комментарий не подтверждён', run.warmup_warnings[0])
 
     def test_rules_remain_open_on_start_poll_save_and_account_switch(self):
         with agent.Browser('tiktok', self.config) as browser:

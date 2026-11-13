@@ -1892,6 +1892,91 @@ def warmup_issue(run, message):
     return False
 
 
+class WarmupReaction:
+    """Подтверждение конкретной реакции по завершённому запросу сайта, без хранения cookies."""
+
+    def __init__(self, run, kind, video_id, text=None):
+        self.run, self.kind, self.video_id, self.text = run, kind, video_id, text
+        self.path = '/api/commit/item/digg/' if kind == 'like' else '/api/comment/publish/'
+        origin = urllib.parse.urlsplit(run.page.url)
+        self.origin = (origin.scheme, origin.netloc)
+        self.pending, self.outcome, self.processing = [], {}, False
+        self.listeners = {'request': self.requested, 'requestfinished': self.finished, 'requestfailed': self.failed}
+
+    def __enter__(self):
+        for event, listener in self.listeners.items():
+            self.run.page.on(event, listener)
+        return self
+
+    def __exit__(self, *exc):
+        for event, listener in self.listeners.items():
+            self.run.page.remove_listener(event, listener)
+
+    def record(self, phase):
+        self.run.browser.record(self.kind, phase=phase, videoId=self.video_id, **self.outcome)
+
+    def requested(self, request):
+        target = urllib.parse.urlsplit(request.url)
+        if ((target.scheme, target.netloc) != self.origin or target.path != self.path or request.method != 'POST'):
+            return
+        fields = urllib.parse.parse_qs(target.query)
+        fields.update(urllib.parse.parse_qs(request.post_data or ''))
+        if fields.get('aweme_id', fields.get('item_id')) != [self.video_id]:
+            return
+        if self.kind == 'like' and fields.get('type') != ['1']:
+            return
+        if self.kind == 'comment' and fields.get('text') != [self.text]:
+            return
+        self.pending.append(request)
+        self.record('request')
+
+    def finished(self, request):
+        if request not in self.pending or self.outcome or self.processing:
+            return
+        self.processing = True
+        result = {'accepted': False}
+        try:
+            response = request.response()
+            result['httpStatus'] = response.status
+            result['contentType'] = response.headers.get('content-type', '')[:120]
+            body = response.body()
+            result['bodyBytes'] = len(body)
+            data = json.loads(body)
+            code = data.get('status_code')
+            result['statusCode'] = debug_text(code)[:80] if isinstance(code, str) else code if type(code) is int else None
+            result['statusMessage'] = debug_text(data.get('status_msg', ''))[:250]
+            accepted = response.ok and type(code) is int and code == 0
+            if self.kind == 'like':
+                state = data.get('is_digg')
+                result['isDigg'] = state if type(state) is int and state in (0, 1) else None
+                # В клиенте TikTok is_digg === запрошенному type означает откат через 3 с.
+                result['accepted'] = accepted and state in (None, 0, '0', False)
+            else:
+                comment = data.get('comment') or {}
+                cid = str(comment.get('cid') or '')
+                result['commentId'] = cid if re.fullmatch(r'[1-9]\d{0,39}', cid) else None
+                result['accepted'] = bool(accepted and result['commentId']
+                    and comment.get('text') == self.text
+                    and str(comment.get('aweme_id', self.video_id)) == self.video_id)
+        except Exception as error:  # noqa: BLE001 — пустой/не-JSON ответ не подтверждает реакцию
+            result.update(error='invalid-response', errorType=type(error).__name__, errorDetail=debug_text(error)[:300])
+        self.outcome.update(result)
+        self.record('response')
+
+    def failed(self, request):
+        if request in self.pending and not self.outcome:
+            self.outcome.update(accepted=False, error='request-failed', errorDetail=debug_text(request.failure))
+            self.record('response')
+
+    def warning(self):
+        result = self.outcome
+        detail = f"HTTP {result.get('httpStatus', '—')}, код {result.get('statusCode', '—')}"
+        if result.get('bodyBytes') == 0:
+            detail += ', пустой ответ'
+        name = 'Лайк' if self.kind == 'like' else 'Комментарий'
+        return f'{name} не подтверждён TikTok ({detail})'
+
+
 def warmup_like(run):
     """Считаем лайк только после ответа API, а не оптимистичного сердечка в DOM."""
     run.check()
@@ -1910,48 +1995,6 @@ def warmup_like(run):
         attempts = run.warmup_like_attempts = set()
     if video_id in attempts:
         return False  # не повторяем сомнительный клик после комментария
-    outcome = {}
-    pending = []
-    origin = urllib.parse.urlsplit(run.page.url)
-
-    def requested(request):
-        target = urllib.parse.urlsplit(request.url)
-        if ((target.scheme, target.netloc) != (origin.scheme, origin.netloc)
-                or target.path != '/api/commit/item/digg/' or request.method != 'POST'):
-            return
-        fields = urllib.parse.parse_qs(target.query)
-        fields.update(urllib.parse.parse_qs(request.post_data or ''))
-        if fields.get('aweme_id', fields.get('item_id')) == [video_id] and fields.get('type') == ['1']:
-            pending.append(request)
-            run.browser.record('like', phase='request', videoId=video_id)
-
-    def finished(request):
-        if request not in pending or outcome:
-            return
-        outcome['accepted'] = False
-        try:
-            response = request.response()
-            outcome['httpStatus'] = response.status
-            data = response.json()
-            code = data.get('status_code')
-            # Не сохраняем произвольное тело ответа: только код и состояние реакции.
-            outcome['statusCode'] = debug_text(code)[:80] if isinstance(code, str) else code if type(code) is int else None
-            state = data.get('is_digg')
-            outcome['isDigg'] = state if type(state) is int and state in (0, 1) else None
-            # В клиенте TikTok is_digg === запрошенному type означает отказ и откат
-            # сердечка через 3 с; поле не является новым состоянием реакции.
-            outcome['accepted'] = (response.ok and type(code) is int and code == 0
-                                   and state in (None, 0, '0', False))
-        except Exception as error:  # noqa: BLE001 — пустой/не-JSON ответ не подтверждает лайк
-            outcome.update(error='invalid-response', errorType=type(error).__name__, errorDetail=debug_text(error)[:300])
-        run.browser.record('like', phase='response', videoId=video_id, **outcome)
-
-    def failed(request):
-        if request in pending and not outcome:
-            outcome.update(accepted=False, error='request-failed')
-            run.browser.record('like', phase='response', videoId=video_id, **outcome)
-
-    listeners = {'request': requested, 'requestfinished': finished, 'requestfailed': failed}
     try:
         state = item.evaluate(LIKED_JS)
         if state is True:
@@ -1959,40 +2002,35 @@ def warmup_like(run):
         if state is None:
             return warmup_issue(run, 'Лайк не поставлен: неизвестно текущее состояние кнопки')
         attempts.add(video_id)
-        for event, listener in listeners.items():
-            run.page.on(event, listener)
-        # Один клик: повтор при сетевой ошибке может снять уже принятый лайк.
-        item.click(timeout=4000)
-        end = time.time() + 8
-        confirmed_at = None
-        while time.time() < end:
-            run.check()
-            run.page.wait_for_timeout(200)  # обрабатываем сетевые события Playwright
-            run.guard()
-            if outcome and not outcome['accepted']:
-                detail = f"HTTP {outcome.get('httpStatus', '—')}, код {outcome.get('statusCode', '—')}, is_digg={outcome.get('isDigg', '—')}"
-                return warmup_issue(run, f'Лайк не подтверждён: TikTok отклонил запрос или вернул неверный ответ ({detail})')
-            current = current_video(run, wait=0)
-            if not current or current.get('url') != url:
-                return warmup_issue(run, 'Лайк не подтверждён: текущий ролик изменился')
-            if outcome.get('accepted') and item.evaluate(LIKED_JS) is True:
-                confirmed_at = confirmed_at or time.time()
-                if time.time() - confirmed_at >= 3.2:
-                    run.browser.record('like', phase='confirmed', videoId=video_id)
-                    return True
-            else:
-                confirmed_at = None
-        run.browser.record('like', phase='unconfirmed', videoId=video_id, **outcome)
-        return warmup_issue(run, 'Лайк не подтверждён: нет успешного ответа TikTok и активного сердечка')
+        with WarmupReaction(run, 'like', video_id) as reaction:
+            # Один клик: повтор при сетевой ошибке может снять уже принятый лайк.
+            item.click(timeout=4000)
+            end = time.time() + 8
+            confirmed_at = None
+            while time.time() < end:
+                run.check()
+                run.page.wait_for_timeout(200)
+                run.guard()
+                if reaction.outcome and not reaction.outcome['accepted']:
+                    return warmup_issue(run, reaction.warning())
+                current = current_video(run, wait=0)
+                if not current or current.get('url') != url:
+                    return warmup_issue(run, 'Лайк не подтверждён: текущий ролик изменился')
+                if reaction.outcome.get('accepted') and item.evaluate(LIKED_JS) is True:
+                    confirmed_at = confirmed_at or time.time()
+                    if time.time() - confirmed_at >= 3.2:
+                        reaction.record('confirmed')
+                        return True
+                else:
+                    confirmed_at = None
+            reaction.record('unconfirmed')
+            return warmup_issue(run, 'Лайк не подтверждён: нет успешного ответа TikTok и активного сердечка')
     except Fail:
         raise
     except Exception:  # noqa: BLE001
         run.check()
         run.guard()
         return warmup_issue(run, 'Лайк не поставлен: кнопка недоступна или страница изменилась')
-    finally:
-        for event, listener in listeners.items():
-            run.page.remove_listener(event, listener)
 
 
 def warmup_comment(run, text):
@@ -2011,6 +2049,7 @@ def _warmup_comment(run, text):
     """Комментарий — ссылка на текущее видео. Если поле комментариев закрыто — открываем его."""
     run.check()
     run.guard()
+    initial = current_video(run, wait=0)
     field = run.find('warmupCommentInput')
     if not field:
         opener = run.find('warmupCommentOpen')
@@ -2035,22 +2074,41 @@ def _warmup_comment(run, text):
     run.sleep(random.uniform(0.6, 1.4))
     run.guard()
     post = run.find('warmupCommentPost')
-    if post and enabled(post):
-        run.browser.record('comment', phase='submit', url=debug_url(run.page.url))
-        post.click(timeout=4000)
-    else:
+    if not post or not enabled(post):
         return warmup_issue(run, 'Комментарий не отправлен: кнопка отправки недоступна')
-    end = time.time() + 6
-    while time.time() < end:
-        run.check()
-        run.guard()
-        try:
-            if not (field.inner_text(timeout=1000) or '').strip():
-                return True
-        except Exception:  # noqa: BLE001 — исчезновение поля не подтверждает отправку
-            return warmup_issue(run, 'Комментарий не подтверждён: поле ввода исчезло после отправки')
-        time.sleep(0.4)
-    return warmup_issue(run, 'Комментарий не отправлен: текст остался в поле ввода')
+    video = current_video(run, wait=0)
+    url = (video or {}).get('url', '')
+    if not initial or initial.get('url') != url:
+        return warmup_issue(run, 'Комментарий не отправлен: текущий ролик изменился')
+    match = re.search(r'/video/(\d+)$', url)
+    if not match:
+        return warmup_issue(run, 'Комментарий не отправлен: не удалось определить текущий ролик')
+    attempts = getattr(run, 'warmup_comment_attempts', None)
+    if attempts is None:
+        attempts = run.warmup_comment_attempts = set()
+    key = (match[1], text)
+    if key in attempts:
+        return False
+    attempts.add(key)
+    with WarmupReaction(run, 'comment', match[1], text) as reaction:
+        run.browser.record('comment', phase='submit', videoId=match[1])
+        post.click(timeout=4000)
+        end = time.time() + 10
+        while time.time() < end:
+            run.check()
+            run.page.wait_for_timeout(200)
+            run.guard()
+            if reaction.outcome:
+                if not reaction.outcome['accepted']:
+                    return warmup_issue(run, reaction.warning())
+                current = current_video(run, wait=0)
+                if not current or current.get('url') != url:
+                    return warmup_issue(run, 'Комментарий не подтверждён: текущий ролик изменился')
+                if not (field.inner_text(timeout=1000) or '').strip():
+                    reaction.record('confirmed')
+                    return True
+        reaction.record('unconfirmed')
+        return warmup_issue(run, 'Комментарий не подтверждён: нет успешного ответа TikTok и очищенного поля ввода')
 
 
 def next_video(run, key, seen=()):
