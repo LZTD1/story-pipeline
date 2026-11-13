@@ -576,7 +576,11 @@ class Browser:
         # выполниться. Последняя попытка снимает её перед закрытием контекста.
         if exc[0] is not None and self.run:
             try:
-                self.run.capture_visible_captcha()
+                captcha = self.run.capture_visible_captcha()
+                handler = self.config.get('captchaHandler')
+                if (captcha and self.config.get('unattended') and callable(handler)
+                        and not self.run.captcha_handoff_attempted and not isinstance(exc[1], Cancelled)):
+                    handler(self.run)
             except Exception as error:  # noqa: BLE001 — не подменять исходную ошибку
                 say(f'CAPTCHA: проверка перед закрытием браузера не удалась: {debug_text(error)}')
         try:
@@ -602,6 +606,7 @@ class Run:
         self.reporter = reporter
         self.closed = {}  # сколько раз закрывали каждое окно поверх формы
         self.captcha_evidence = None
+        self.captcha_handoff_attempted = False
         self.diagnostic_context = {}
         browser.run = self
 
@@ -695,6 +700,10 @@ class Run:
         self.dismiss()
         if self.capture_visible_captcha():
             if self.browser.config.get('unattended'):
+                handler = self.browser.config.get('captchaHandler')
+                if callable(handler) and handler(self):
+                    self.captcha_evidence = None
+                    return
                 raise Fail(f'{NAMES[self.platform]} показал проверку «я не робот» в браузере сервера — её некому пройти. '
                            'Выполните это действие на ПК (там капчу можно решить) или перенесите сессию на сервер заново')
             self.say(f'{NAMES[self.platform]} показал проверку «я не робот» — пройдите её в окне браузера на ПК')
@@ -710,6 +719,7 @@ class Run:
         captcha = self.find('captcha') if 'captcha' in self.S else None
         if not captcha:
             self.captcha_evidence = None
+            self.captcha_handoff_attempted = False
         elif not self.captcha_evidence:
             self.captcha_evidence = True  # одна попытка на появление, даже если диск недоступен
             self.browser.record('captcha', url=debug_url(self.page.url))

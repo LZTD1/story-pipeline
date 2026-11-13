@@ -198,7 +198,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (!process.env.CAPTCHA_PATH_FILE) throw new Error('Set CAPTCHA_PATH_FILE to a private file containing the random access path');
   const root = readFileSync(process.env.CAPTCHA_PATH_FILE, 'utf8').trim();
   if (!/^\/[a-f0-9]{64}$/.test(root)) throw new Error('A random 64-character access path is required');
-  const expires = Date.now() + 30 * 60 * 1000;
+  const ttl = Number(process.env.CAPTCHA_TTL_SECONDS || 1800);
+  if (!Number.isFinite(ttl) || ttl < 1 || ttl > 1800) throw new Error('Invalid captcha lifetime');
+  const expires = Date.now() + ttl * 1000;
   const relay = new Relay(new Cdp(process.env.CAPTCHA_CDP || 'http://127.0.0.1:9223'));
   const html = readFileSync(new URL('../web/tiktok-captcha.html', import.meta.url), 'utf8');
   const server = createServer(relay, {root, origin: process.env.CAPTCHA_ORIGIN, expires, html});

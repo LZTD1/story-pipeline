@@ -414,6 +414,19 @@
             <p class="muted tiny">Ключи хранятся только на сервере и в браузер не отправляются. Их можно задать и переменными окружения <code>CLODEX_API_KEY</code>, <code>FREESOUND_API_KEY</code> — поля здесь их перекрывают. Ключ озвучки — в разделе <a href="/settings/voice" data-route>«Озвучка»</a>.</p>
           </div>
 
+          <div class="card" id="telegramCaptchaCard">
+            <h3>Telegram · проверка TikTok</h3>
+            <label class="field"><span>Токен Telegram-бота</span>
+              <input type="password" id="setTelegramToken" placeholder="не задан" autocomplete="new-password" data-lpignore="true" data-1p-ignore data-bwignore></label>
+            <label class="field"><span>Telegram User ID / Chat ID</span>
+              <input type="text" id="setTelegramUserId" placeholder="123456789" inputmode="numeric" autocomplete="off"></label>
+            <label class="field"><span>Публичный адрес сервиса на вашем сервере</span>
+              <input type="url" id="setCaptchaPublicUrl" placeholder="https://ваш-домен или http://IP:8760" autocomplete="off"></label>
+            <p class="muted tiny">Создайте бота через @BotFather и отправьте ему /start. Сохраните настройки, затем проверьте уведомление. При капче прогрев или публикация на сервере ожидает до 5 минут, а бот присылает одноразовую ссылку на страницу ручной проверки. Картинка поворачивается на телефоне без трансляции.</p>
+            <div class="row-btns"><button id="btnTestTelegram" type="button" class="btn btn-ghost btn-sm">Отправить тестовое уведомление</button></div>
+            <p id="telegramStatus" class="muted tiny" role="status"></p>
+          </div>
+
           <div class="card">
             <h3>Модели ИИ</h3>
             <label class="field"><span>Модель текста (идеи, сценарий, голоса)</span>

@@ -8,8 +8,8 @@
 
 Перед каждым заданием проверяется браузер (browser_runtime.ensure): если Playwright или Chromium не
 установлены — ставятся автоматически, а если не получилось, задание завершается понятной ошибкой с
-командами. На сервере нет человека у окна: капча и «решите сами» превращаются в ошибку с подсказкой
-выполнить действие на ПК (config['unattended'])."""
+командами. При настроенном Telegram капча TikTok ожидает ручного прохождения по одноразовой ссылке
+на этом сервере. Без настройки остаётся подсказка выполнить действие на ПК (config['unattended'])."""
 import os
 import re
 import shutil
@@ -22,6 +22,7 @@ import urllib.error
 import browser_runtime
 import publish
 import warmup
+import captcha_service
 
 NAME = 'Сервер'
 STATE = {'busy': None, 'since': 0, 'last': None, 'display': None}
@@ -98,6 +99,10 @@ def config(runtime):
         args.append('--no-sandbox')  # Chromium не запускается от root без этого флага
     out = {'profiles': str(publish.server_profiles_dir()), 'browser': browser, 'browserArgs': args,
            'publishHeadless': not screen, 'unattended': True, 'importStates': pending}
+    if captcha_service.enabled():
+        port = captcha_service.free_port()
+        args.extend(['--remote-debugging-address=127.0.0.1', f'--remote-debugging-port={port}'])
+        out.update(captchaHandler=captcha_service.handle, captchaCdp=f'http://127.0.0.1:{port}')
     if screen and not os.environ.get('DISPLAY'):
         out['browserEnv'] = {'DISPLAY': screen}
     return out

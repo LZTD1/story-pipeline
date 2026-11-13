@@ -45,6 +45,7 @@ import publish
 import warmup
 import browser_runtime
 import server_browser
+import captcha_service
 import content_profiles
 import runtime_dependencies
 import style_design
@@ -122,6 +123,9 @@ DEFAULT_SETTINGS = {
     # Звуковые эффекты: Freesound (бесплатный ключ); без ключа — встроенный синтез.
     "freesoundApiKey": "",
     "fishApiKey": "",
+    "telegramBotToken": "",
+    "telegramUserId": "",
+    "captchaPublicUrl": "",
     "chatModel": "gpt-5.6-terra",
     "animModel": "claude-sonnet-5-5",
     "fishModel": "s2.1-pro-free",
@@ -151,7 +155,7 @@ DEFAULT_SETTINGS = {
 # Промпты: ключи настроек = ключи prompts.PROMPTS, значения по умолчанию — стандартные тексты.
 DEFAULT_SETTINGS.update(prompts.defaults())
 # Ключи никогда не уходят в браузер: только признак «задан».
-SECRET_SETTINGS = ("clodexApiKey", "fishApiKey", "freesoundApiKey")
+SECRET_SETTINGS = ("clodexApiKey", "fishApiKey", "freesoundApiKey", "telegramBotToken")
 
 
 # Поля блока «Анимация · ограничения и повторы»: диапазон и подпись для сообщений об ошибке.
@@ -195,7 +199,8 @@ def load_settings() -> dict:
     data.pop("elevenLabsApiKey", None)  # ElevenLabs удалён: старый ключ из settings.json не используется
     _sanitize_scene_limits(data)
     for env_key, field in (("CLODEX_API_KEY", "clodexApiKey"), ("API_FISH", "fishApiKey"),
-                           ("FREESOUND_API_KEY", "freesoundApiKey")):
+                           ("FREESOUND_API_KEY", "freesoundApiKey"), ("TELEGRAM_BOT_TOKEN", "telegramBotToken"),
+                           ("TELEGRAM_USER_ID", "telegramUserId"), ("CAPTCHA_PUBLIC_URL", "captchaPublicUrl")):
         if not data.get(field) and os.environ.get(env_key):
             data[field] = os.environ[env_key]
     return data
@@ -215,6 +220,7 @@ def get_settings() -> dict:
 # Позднее связывание: тесты и рабочий код подменяют get_settings, промпты читают актуальные настройки.
 prompts.configure(lambda: get_settings())
 sound_fx.configure(lambda: get_settings())
+captcha_service.configure(lambda: get_settings())
 
 
 def stored_settings(values: dict) -> dict:
@@ -232,6 +238,8 @@ def save_settings(patch: dict) -> dict:
                 _settings_cache[k] = prompts.DEFAULTS[k] if k in prompts.DEFAULTS and prompts.is_default(k, v) else v
         data = {k: _settings_cache[k] for k in DEFAULT_SETTINGS}
         SETTINGS_PATH.write_text(json.dumps(stored_settings(data), ensure_ascii=False, indent=2), "utf-8")
+        if os.name == 'posix':
+            SETTINGS_PATH.chmod(0o600)
         return dict(data)
 
 
@@ -1267,7 +1275,8 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "StoryPipeline/1.0"
 
     def log_message(self, fmt, *args):
-        print(f"[{self.log_date_time_string()}] {fmt % args}")
+        message = re.sub(r'/captcha/[a-f0-9]{64}', '/captcha/[private]', fmt % args)
+        print(f"[{self.log_date_time_string()}] {message}")
 
     # --- утилиты ответов ---------------------------------------------------- #
     def json_out(self, code: int, payload, ctype="application/json; charset=utf-8", cookies=()):
@@ -1278,6 +1287,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if urlparse(self.path).path.startswith('/captcha/'):
+            self.send_header('Referrer-Policy', 'no-referrer')
+            self.send_header('X-Frame-Options', 'DENY')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Content-Security-Policy', "default-src 'self'; img-src data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         for c in cookies:
             self.send_header("Set-Cookie", c)
         self.end_headers()
@@ -1466,6 +1480,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(503, "Пароль MYPWD не задан на сервере")
             if path == "/login":
                 return self.static("login.html")
+            if path.startswith('/captcha/'):
+                return self.captcha_route(path)
             if path.startswith("/api/agent/") and path not in self.AGENT_SESSION_PATHS:
                 return self.agent_get(path)
             if not self.authed and path not in self.PUBLIC_PATHS:
@@ -1484,6 +1500,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not auth.get_password():
                 return self.fail(503, "Пароль MYPWD не задан на сервере")
+            if path.startswith('/captcha/'):
+                return self.captcha_route(path)
             if path.startswith("/api/agent/") and path not in self.AGENT_SESSION_PATHS:
                 return self.agent_post(path)
             if not self.authed and path not in self.PUBLIC_PATHS:
@@ -1512,6 +1530,33 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         return self.do_POST()
+
+    def captcha_route(self, path):
+        match = captcha_service.ROUTE.fullmatch(path)
+        if not match:
+            return self.fail(404, 'Страница проверки не найдена')
+        suffix = match[2] or ''
+        method = 'GET' if self.command == 'HEAD' else self.command
+        if (method == 'GET' and suffix not in ('', '/', '/state')) or (method == 'POST' and suffix not in ('/input', '/refresh')) or method not in ('GET', 'POST'):
+            return self.fail(405, 'Метод не поддерживается')
+        body = None
+        if method == 'POST':
+            if not self.headers.get('Origin') or not self.headers.get('Content-Type', '').startswith('application/json'):
+                return self.fail(403, 'Запрос запрещён')
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+            except ValueError:
+                return self.fail(400, 'Неверный размер запроса')
+            if not 0 <= length <= 4096:
+                return self.fail(413, 'Запрос слишком большой')
+            body = self.rfile.read(length)
+        query = urlparse(self.path).query
+        if query and suffix == '/state':
+            version = parse_qs(query).get('version', [''])[0]
+            if re.fullmatch(r'[a-f0-9]{64}', version):
+                suffix += '?version=' + version
+        code, ctype, result = captcha_service.proxy(match[1], suffix, method, body, self.headers.get('Origin'))
+        return self.json_out(code, result, ctype)
 
     # --- статика ------------------------------------------------------------ #
     def static(self, path: str):
@@ -1802,6 +1847,7 @@ class Handler(BaseHTTPRequestHandler):
             s["clodexKeySet"] = bool(s.get("clodexApiKey"))
             s["fishKeySet"] = bool(s.get("fishApiKey"))
             s["freesoundKeySet"] = bool(s.get("freesoundApiKey"))
+            s["telegramTokenSet"] = bool(s.get("telegramBotToken"))
             for secret in SECRET_SETTINGS:
                 s.pop(secret, None)
             s["fishModels"] = FISH_MODELS
@@ -2256,6 +2302,10 @@ class Handler(BaseHTTPRequestHandler):
         # ---- ключи приходят только сюда и остаются в settings.json
         if path == "/api/settings":
             patch = {k: v for k, v in data.items() if k in DEFAULT_SETTINGS}
+            try:
+                captcha_service.validate(patch)
+            except ValueError as error:
+                return self.fail(400, str(error))
             # Менеджер паролей браузера может подставить пароль входа в поле ключа — такой «ключ» не сохраняем.
             for key in SECRET_SETTINGS:
                 if isinstance(patch.get(key), str) and auth.check_password(patch[key].strip()):
@@ -2280,9 +2330,17 @@ class Handler(BaseHTTPRequestHandler):
             saved["clodexKeySet"] = bool(saved.get("clodexApiKey"))
             saved["fishKeySet"] = bool(saved.get("fishApiKey"))
             saved["freesoundKeySet"] = bool(saved.get("freesoundApiKey"))
+            saved["telegramTokenSet"] = bool(saved.get("telegramBotToken"))
             for secret in SECRET_SETTINGS:
                 saved.pop(secret, None)
             return self.ok({"ok": True, "settings": saved})
+
+        if path == '/api/settings/telegram/test':
+            try:
+                captcha_service.send(s, 'Story Pipeline: уведомления подключены. При появлении капчи TikTok придёт одноразовая ссылка для ручного прохождения.')
+            except ValueError as error:
+                return self.fail(400, str(error))
+            return self.ok({'ok': True})
 
         if path == '/api/logs/clear':
             with video_export.LOCK:
