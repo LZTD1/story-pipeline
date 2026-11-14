@@ -1,4 +1,4 @@
-"""Браузер для экспорта видео, публикации и прогрева: проверка и установка Playwright и Chromium.
+"""Браузер для экспорта видео и публикации: проверка и установка Playwright и Chromium.
 
 Один файл на сервере и в агенте на ПК (входит в архив агента). Перед каждым действием с браузером
 вызывается ensure(): если чего-то не хватает — ставим сами, а если не получилось — DependencyMissing
@@ -11,8 +11,7 @@
   * браузер Chromium — `python -m playwright install chromium` (в домашнюю папку пользователя);
   * системные библиотеки Chromium на Linux — `playwright install-deps chromium`, только если процесс
     запущен от root или есть sudo без пароля; иначе — инструкция для администратора.
-Google Chrome (нужен для воспроизведения роликов TikTok при прогреве на сервере: Chromium без
-H.264/AAC) ставится так же, только при root/sudo, и не обязателен."""
+Google Chrome ставится по запросу, только при root/sudo, и не обязателен."""
 import importlib
 import importlib.metadata
 import os
@@ -114,7 +113,7 @@ def probe_chromium(log=None):
 
 
 def chrome_path():
-    """Google Chrome из системы (на сервере нужен прогреву TikTok: в Chromium нет кодеков H.264/AAC)."""
+    """Google Chrome из системы."""
     candidates = []
     if WINDOWS:
         for env in ('PROGRAMFILES', 'PROGRAMFILES(X86)', 'LOCALAPPDATA'):

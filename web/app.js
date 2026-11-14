@@ -256,7 +256,6 @@ async function loadSettings() {
   $('#setClodexKey').placeholder = s.clodexKeySet ? 'ключ сохранён на сервере' : 'не задан';
   $('#setFishKey').placeholder = s.fishKeySet ? 'ключ сохранён на сервере' : 'не задан';
   $('#setFreesoundKey').placeholder = s.freesoundKeySet ? 'ключ сохранён на сервере' : 'не задан';
-  $('#setTelegramToken').placeholder = s.telegramTokenSet ? 'токен сохранён на сервере' : 'не задан';
   $('#keysHint').textContent = s.clodexKeySet
     ? 'Ключ CLODEX задан. Чтобы заменить его, введите новый и сохраните настройки.'
     : 'Ключ CLODEX не задан — без него не работают идеи, сценарий, стиль и анимация.';
@@ -1629,10 +1628,6 @@ function fillSettings() {
   $('#setClodexKey').value = '';
   $('#setFishKey').value = '';
   $('#setFreesoundKey').value = '';
-  $('#setTelegramToken').value = '';
-  $('#setTelegramToken').placeholder = s.telegramTokenSet ? 'токен сохранён на сервере' : 'не задан';
-  $('#setTelegramUserId').value = s.telegramUserId || '';
-  $('#setCaptchaPublicUrl').value = s.captchaPublicUrl || '';
   $('#setClodexKey').placeholder = s.clodexKeySet ? 'ключ сохранён на сервере' : 'не задан';
   $('#setFishKey').placeholder = s.fishKeySet ? 'ключ сохранён на сервере' : 'не задан';
   $('#setFreesoundKey').placeholder = s.freesoundKeySet ? 'ключ сохранён на сервере' : 'не задан';
@@ -1704,14 +1699,11 @@ $('#btnSaveSettings').onclick = async () => {
       maxWords: +$('#setMaxWords').value,
       canvasWidth: +$('#setCW').value,
       canvasHeight: +$('#setCH').value,
-      telegramUserId: $('#setTelegramUserId').value.trim(),
-      captchaPublicUrl: $('#setCaptchaPublicUrl').value.trim(),
       ...collectPrompts(),
     };
     if ($('#setClodexKey').value.trim()) body.clodexApiKey = $('#setClodexKey').value.trim();
     if ($('#setFishKey').value.trim()) body.fishApiKey = $('#setFishKey').value.trim();
     if ($('#setFreesoundKey').value.trim()) body.freesoundApiKey = $('#setFreesoundKey').value.trim();
-    if ($('#setTelegramToken').value.trim()) body.telegramBotToken = $('#setTelegramToken').value.trim();
 
     await api('/api/settings', { method: 'POST', body });
     await saveVoices();
@@ -1729,16 +1721,6 @@ $('#btnClearLogs').onclick = async () => {
   if(!(await uiConfirm('Очистить все журналы сервера и экспорта?', {title: 'Очистить журналы?', ok: 'Очистить', danger: true})))return;
   try{await api('/api/logs/clear',{method:'POST',body:{}});toast('Журналы очищены','ok');}
   catch(error){toast(error.message,'err');}
-};
-
-$('#btnTestTelegram').onclick = async () => {
-  busy($('#btnTestTelegram'), true);
-  try {
-    if (S.settingsDirty) throw Error('Сначала сохраните настройки Telegram');
-    await api('/api/settings/telegram/test', {method: 'POST', body: {}});
-    $('#telegramStatus').textContent = 'Тестовое уведомление отправлено в Telegram';
-  } catch (error) { $('#telegramStatus').textContent = error.message; }
-  busy($('#btnTestTelegram'), false);
 };
 
 /* Голоса разделены на две категории: «Русский» и «English». Реплики каждого языка озвучиваются голосами своей категории. */
@@ -2153,7 +2135,7 @@ document.addEventListener('click', (event) => {
 });
 $('.tab[data-tab="settings"]').addEventListener('input', (event) => {
   if (event.target.id === 'promptFilter' || event.target.id === 'setAdvanced') return;
-  if (event.target.closest('[data-autosave]')) return;   // «Компьютер», «Аккаунты», прогрев TikTok: всё применяется сразу
+  if (event.target.closest('[data-autosave]')) return;   // «Компьютер», «Аккаунты»: всё применяется сразу
   if (!S.settingsFilled) return;   // автозаполнение до заполнения формы не считается изменением
   S.settingsDirty = true; $('#settingsStatus').textContent = 'Есть несохранённые изменения';
 });

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Story Studio</title>
-<link rel="stylesheet" href="/styles.css?v=12">
+<link rel="stylesheet" href="/styles.css?v=13">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>🎬</text></svg>">
 </head>
 <body>
@@ -387,7 +387,7 @@
         </a>
         <a class="settings-nav-item" href="/settings/accounts" data-route data-settings-link="accounts">
           <i data-icon="accounts"></i>
-          <span><b>Аккаунты</b><small data-settings-status="accounts">YouTube, TikTok и прогрев</small></span>
+          <span><b>Аккаунты</b><small data-settings-status="accounts">YouTube и TikTok</small></span>
         </a>
       </nav>
 
@@ -412,19 +412,6 @@
             </div>
             <p id="keysStatus" class="muted tiny" role="status"></p>
             <p class="muted tiny">Ключи хранятся только на сервере и в браузер не отправляются. Их можно задать и переменными окружения <code>CLODEX_API_KEY</code>, <code>FREESOUND_API_KEY</code> — поля здесь их перекрывают. Ключ озвучки — в разделе <a href="/settings/voice" data-route>«Озвучка»</a>.</p>
-          </div>
-
-          <div class="card" id="telegramCaptchaCard">
-            <h3>Telegram · проверка TikTok</h3>
-            <label class="field"><span>Токен Telegram-бота</span>
-              <input type="password" id="setTelegramToken" placeholder="не задан" autocomplete="new-password" data-lpignore="true" data-1p-ignore data-bwignore></label>
-            <label class="field"><span>Telegram User ID / Chat ID</span>
-              <input type="text" id="setTelegramUserId" placeholder="123456789" inputmode="numeric" autocomplete="off"></label>
-            <label class="field"><span>Публичный адрес сервиса на вашем сервере</span>
-              <input type="url" id="setCaptchaPublicUrl" placeholder="https://ваш-домен или http://IP:8760" autocomplete="off"></label>
-            <p class="muted tiny">Создайте бота через @BotFather и отправьте ему /start. Сохраните настройки, затем проверьте уведомление. При капче прогрев или публикация на сервере ожидает до 5 минут, а бот присылает одноразовую ссылку на страницу ручной проверки. Картинка поворачивается на телефоне без трансляции.</p>
-            <div class="row-btns"><button id="btnTestTelegram" type="button" class="btn btn-ghost btn-sm">Отправить тестовое уведомление</button></div>
-            <p id="telegramStatus" class="muted tiny" role="status"></p>
           </div>
 
           <div class="card">
@@ -485,7 +472,7 @@
             <div id="promptGroups" class="prompt-groups"><p class="muted tiny">Загрузка промптов…</p></div>
           </div>
 
-          <!-- Браузер сервера: экспорт видео, публикация и прогрев без ПК (runtime.js) -->
+          <!-- Браузер сервера: экспорт видео, публикация без ПК (runtime.js) -->
           <div class="card card-wide" id="runtimeServerCard" data-autosave></div>
 
         </div>
@@ -531,7 +518,7 @@
       <div class="settings-section" data-settings-section="computer" data-autosave hidden>
         <header class="settings-section-head">
           <h3>Компьютер</h3>
-          <p>Агент — небольшая программа на вашем ПК с Windows. Он нужен, чтобы собирать видео на ПК («Мой ПК» на шаге «Видео»), входить в аккаунты YouTube и TikTok и публиковать или прогревать в браузере ПК. Без ПК работают сборка на сервере и аккаунты, сессия которых перенесена на сервер. В этом разделе всё применяется сразу.</p>
+          <p>Агент — небольшая программа на вашем ПК с Windows. Он нужен, чтобы собирать видео на ПК («Мой ПК» на шаге «Видео»), входить в аккаунты YouTube и TikTok и публиковать в браузере ПК. Без ПК работают сборка на сервере и аккаунты, сессия которых перенесена на сервер. В этом разделе всё применяется сразу.</p>
         </header>
         <div class="settings-grid">
           <!-- Агент: шаги подключения, запуск, ключ (export-client.js) -->
@@ -545,15 +532,13 @@
       <div class="settings-section" data-settings-section="accounts" data-autosave hidden>
         <header class="settings-section-head">
           <h3>Аккаунты</h3>
-          <p>Аккаунты YouTube и TikTok для шага «Публикация» и прогрев TikTok. Вход выполняется один раз в браузере вашего ПК; после этого сессию можно перенести на сервер, чтобы публиковать и прогревать при выключенном ПК. В этом разделе всё применяется сразу.</p>
+          <p>Аккаунты YouTube и TikTok для шага «Публикация». Вход выполняется один раз в браузере вашего ПК; после этого сессию можно перенести на сервер, чтобы публиковать при выключенном ПК. В этом разделе всё применяется сразу.</p>
         </header>
         <!-- Путь подключения: ПК на связи → вход в аккаунты → перенос на сервер (publish.js) -->
         <ol class="settings-path" id="accountsPath" aria-label="Как подключить аккаунты"></ol>
         <div class="settings-grid">
           <!-- Вход, проверка, выход и перенос сессии на сервер (publish.js) -->
           <div class="card card-wide" id="accountsCard"></div>
-          <!-- Прогрев TikTok (warmup.js) -->
-          <div class="card card-wide" id="warmupCard"></div>
         </div>
       </div>
 
@@ -609,15 +594,15 @@
 
 <script src="/studio-runtime.js?v=6"></script>
 <script src="/ui-kit.js?v=3"></script>
-<script src="/settings-nav.js?v=1"></script>
+<script src="/settings-nav.js?v=2"></script>
 <script src="/preview-runtime.js?v=2"></script>
-<script src="/app.js?v=15"></script>
+<script src="/app.js?v=16"></script>
 <script src="/studio-ui.js?v=8"></script>
 <script src="/sound-synth.js"></script>
 <script src="/audio-timeline.js?v=9"></script>
 <script src="/content-profile.js?v=2"></script>
 <script src="/audio-editor.js?v=8"></script>
-<script src="/export-client.js?v=12"></script>
+<script src="/export-client.js?v=13"></script>
 <script src="/model-picker.js?v=6"></script>
 <script src="/workspace-layout.js?v=7"></script>
 <script src="/style-picker.js?v=2"></script>
@@ -625,9 +610,8 @@
 <script src="/language-bar.js?v=3"></script>
 <script src="/stage-sort.js?v=2"></script>
 <script src="/library.js?v=1"></script>
-<script src="/publish.js?v=10"></script>
-<script src="/warmup.js?v=5"></script>
-<script src="/runtime.js?v=2"></script>
+<script src="/publish.js?v=11"></script>
+<script src="/runtime.js?v=3"></script>
   <script src="/navigation.js?v=6"></script>
 </body>
 </html>

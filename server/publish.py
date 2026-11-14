@@ -131,7 +131,7 @@ def _accounts():
         data = {}
     for channel in CHANNELS:
         data[channel] = _item(data.get(channel))
-    # Сессии, перенесённые с ПК на сервер: публикация и прогрев идут в браузере сервера.
+    # Сессии, перенесённые с ПК на сервер: публикация идёт в браузере сервера.
     server = data.get('server') if isinstance(data.get('server'), dict) else {}
     data['server'] = {channel: _item(server.get(channel)) for channel in CHANNELS}
     # Поле platform команды хранит аккаунт (youtube2 и т. п.); старые команды — youtube / tiktok.
@@ -322,7 +322,7 @@ def status(agent=None, now=None):
         remote = next((c for c in data['commands'] if c['platform'] == channel and c['where'] == 'server'), None)
         out[channel] = {**data[channel], 'platform': platform_of(channel), 'name': CHANNEL_NAMES[channel],
                         'command': brief(command),
-                        # Сессия в браузере сервера (перенесена с ПК): публикация и прогрев без включённого ПК.
+                        # Сессия в браузере сервера (перенесена с ПК): публикация без включённого ПК.
                         'server': {**data['server'][channel], 'command': brief(remote)}}
     out['channels'] = list(CHANNELS)
     return out
@@ -644,7 +644,7 @@ def task_for(job, channel):
 
 def claim(agent_name='ПК', now=None, where='pc'):
     """Задача для агента на ПК (heartbeat) или для браузера сервера (where='server'):
-    сначала команды входа/проверки, потом публикации, потом прогрев."""
+    сначала команды входа/проверки, потом публикации."""
     now = now or time.time()
     with LOCK:
         data = _accounts()
@@ -669,9 +669,7 @@ def claim(agent_name='ПК', now=None, where='pc'):
                     job = update_target(job['id'], channel, status='running', leaseAt=now, agent=agent_name, cancel=False,
                                         progress=0, message=f'{who} публикацию')
                     return task_for(job, channel)
-    # Прогрев TikTok-аккаунтов — только когда нет ни команд, ни публикаций.
-    import warmup
-    return warmup.claim(agent_name, now, where)
+    return None
 
 
 def _running_target(jid, platform):

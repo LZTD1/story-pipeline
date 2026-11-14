@@ -808,43 +808,7 @@ b.sfx-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pub-lang[hidden]{display:none}
 .pub-platform.is-off .pub-lang{opacity:.45}
 
-/* «Настройки» → «Прогрев TikTok» (warmup.js) */
-#warmupCard{display:flex;flex-direction:column;gap:12px}
-#warmupCard h3{margin:0}
-.warm-top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.warm-agent{display:inline-flex;align-items:center;gap:6px;font-size:12px}
-#warmBody{display:flex;flex-direction:column;gap:12px}
-.warm-account{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;font-size:13px}
-.warm-switch{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;cursor:pointer}
-.warm-switch b{font-size:13px;font-weight:600}
-.warm-section{display:flex;flex-direction:column;gap:12px;padding-left:2px}
-.warm-section.is-off,.warm-line.is-off{opacity:.5}
-.warm-line{display:flex;align-items:flex-end;flex-wrap:wrap;gap:10px 14px}
-.warm-num{width:190px}
-.warm-time{display:inline-flex;align-items:center;gap:4px}
-.warm-time input{width:118px}
-.warm-schedule{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--line);border-radius:var(--r-md)}
-.warm-schedule p{margin:0}
-.warm-active{display:flex;flex-direction:column;gap:6px;padding:12px;border:1px solid color-mix(in srgb,var(--ok) 45%,var(--line));border-radius:var(--r-md)}
-.warm-active[data-state="queued"]{border-color:color-mix(in srgb,var(--warn) 45%,var(--line))}
-.warm-active-top{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 12px}
-.warm-bar{width:100%}
-.warm-rules summary{cursor:pointer;font-size:13px}
-.warm-rules{padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-md)}
-.warm-rules[open]{display:flex;flex-direction:column;gap:8px}
-.warm-rules p{margin:0}
-.warm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
-.warm-history{display:flex;flex-direction:column;gap:4px}
-.warm-row{display:grid;grid-template-columns:150px 110px 90px minmax(0,1fr);gap:10px;font-size:12px}
-.warm-row[data-state="done"] .warm-state{color:var(--ok)}
-.warm-row[data-state="warning"] .warm-state{color:var(--danger)}
-.warm-row[data-state="error"] .warm-state,.warm-row[data-state="missed"] .warm-state{color:var(--danger)}
-.warm-saved{margin:0;min-height:14px}
-.warm-saved[data-kind="err"]{color:var(--danger)}
-.warm-risk{margin:0}
-@media (max-width:760px){.warm-row{grid-template-columns:1fr 1fr}}
-
-/* Публикация и прогрев: браузер ПК или сервера */
+/* Публикация: браузер ПК или сервера */
 .pub-acc-server{display:flex;flex-direction:column;gap:6px;margin-top:4px;padding-top:8px;border-top:1px dashed var(--line)}
 .pub-acc-who small:first-child{color:var(--muted);font-size:11px}
 .pub-card-line{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
@@ -860,7 +824,6 @@ b.sfx-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rt-fix{display:flex;flex-direction:column;gap:4px}
 .rt-hint{margin:8px 0 0;color:var(--warn)}
 .rt-hint[hidden]{display:none}
-.warm-where{min-width:280px}
 
 /* Публикация: сводка аккаунтов; сами аккаунты — в «Настройках» */
 .pub-accounts-mini{flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-top:14px}
@@ -924,8 +887,7 @@ b.sfx-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pub-acc-who small:first-child{min-width:74px}
 .pub-acc-help>ul{display:flex;flex-direction:column;gap:6px;padding:0 14px 12px 30px;color:var(--muted);font-size:11px;line-height:1.55}
 .pub-acc-help b{color:var(--text);font-weight:500}
-.pub-agent a,.warm-agent a{color:var(--warm);text-underline-offset:3px}
-.warm-blocked{align-self:center;color:var(--warn)}
+.pub-agent a{color:var(--warm);text-underline-offset:3px}
 .rt-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 @media(max-width:1080px){.settings-nav{grid-template-columns:repeat(2,minmax(0,1fr))}.settings-path{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:700px){.settings-nav-item{min-height:52px;padding:8px 11px}.settings-nav-item small{white-space:normal}}

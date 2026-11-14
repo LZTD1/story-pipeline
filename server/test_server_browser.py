@@ -4,9 +4,7 @@ import os
 import shutil
 import tempfile
 import threading
-import time
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,8 +13,7 @@ import publish
 import publish_agent as agent
 import server_browser
 import video_export
-import warmup
-from test_publish_agent import BROWSER, FFMPEG
+from test_publish_agent import FFMPEG
 
 STORAGE = {'cookies': [{'name': 'sessionid', 'value': 'from-pc', 'domain': '127.0.0.1', 'path': '/', 'expires': -1,
                         'httpOnly': False, 'secure': False, 'sameSite': 'Lax'}],
@@ -115,95 +112,37 @@ class ServerTargetTests(Base):
         with self.assertRaisesRegex(ValueError, 'только на ПК'):
             publish.validate({'targets': {'tiktok': {'enabled': True, 'where': 'server'}}}, meta, 'pc')
 
-    def test_warmup_on_server_is_taken_by_server_only(self):
-        publish.set_account('tiktok', 'server', state='ok', account='@srv', checkedAt=1, message='')
-        warmup.set_config('tiktok', {'enabled': True, 'where': 'server'})
-        session = warmup.start('tiktok', now=1000)
-        self.assertEqual(session['where'], 'server')
-        self.assertIsNone(publish.claim('PC', now=1001))
-        task = publish.claim('Сервер', now=1001, where='server')
-        self.assertEqual((task['kind'], task['where']), ('warmup', 'server'))
-        warmup.set_config('tiktok', {'where': 'pc'})
-        with self.assertRaisesRegex(ValueError, 'уже идёт'):
-            warmup.start('tiktok')
+    def test_idle_browsers_do_not_receive_background_tasks(self):
+        publish.set_account('tiktok', state='ok', account='@pc', checkedAt=1, message='')
+        publish.set_account('tiktok', 'server', state='ok', account='@server', checkedAt=1, message='')
+        self.assertIsNone(publish.claim('PC'))
+        self.assertFalse(server_browser.step())
+
+    def test_missing_browser_fails_session_check_with_instructions(self):
+        self.transfer()
+        missing = browser_runtime.DependencyMissing('Не установлен Playwright', ['python3 -m pip install playwright'])
+        with patch.object(browser_runtime, 'ensure', side_effect=missing):
+            self.assertTrue(server_browser.step())
+        saved = publish.account('tiktok', 'server')
+        self.assertEqual(saved['state'], 'error')
+        self.assertIn('Как исправить: python3 -m pip install playwright', saved['message'])
 
     def test_server_reports_use_the_same_answers_as_the_agent_api(self):
         """Сеанс уже не актуален — браузер сервера получает 404, как агент по HTTP, и останавливается."""
         import urllib.error
         api = server_browser.LocalApi()
-        for path in ('/api/agent/warmup/' + 'a' * 24 + '/progress', '/api/agent/publish/' + 'b' * 24 + '/tiktok/progress',
+        for path in ('/api/agent/publish/' + 'b' * 24 + '/tiktok/progress',
                      '/api/agent/publish/command/' + 'c' * 16, '/api/agent/unknown'):
             with self.subTest(path=path), self.assertRaises(urllib.error.HTTPError) as caught:
                 api.json('POST', path, {})
             self.assertEqual(caught.exception.code, 404)
-        reporter = agent.Reporter(api, '/api/agent/warmup/' + 'a' * 24 + '/progress', 3600)
+        reporter = agent.Reporter(api, '/api/agent/publish/' + 'a' * 24 + '/tiktok/progress', 3600)
         self.addCleanup(reporter.close)
         reporter.ping()
         self.assertTrue(reporter.cancelled)
         with patch.object(agent.time, 'sleep') as pause:
-            self.assertIsNone(reporter.post('/api/agent/warmup/' + 'a' * 24 + '/done', {}))
+            self.assertIsNone(reporter.post('/api/agent/publish/' + 'a' * 24 + '/tiktok/done', {}))
         pause.assert_not_called()  # итог никому не нужен — без пяти повторов с паузами
-
-    def test_lost_server_browser_is_named_in_the_session(self):
-        publish.set_account('tiktok', 'server', state='ok', account='@srv', checkedAt=1, message='')
-        warmup.set_config('tiktok', {'enabled': True, 'where': 'server'})
-        warmup.start('tiktok', now=1000)
-        warmup.claim('Сервер', now=1000, where='server')
-        warmup.tick(now=1000 + warmup.LEASE + 5)
-        lost = warmup.status(now=1200)['accounts']['tiktok']['sessions'][0]
-        self.assertEqual(lost['status'], 'error')
-        self.assertIn('Браузер сервера перестал отвечать', lost['message'])
-
-    def test_missing_browser_fails_the_task_with_instructions(self):
-        publish.set_account('tiktok', 'server', state='ok', account='@srv', checkedAt=1, message='')
-        warmup.set_config('tiktok', {'enabled': True, 'where': 'server'})
-        session = warmup.start('tiktok', now=time.time())
-        missing = browser_runtime.DependencyMissing('Не установлен Python-пакет Playwright', ['python3 -m pip install playwright'])
-        with patch.object(browser_runtime, 'ensure', side_effect=missing):
-            self.assertTrue(server_browser.step())
-        done = warmup.status()['accounts']['tiktok']['sessions'][0]
-        self.assertEqual((done['id'], done['status']), (session['id'], 'error'))
-        self.assertIn('Как исправить: python3 -m pip install playwright', done['message'])
-
-
-@unittest.skipUnless(BROWSER and FFMPEG, 'нужны Chromium и FFmpeg')
-class ServerBrowserRunTests(Base):
-    """Настоящий браузер «сервера»: сессия с ПК импортируется, лента листается без ПК."""
-
-    def setUp(self):
-        super().setUp()
-        import test_warmup
-        self.Site = test_warmup.Site
-        test_warmup.FeedTests.setUpClass.__func__(test_warmup.FeedTests)  # тот же фальшивый TikTok и ролик
-        self.addCleanup(test_warmup.FeedTests.tearDownClass.__func__, test_warmup.FeedTests)
-        base = test_warmup.FeedTests.base
-        self.Site.events = []
-        sites = {'tiktok': dict(agent.SITES['tiktok'], feed=base + '/feed?cookies=1', account=base + '/account')}
-        for patcher in (patch.dict(agent.SITES, sites), patch.object(agent, 'HERE', self.tmp),
-                        patch.dict(os.environ, {'STORY_SERVER_HEADLESS': '1', 'STORY_BROWSER_ARGS': '--no-sandbox --autoplay-policy=no-user-gesture-required'}),
-                        patch.object(browser_runtime, 'ensure', return_value={'chromium': BROWSER, 'chrome': ''})):
-            patcher.start()
-            self.addCleanup(patcher.stop)
-
-    def test_transferred_session_is_used_by_server_warmup(self):
-        self.transfer()
-        check = publish.claim('Сервер', where='server')
-        publish.command_report(check['id'], {'final': True, 'state': 'ok', 'account': '@pc'})
-        warmup.set_config('tiktok', {'enabled': True, 'where': 'server', 'duration': 5,
-                                     'rules': {'skip': 100, 'half': 0, 'full': 0, 'halfPlus': 0}})
-        session = warmup.start('tiktok')
-        with warmup.LOCK:  # короткий сеанс для теста
-            data = warmup._load()
-            data['sessions'][-1]['duration'] = 12
-            warmup._save(data)
-        self.assertTrue(server_browser.step())
-        done = warmup.status()['accounts']['tiktok']['sessions'][0]
-        self.assertEqual((done['id'], done['status']), (session['id'], 'done'), done.get('message'))
-        self.assertGreaterEqual(done['stats']['videos'], 2)
-        cookies = [e['value'] for e in self.Site.events if e['kind'] == 'cookie']
-        self.assertTrue(cookies and 'sessionid=from-pc' in cookies[0], 'браузер сервера отправил cookies, перенесённые с ПК')
-        self.assertFalse(publish.server_session_file('tiktok').exists(), 'после импорта сессия живёт в профиле сервера')
-        self.assertTrue((publish.server_profiles_dir() / 'tiktok').is_dir())
 
 
 class DependencyTests(unittest.TestCase):

@@ -24,9 +24,6 @@ server.log
 # Локальное состояние Serena MCP
 .serena/
 
-# Прогрев TikTok: настройки и сеансы этого сервера
-server/publish/warmup.json
-
 # Браузер на сервере: Playwright без pip/root, перенесённые сессии и профили, временные файлы публикаций
 server/.pydeps/
 server/.pip.pyz

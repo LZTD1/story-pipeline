@@ -1,5 +1,5 @@
 'use strict';
-/* Браузер для экспорта, публикации и прогрева: готов ли он на сервере и на ПК.
+/* Браузер для экспорта и публикации: готов ли он на сервере и на ПК.
    «Настройки» → «Сервис» → «Браузер на сервере»: состояние, «Проверить и установить», команды для исправления.
    «Настройки» → «Компьютер» → «Браузер на ПК»: что сообщил агент.
    На шаге «Видео» — предупреждение, если выбранное место сборки не готово. */
@@ -11,24 +11,24 @@
   const fixHtml = fix => (fix || []).length ? `<div class="rt-fix"><span class="muted tiny">Как исправить:</span>${fix.map(cmd => `<span class="cmd-row"><code>${esc(cmd)}</code><button type="button" class="icon-btn" data-copy="${esc(cmd)}" aria-label="Скопировать команду">${icon('copy')}</button></span>`).join('')}</div>` : '';
   const chip = status => ({ ok: '<span class="pub-chip ok">готов</span>', installing: '<span class="pub-chip run">устанавливаем…</span>',
     checking: '<span class="pub-chip run">проверяем…</span>', error: '<span class="pub-chip err">не готов</span>' }[status] || '<span class="pub-chip none">не проверялся</span>');
-  const BUSY = { warmup: 'прогрев', publish: 'публикация', check: 'проверка сессии' };
+  const BUSY = { publish: 'публикация', check: 'проверка сессии' };
   const put = (card, html) => { if (card && card.dataset.html !== html) { card.innerHTML = html; card.dataset.html = html; } };
 
   function renderServer() {
     const server = state?.server;
     put(serverCard, `
-      <header class="rt-head"><h3>Браузер на сервере <span class="muted tiny">сборка видео на сервере, публикация и прогрев без ПК</span></h3>${server ? chip(server.status) : '<span class="muted tiny">загрузка…</span>'}</header>
-      ${server ? `<div class="rt-flags">${yes(server.playwright, 'Playwright ' + (server.playwright || ''))}${yes(server.chromium, 'Chromium')}${yes(server.chrome, 'Google Chrome (видео TikTok при прогреве)')}${yes(server.ffmpeg, 'FFmpeg')}${yes(server.runner?.display, 'виртуальный экран Xvfb')}</div>
+      <header class="rt-head"><h3>Браузер на сервере <span class="muted tiny">сборка видео на сервере, публикация без ПК</span></h3>${server ? chip(server.status) : '<span class="muted tiny">загрузка…</span>'}</header>
+      ${server ? `<div class="rt-flags">${yes(server.playwright, 'Playwright ' + (server.playwright || ''))}${yes(server.chromium, 'Chromium')}${yes(server.chrome, 'Google Chrome')}${yes(server.ffmpeg, 'FFmpeg')}${yes(server.runner?.display, 'виртуальный экран Xvfb')}</div>
         ${server.message ? `<p class="tiny ${server.status === 'error' ? 'rt-err' : 'muted'}">${esc(server.message)}</p>` : ''}${fixHtml(server.fix)}
         ${server.runner?.busy ? `<p class="muted tiny">Браузер сервера сейчас занят: ${BUSY[server.runner.busy] || 'задание'}.</p>` : ''}
-        <p class="muted tiny">Playwright и Chromium сервер проверяет перед каждым действием и ставит сам. Без Google Chrome прогрев идёт в Chromium, где ролики TikTok могут не воспроизводиться; Chrome ставится автоматически, если сервер запущен от root или с sudo без пароля. Без Xvfb браузер сервера работает без окна (headless).</p>
+        <p class="muted tiny">Playwright и Chromium сервер проверяет перед каждым действием и ставит сам. Без Xvfb браузер сервера работает без окна (headless).</p>
         <div class="row-btns"><button type="button" class="btn btn-ghost btn-sm" data-runtime-check${['installing', 'checking'].includes(server.status) ? ' disabled' : ''}>Проверить и установить</button></div>` : ''}`);
   }
 
   function renderPc() {
     const pc = state?.pc, deps = pc?.deps;
     put(pcCard, `
-      <header class="rt-head"><h3>Браузер на ПК${pc?.name ? ' · ' + esc(pc.name) : ''} <span class="muted tiny">сборка «Мой ПК», вход в аккаунты, публикация и прогрев на ПК</span></h3>${!pc ? '<span class="muted tiny">загрузка…</span>' : !pc.online ? '<span class="pub-chip none">ПК не в сети</span>' : deps ? chip(deps.status || (deps.ok ? 'ok' : 'error')) : '<span class="pub-chip run">агент обновляется…</span>'}</header>
+      <header class="rt-head"><h3>Браузер на ПК${pc?.name ? ' · ' + esc(pc.name) : ''} <span class="muted tiny">сборка «Мой ПК», вход в аккаунты, публикация на ПК</span></h3>${!pc ? '<span class="muted tiny">загрузка…</span>' : !pc.online ? '<span class="pub-chip none">ПК не в сети</span>' : deps ? chip(deps.status || (deps.ok ? 'ok' : 'error')) : '<span class="pub-chip run">агент обновляется…</span>'}</header>
       ${pc?.online && deps ? `<div class="rt-flags">${yes(deps.playwright, 'Playwright ' + (deps.playwright || ''))}${yes(deps.chromium, 'Chromium')}${yes(deps.chrome, 'Google Chrome')}</div>
         ${deps.message ? `<p class="tiny ${deps.ok ? 'muted' : 'rt-err'}">${esc(deps.message)}</p>` : ''}${fixHtml(deps.fix)}` : ''}
       <p class="muted tiny">${pc && !pc.online ? 'Состояние браузера появится, когда агент на ПК будет запущен. ' : ''}Агент проверяет браузер при запуске и перед каждым заданием и сам доустанавливает недостающее в свою папку (.venv). Если что-то не ставится — здесь будет причина и команда.</p>`);

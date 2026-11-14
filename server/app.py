@@ -42,10 +42,8 @@ import sound_fx
 import video_export
 import agent_hub
 import publish
-import warmup
 import browser_runtime
 import server_browser
-import captcha_service
 import content_profiles
 import runtime_dependencies
 import style_design
@@ -123,9 +121,6 @@ DEFAULT_SETTINGS = {
     # Звуковые эффекты: Freesound (бесплатный ключ); без ключа — встроенный синтез.
     "freesoundApiKey": "",
     "fishApiKey": "",
-    "telegramBotToken": "",
-    "telegramUserId": "",
-    "captchaPublicUrl": "",
     "chatModel": "gpt-5.6-terra",
     "animModel": "claude-sonnet-5-5",
     "fishModel": "s2.1-pro-free",
@@ -155,7 +150,7 @@ DEFAULT_SETTINGS = {
 # Промпты: ключи настроек = ключи prompts.PROMPTS, значения по умолчанию — стандартные тексты.
 DEFAULT_SETTINGS.update(prompts.defaults())
 # Ключи никогда не уходят в браузер: только признак «задан».
-SECRET_SETTINGS = ("clodexApiKey", "fishApiKey", "freesoundApiKey", "telegramBotToken")
+SECRET_SETTINGS = ("clodexApiKey", "fishApiKey", "freesoundApiKey")
 
 
 # Поля блока «Анимация · ограничения и повторы»: диапазон и подпись для сообщений об ошибке.
@@ -197,10 +192,11 @@ def load_settings() -> dict:
         except json.JSONDecodeError:
             pass
     data.pop("elevenLabsApiKey", None)  # ElevenLabs удалён: старый ключ из settings.json не используется
+    for key in ("telegramBotToken", "telegramUserId", "captchaPublicUrl"):
+        data.pop(key, None)
     _sanitize_scene_limits(data)
     for env_key, field in (("CLODEX_API_KEY", "clodexApiKey"), ("API_FISH", "fishApiKey"),
-                           ("FREESOUND_API_KEY", "freesoundApiKey"), ("TELEGRAM_BOT_TOKEN", "telegramBotToken"),
-                           ("TELEGRAM_USER_ID", "telegramUserId"), ("CAPTCHA_PUBLIC_URL", "captchaPublicUrl")):
+                           ("FREESOUND_API_KEY", "freesoundApiKey")):
         if not data.get(field) and os.environ.get(env_key):
             data[field] = os.environ[env_key]
     return data
@@ -220,7 +216,6 @@ def get_settings() -> dict:
 # Позднее связывание: тесты и рабочий код подменяют get_settings, промпты читают актуальные настройки.
 prompts.configure(lambda: get_settings())
 sound_fx.configure(lambda: get_settings())
-captcha_service.configure(lambda: get_settings())
 
 
 def stored_settings(values: dict) -> dict:
@@ -1275,8 +1270,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "StoryPipeline/1.0"
 
     def log_message(self, fmt, *args):
-        message = re.sub(r'/captcha/[a-f0-9]{64}', '/captcha/[private]', fmt % args)
-        print(f"[{self.log_date_time_string()}] {message}")
+        print(f"[{self.log_date_time_string()}] {fmt % args}")
 
     # --- утилиты ответов ---------------------------------------------------- #
     def json_out(self, code: int, payload, ctype="application/json; charset=utf-8", cookies=()):
@@ -1287,11 +1281,6 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        if urlparse(self.path).path.startswith('/captcha/'):
-            self.send_header('Referrer-Policy', 'no-referrer')
-            self.send_header('X-Frame-Options', 'DENY')
-            self.send_header('X-Content-Type-Options', 'nosniff')
-            self.send_header('Content-Security-Policy', "default-src 'self'; img-src data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         for c in cookies:
             self.send_header("Set-Cookie", c)
         self.end_headers()
@@ -1430,17 +1419,6 @@ class Handler(BaseHTTPRequestHandler):
     def agent_post(self, path: str):
         if not self.agent_allowed():
             return self.fail(401, "Нужен ключ компьютера")
-        heat = re.fullmatch(r"/api/agent/warmup/([a-f0-9]{24})/(progress|done|fail)", path)
-        if heat:
-            # Отчёты агента о прогреве TikTok: статистика, «пора остановиться», итог.
-            agent_hub.touch()
-            data = self.body_json()
-            try:
-                if heat[2] == 'progress':
-                    return self.ok(warmup.progress(heat[1], data))
-                return self.ok(warmup.finish(heat[1], data, failed=heat[2] == 'fail'))
-            except FileNotFoundError:
-                return self.fail(404, 'Сеанс прогрева не найден')
         if path == "/api/agent/heartbeat":
             data = self.body_json()
             reply = agent_hub.heartbeat(data)
@@ -1480,8 +1458,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(503, "Пароль MYPWD не задан на сервере")
             if path == "/login":
                 return self.static("login.html")
-            if path.startswith('/captcha/'):
-                return self.captcha_route(path)
             if path.startswith("/api/agent/") and path not in self.AGENT_SESSION_PATHS:
                 return self.agent_get(path)
             if not self.authed and path not in self.PUBLIC_PATHS:
@@ -1500,8 +1476,6 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not auth.get_password():
                 return self.fail(503, "Пароль MYPWD не задан на сервере")
-            if path.startswith('/captcha/'):
-                return self.captcha_route(path)
             if path.startswith("/api/agent/") and path not in self.AGENT_SESSION_PATHS:
                 return self.agent_post(path)
             if not self.authed and path not in self.PUBLIC_PATHS:
@@ -1530,33 +1504,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         return self.do_POST()
-
-    def captcha_route(self, path):
-        match = captcha_service.ROUTE.fullmatch(path)
-        if not match:
-            return self.fail(404, 'Страница проверки не найдена')
-        suffix = match[2] or ''
-        method = 'GET' if self.command == 'HEAD' else self.command
-        if (method == 'GET' and suffix not in ('', '/', '/state')) or (method == 'POST' and suffix not in ('/input', '/refresh')) or method not in ('GET', 'POST'):
-            return self.fail(405, 'Метод не поддерживается')
-        body = None
-        if method == 'POST':
-            if not self.headers.get('Origin') or not self.headers.get('Content-Type', '').startswith('application/json'):
-                return self.fail(403, 'Запрос запрещён')
-            try:
-                length = int(self.headers.get('Content-Length', '0'))
-            except ValueError:
-                return self.fail(400, 'Неверный размер запроса')
-            if not 0 <= length <= 4096:
-                return self.fail(413, 'Запрос слишком большой')
-            body = self.rfile.read(length)
-        query = urlparse(self.path).query
-        if query and suffix == '/state':
-            version = parse_qs(query).get('version', [''])[0]
-            if re.fullmatch(r'[a-f0-9]{64}', version):
-                suffix += '?version=' + version
-        code, ctype, result = captcha_service.proxy(match[1], suffix, method, body, self.headers.get('Origin'))
-        return self.json_out(code, result, ctype)
 
     # --- статика ------------------------------------------------------------ #
     def static(self, path: str):
@@ -1618,7 +1565,7 @@ class Handler(BaseHTTPRequestHandler):
     @staticmethod
     def safe_ensure():
         try:
-            browser_runtime.ensure(force=True, want_chrome=True)
+            browser_runtime.ensure(force=True)
         except browser_runtime.DependencyMissing:
             pass
 
@@ -1737,8 +1684,6 @@ class Handler(BaseHTTPRequestHandler):
     def api_get(self, path: str):
         if PUBLISH_PATH.match(path) and self.publish_get(path):
             return
-        if path == '/api/warmup':
-            return self.ok(warmup.status(self.publish_agent_state()))
         if path == '/api/runtime':
             return self.ok(self.runtime_state())
         export_job = re.fullmatch(r'/api/stories/(\d+)/exports/([a-f0-9]{24})', path)
@@ -1847,7 +1792,6 @@ class Handler(BaseHTTPRequestHandler):
             s["clodexKeySet"] = bool(s.get("clodexApiKey"))
             s["fishKeySet"] = bool(s.get("fishApiKey"))
             s["freesoundKeySet"] = bool(s.get("freesoundApiKey"))
-            s["telegramTokenSet"] = bool(s.get("telegramBotToken"))
             for secret in SECRET_SETTINGS:
                 s.pop(secret, None)
             s["fishModels"] = FISH_MODELS
@@ -1961,24 +1905,11 @@ class Handler(BaseHTTPRequestHandler):
         if publishing and self.publish_post(path, data):
             return
         if path == '/api/runtime/browser':
-            # «Проверить и установить»: Playwright, Chromium (и Google Chrome для прогрева) на сервере — в фоне.
+            # «Проверить и установить»: Playwright, Chromium на сервере — в фоне.
             if browser_runtime.snapshot()['status'] not in ('checking', 'installing'):
                 threading.Thread(target=lambda: self.safe_ensure(), daemon=True).start()
                 time.sleep(0.3)
             return self.ok(self.runtime_state())
-        heat = re.fullmatch(r'/api/warmup/(tiktok2?)(?:/(start|stop))?', path)
-        if heat:
-            # Прогрев TikTok («Настройки»): сохранить настройки аккаунта, запустить или остановить сеанс.
-            try:
-                if heat[2] == 'start':
-                    warmup.start(heat[1])
-                elif heat[2] == 'stop':
-                    warmup.stop(heat[1])
-                else:
-                    warmup.set_config(heat[1], data.get('config'))
-            except ValueError as error:
-                return self.fail(400, str(error))
-            return self.ok(warmup.status(self.publish_agent_state()))
         export_start = re.fullmatch(r'/api/stories/(\d+)/exports', path)
         if export_start:
             try:
@@ -2302,10 +2233,6 @@ class Handler(BaseHTTPRequestHandler):
         # ---- ключи приходят только сюда и остаются в settings.json
         if path == "/api/settings":
             patch = {k: v for k, v in data.items() if k in DEFAULT_SETTINGS}
-            try:
-                captcha_service.validate(patch)
-            except ValueError as error:
-                return self.fail(400, str(error))
             # Менеджер паролей браузера может подставить пароль входа в поле ключа — такой «ключ» не сохраняем.
             for key in SECRET_SETTINGS:
                 if isinstance(patch.get(key), str) and auth.check_password(patch[key].strip()):
@@ -2330,17 +2257,9 @@ class Handler(BaseHTTPRequestHandler):
             saved["clodexKeySet"] = bool(saved.get("clodexApiKey"))
             saved["fishKeySet"] = bool(saved.get("fishApiKey"))
             saved["freesoundKeySet"] = bool(saved.get("freesoundApiKey"))
-            saved["telegramTokenSet"] = bool(saved.get("telegramBotToken"))
             for secret in SECRET_SETTINGS:
                 saved.pop(secret, None)
             return self.ok({"ok": True, "settings": saved})
-
-        if path == '/api/settings/telegram/test':
-            try:
-                captcha_service.send(s, 'Story Pipeline: уведомления подключены. При появлении капчи TikTok придёт одноразовая ссылка для ручного прохождения.')
-            except ValueError as error:
-                return self.fail(400, str(error))
-            return self.ok({'ok': True})
 
         if path == '/api/logs/clear':
             with video_export.LOCK:
@@ -2873,12 +2792,11 @@ def main():
     video_export.start_pruner()
     publish.restore()   # незавершённые публикации → «Повторить», старые файлы удаляются
     publish.start_pruner()
-    warmup.start_scheduler()   # прогрев TikTok по расписанию
-    # Браузер для экспорта, публикации и прогрева на сервере: проверка и установка в фоне,
+    # Браузер для экспорта и публикации на сервере: проверка и установка в фоне,
     # затем поток, который выполняет задания «на сервере» (ПК может быть выключен).
-    browser_runtime.prepare_async(want_chrome=True)
+    browser_runtime.prepare_async()
     server_browser.start()
-    load_settings()   # прогрев кеша и создание settings.json
+    load_settings()   # загрузка кеша и создание settings.json
 
     pwd = auth.get_password()
     if not pwd:

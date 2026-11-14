@@ -1,15 +1,15 @@
-"""Браузер на сервере: публикация и прогрев, когда ПК выключен.
+"""Браузер на сервере: публикация, когда ПК выключен.
 
 Сессию аккаунта один раз переносит агент с ПК (кнопка «Перенести на сервер»): cookies и localStorage
 профиля ПК → server/publish/server-sessions/<аккаунт>.json → при первом запуске импортируются в профиль
 браузера сервера server/publish/server-profiles/<аккаунт>. Дальше этот поток берёт задания «на сервере»
-(проверка сессии, публикация, прогрев) по одному и выполняет их тем же кодом, что и агент на ПК
-(publish_agent), отчитываясь напрямую в publish / warmup — без HTTP и ключа агента.
+(проверка сессии, публикация) по одному и выполняет их тем же кодом, что и агент на ПК
+(publish_agent), отчитываясь напрямую в publish — без HTTP и ключа агента.
 
 Перед каждым заданием проверяется браузер (browser_runtime.ensure): если Playwright или Chromium не
 установлены — ставятся автоматически, а если не получилось, задание завершается понятной ошибкой с
-командами. При настроенном Telegram капча TikTok ожидает ручного прохождения по одноразовой ссылке
-на этом сервере. Без настройки остаётся подсказка выполнить действие на ПК (config['unattended'])."""
+командами. Если площадка показывает капчу, задание завершается с подсказкой выполнить
+действие на ПК (config['unattended'])."""
 import os
 import re
 import shutil
@@ -21,8 +21,6 @@ import urllib.error
 
 import browser_runtime
 import publish
-import warmup
-import captcha_service
 
 NAME = 'Сервер'
 STATE = {'busy': None, 'since': 0, 'last': None, 'display': None}
@@ -51,11 +49,6 @@ class LocalApi:
             jid, channel, name = action.groups()
             handler = {'progress': publish.agent_progress, 'done': publish.agent_done, 'fail': publish.agent_fail}[name]
             return handler(jid, channel, body)
-        heat = re.fullmatch(r'/api/agent/warmup/([a-f0-9]{24})/(progress|done|fail)', path)
-        if heat:
-            if heat[2] == 'progress':
-                return warmup.progress(heat[1], body)
-            return warmup.finish(heat[1], body, failed=heat[2] == 'fail')
         raise ValueError(f'Неизвестный адрес отчёта: {path}')
 
     def call(self, method, path, timeout=20):
@@ -99,10 +92,6 @@ def config(runtime):
         args.append('--no-sandbox')  # Chromium не запускается от root без этого флага
     out = {'profiles': str(publish.server_profiles_dir()), 'browser': browser, 'browserArgs': args,
            'publishHeadless': not screen, 'unattended': True, 'importStates': pending}
-    if captcha_service.enabled():
-        port = captcha_service.free_port()
-        args.extend(['--remote-debugging-address=127.0.0.1', f'--remote-debugging-port={port}'])
-        out.update(captchaHandler=captcha_service.handle, captchaCdp=f'http://127.0.0.1:{port}')
     if screen and not os.environ.get('DISPLAY'):
         out['browserEnv'] = {'DISPLAY': screen}
     return out
@@ -116,8 +105,7 @@ def run(task):
         STATE.update(busy=task.get('kind'), since=time.time())
     try:
         try:
-            runtime = browser_runtime.ensure(want_chrome=task.get('kind') == 'warmup',
-                                             log=lambda text: print(f'[server browser] {text}', flush=True))
+            runtime = browser_runtime.ensure(log=lambda text: print(f'[server browser] {text}', flush=True))
         except browser_runtime.DependencyMissing as error:
             publish_agent.refuse(api, task, 'На сервере не готов браузер: ' + error.text())
             return

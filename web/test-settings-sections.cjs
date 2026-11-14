@@ -27,7 +27,7 @@ const PLACES = {
     'setSceneMaxCount', 'setScenePlanAttempts', 'setAdvanced', 'btnClearLogs', 'btnResetSettings', 'promptFilter', 'promptGroups', 'runtimeServerCard'],
   voice: ['setFishKey', 'btnTestFishKey', 'setFishModel', 'setTtsConc', 'voiceList'],
   computer: ['agentCard', 'runtimePcCard'],
-  accounts: ['accountsPath', 'accountsCard', 'warmupCard'],
+  accounts: ['accountsPath', 'accountsCard'],
 };
 for (const [name, ids] of Object.entries(PLACES)) {
   for (const id of ids) {

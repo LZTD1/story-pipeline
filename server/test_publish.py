@@ -348,6 +348,32 @@ class RoutesTests(Base):
         return self.request('POST', '/api/agent/heartbeat', {'name': 'PC', 'protocol': agent_hub.PROTOCOL,
                                                              'version': agent_hub.agent_version(), 'features': list(features)}, self.key)
 
+    def test_removed_automation_routes_are_unavailable(self):
+        paths = [('GET', '/api/warmup'), ('POST', '/api/warmup/tiktok/start'),
+                 ('POST', '/api/warmup/tiktok2'), ('GET', '/warmup.js'),
+                 ('POST', '/api/settings/telegram/test'), ('GET', '/tiktok-captcha.html'),
+                 ('GET', '/captcha/' + 'a' * 64)]
+        for method, path in paths:
+            with self.subTest(path=path):
+                self.assertEqual(self.request(method, path, {} if method == 'POST' else None, self.cookie)[0], 404)
+        self.assertEqual(self.request('POST', '/api/agent/warmup/' + 'a' * 24 + '/progress', {}, self.key)[0], 404)
+
+    def test_old_notification_settings_are_discarded(self):
+        obsolete = {'telegramBotToken': 'private-old-token', 'telegramUserId': '42', 'captchaPublicUrl': 'https://old.test'}
+        path = self.tmp / 'settings.json'
+        path.write_text(json.dumps({**obsolete, 'temperature': 0.42}))
+        with patch.object(app, 'SETTINGS_PATH', path), patch.dict(app._settings_cache, {}, clear=True):
+            code, data = self.request('GET', '/api/settings', headers=self.cookie)
+            self.assertEqual(code, 200)
+            self.assertFalse(set(obsolete) & data.keys())
+            self.assertEqual(data['temperature'], 0.42)
+            self.assertNotIn('private-old-token', json.dumps(data))
+            code, _ = self.request('POST', '/api/settings', {**obsolete, 'temperature': 0.5}, self.cookie)
+            self.assertEqual(code, 200)
+            saved = json.loads(path.read_text())
+            self.assertFalse(set(obsolete) & saved.keys())
+            self.assertEqual(saved['temperature'], 0.5)
+
     def test_status_needs_session(self):
         self.assertEqual(self.request('GET', '/api/publish/status')[0], 401)
         self.assertEqual(self.request('GET', '/api/publish/status', headers=self.key)[0], 401)

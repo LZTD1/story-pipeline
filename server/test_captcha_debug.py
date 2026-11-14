@@ -103,18 +103,18 @@ class CaptchaBrowserTests(unittest.TestCase):
     def test_capture_contains_screenshot_html_mhtml_frames_and_prior_events(self):
         with agent.Browser('tiktok', self.config, 'tiktok2') as browser:
             self.ready(browser)
-            reporter = Mock(path='/api/agent/warmup/' + 'a' * 24 + '/progress', cancelled=False)
-            reporter.body.return_value = {'message': 'Opening comments', 'stats': {'videos': 3}}
+            reporter = Mock(path='/api/agent/publish/' + 'a' * 24 + '/tiktok/progress', cancelled=False)
+            reporter.body.return_value = {'message': 'Uploading video', 'progress': 0.3}
             run = agent.Run(browser, 'tiktok', reporter)
-            run.diagnostic_context = {'kind': 'warmup', 'id': 'a' * 24, 'rules': {'comment': 15}}
-            run.say('About to open comments')
+            run.diagnostic_context = {'kind': 'publish', 'id': 'a' * 24}
+            run.say('About to upload video')
             with self.assertRaisesRegex(agent.Fail, 'проверку'):
                 run.guard()
             folder, = self.folders()
             report = json.loads((folder / 'report.json').read_text())
             self.assertTrue(folder.name.startswith('tiktok2-captcha-'))
             self.assertEqual(report['operation']['id'], 'a' * 24)
-            self.assertEqual(report['progress']['stats']['videos'], 3)
+            self.assertEqual(report['progress']['progress'], 0.3)
             self.assertEqual(report['task'], reporter.path)
             self.assertEqual(report['errors'], [])
             self.assertIn('Challenge marker', (folder / 'frame-1.html').read_text())
@@ -177,31 +177,6 @@ class CaptchaBrowserTests(unittest.TestCase):
             self.assertEqual(len(report['errors']), 5)
             self.assertTrue(all('size limit' in e['error'] for e in report['errors']))
             self.assertTrue(report['frames'][1]['page']['matches'])
-
-    def test_warmup_collects_diagnostics_before_context_is_closed(self):
-        original = agent.Browser
-
-        class TestBrowser(original):
-            def __enter__(self):
-                browser = super().__enter__()
-                routes(browser.ctx)
-                return browser
-
-        api = Mock()
-        api.json.return_value = {'cancel': False}
-        task = {'id': 'a' * 24, 'seconds': 30, 'channel': 'tiktok2'}
-        config = {**self.config, 'warmupFeed': 'http://feed.test/foryou'}
-        with patch.object(agent, 'Browser', TestBrowser), patch.object(agent, 'tiktok_name', return_value='@test'):
-            stats, failure = agent.warmup(api, task, config)
-        self.assertIn('проверку', failure['message'])
-        self.assertEqual(stats['videos'], 0)
-        folder, = self.folders()
-        report = json.loads((folder / 'report.json').read_text())
-        self.assertEqual(report['operation']['kind'], 'warmup')
-        self.assertEqual(report['operation']['id'], task['id'])
-        self.assertTrue((folder / 'viewport.png').is_file())
-        self.assertTrue((folder / 'page.mhtml').is_file())
-        self.assertTrue(api.json.call_args.args[1].endswith('/fail'))
 
     def test_timeout_before_guard_still_captures_captcha_on_context_exit(self):
         with self.assertRaisesRegex(RuntimeError, 'click timed out'):

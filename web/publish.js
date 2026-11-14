@@ -150,7 +150,7 @@
           <li><b>Войти</b> — на компьютере откроется окно браузера со страницей входа самого сайта. Войдите как обычно (пароль, код из SMS, капча) и закройте окно. Пароль приложение не видит.</li>
           <li>У каждого аккаунта свой профиль браузера на ПК (profiles/youtube, profiles/youtube2, profiles/tiktok, profiles/tiktok2), поэтому во второй аккаунт входите своим логином.</li>
           <li><b>Проверить</b> — агент открывает студию в фоне и смотрит, жива ли сессия. <b>Выйти</b> — сессия удаляется с компьютера.</li>
-          <li><b>Перенести на сервер</b> — один раз копирует сессию (cookies) профиля ПК в браузер сервера. После этого публикация и прогрев могут идти на сервере, даже когда ПК выключен. Войти прямо на сервере нельзя: там некому пройти капчу.</li>
+          <li><b>Перенести на сервер</b> — один раз копирует сессию (cookies) профиля ПК в браузер сервера. После этого публикация может идти на сервере, даже когда ПК выключен. Войти прямо на сервере нельзя: там некому пройти капчу.</li>
           <li>Если площадка не приняла сессию на сервере (другой IP) или она истекла — войдите на ПК заново и перенесите ещё раз. <b>Удалить с сервера</b> стирает сессию на сервере, на ПК она остаётся.</li>
         </ul>
       </details>`;
@@ -314,7 +314,7 @@
     // Перенос недоступен — рядом с кнопкой сказано, чего не хватает.
     const need = transferring || can ? '' : st.status?.[ch]?.state !== 'ok' ? 'сначала войдите на ПК' : !agentReady() ? 'нужен включённый ПК' : '';
     const buttons = [
-      `<button class="btn ${state !== 'ok' && can ? 'btn-primary' : 'btn-ghost'} btn-sm" type="button" data-cmd="transfer" data-channel="${ch}"${can ? '' : ' disabled'} title="Сессия профиля ПК (cookies) переносится в браузер сервера — дальше публикация и прогрев идут на сервере, даже когда ПК выключен">${transferring ? 'Переносим…' : state === 'ok' ? 'Перенести заново' : 'Перенести на сервер'}</button>`,
+      `<button class="btn ${state !== 'ok' && can ? 'btn-primary' : 'btn-ghost'} btn-sm" type="button" data-cmd="transfer" data-channel="${ch}"${can ? '' : ' disabled'} title="Сессия профиля ПК (cookies) переносится в браузер сервера — дальше публикация идёт на сервере, даже когда ПК выключен">${transferring ? 'Переносим…' : state === 'ok' ? 'Перенести заново' : 'Перенести на сервер'}</button>`,
       need ? `<small class="pub-acc-need">${need}</small>` : '',
       state !== 'none' ? `<button class="btn btn-ghost btn-sm" type="button" data-cmd="check" data-where="server" data-channel="${ch}"${command ? ' disabled' : ''}>Проверить на сервере</button>
         <button class="btn btn-ghost btn-sm" type="button" data-cmd="logout" data-where="server" data-channel="${ch}"${command ? ' disabled' : ''}>Удалить с сервера</button>` : '',
@@ -367,8 +367,8 @@
       [onPc.length ? 'done' : 'todo', 'Вход в аккаунты',
         onPc.length ? `Вход выполнен: ${esc(names(onPc))}.` : 'Нажмите «Войти» у нужного аккаунта: на ПК откроется окно сайта — войдите как обычно и закройте окно.'],
       [onServer.length ? 'done' : 'opt', 'Перенос на сервер — по желанию',
-        onServer.length ? `На сервере: ${esc(names(onServer))} — публикация и прогрев работают при выключенном ПК.`
-          : 'Кнопка «Перенести на сервер» у аккаунта — чтобы публиковать и прогревать при выключенном ПК.'],
+        onServer.length ? `На сервере: ${esc(names(onServer))} — публикация работает при выключенном ПК.`
+          : 'Кнопка «Перенести на сервер» у аккаунта — чтобы публиковать при выключенном ПК.'],
     ];
     const mark = { done: '✓', warn: '!', wait: '…' };
     const html = steps.map(([state, title, text], index) => `<li data-state="${state}"><i aria-hidden="true">${mark[state] || index + 1}</i><span><b>${title}</b><small>${text}</small></span></li>`).join('');
@@ -606,7 +606,7 @@
 
   async function runCommand(ch, kind, where = 'pc') {
     if (kind === 'logout' && !window.confirm(where === 'server'
-      ? `Удалить сессию ${channelName(ch)} с сервера? Публикация и прогрев на сервере станут недоступны, пока вы не перенесёте сессию снова.`
+      ? `Удалить сессию ${channelName(ch)} с сервера? Публикация на сервере станет недоступна, пока вы не перенесёте сессию снова.`
       : `Выйти из ${channelName(ch)}? Сессия будет удалена с компьютера, для публикации понадобится войти снова.`)) return;
     try {
       st.status = await api(`/api/publish/${ch}/${kind}`, { method: 'POST', body: { where } });

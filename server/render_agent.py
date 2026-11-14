@@ -276,7 +276,7 @@ def browser_ready(info=None):
 
 
 def run_publish(api, task, config, info=None):
-    """Вход / проверка / публикация / прогрев через браузер. Любая ошибка не должна останавливать рендер."""
+    """Вход / проверка / публикация через браузер. Любая ошибка не должна останавливать рендер."""
     try:
         import publish_agent
     except Exception as error:  # noqa: BLE001

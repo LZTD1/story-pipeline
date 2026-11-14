@@ -78,7 +78,7 @@
     else line.innerHTML = '<span class="agent-dot"></span>Компьютер ещё не подключён — «Настройки» → «Компьютер» → «Настроить компьютер»';
   }
 
-  /* «Настройки» → «Компьютер»: агент сборки, публикации и прогрева — шаги подключения с отметками
+  /* «Настройки» → «Компьютер»: агент сборки и публикации — шаги подключения с отметками
      (установлен → запущен → версия → браузер), быстрый запуск, установка и ключ. */
   const agentCard = document.querySelector('#agentCard');
   let agentCardHtml = '';
@@ -103,19 +103,19 @@
         fresh ? `Версия ${info.version}. Обновления агент скачивает сам.` : online ? `На ПК версия ${info.version || '—'}, на сервере ${agent.agentVersion}. Обычно это меньше минуты; задания агент возьмёт после обновления. Если строка не меняется несколько минут — посмотрите окно агента на ПК.` : 'Новую версию он скачивает с сервера при запуске — переустанавливать не нужно.'],
       [online && deps?.ok ? 'done' : online && deps && deps.status === 'error' ? 'warn' : online ? 'wait' : 'todo',
         online && deps?.ok ? 'Браузер на ПК готов' : online && deps && deps.status === 'error' ? 'Браузер на ПК не готов' : 'Браузер на ПК',
-        online && deps?.ok ? `Playwright ${deps.playwright || ''}, ${deps.chrome ? 'Google Chrome' : 'Chromium'} — для сборки видео, входа, публикации и прогрева.`
+        online && deps?.ok ? `Playwright ${deps.playwright || ''}, ${deps.chrome ? 'Google Chrome' : 'Chromium'} — для сборки видео, входа и публикации.`
           : online && deps && deps.status === 'error' ? `${deps.message || 'Причина — в карточке «Браузер на ПК» ниже.'}` : 'Агент проверяет и доустанавливает его сам при запуске и перед каждым заданием.'],
     ];
     const mark = { done: '✓', warn: '!', wait: '…', todo: '' };
     const html = `
-      <h3>Агент на ПК <span class="muted tiny">сборка видео «Мой ПК», вход в аккаунты, публикация и прогрев в браузере ПК</span></h3>
+      <h3>Агент на ПК <span class="muted tiny">сборка видео «Мой ПК», вход в аккаунты, публикация в браузере ПК</span></h3>
       <ol class="setup-check">${steps.map(([state, title, text], index) => `<li data-state="${state}"><i aria-hidden="true">${mark[state] || index + 1}</i><span><b>${esc(title)}</b>${text ? `<small>${esc(text)}</small>` : ''}</span></li>`).join('')}</ol>
       ${installed && !online ? `<div class="agent-quick"><span class="muted tiny">Быстрый запуск (всё уже установлено, например после перезагрузки): Win+R → cmd → вставьте команду:</span>${code(quickCmd())}</div>` : ''}
       <div class="row-btns">
         <button type="button" class="btn ${installed ? 'btn-ghost' : 'btn-primary'} btn-sm" data-agent-setup>Настроить компьютер</button>
         ${agent?.tokenSet ? '<button type="button" class="btn btn-ghost btn-sm" data-agent-regenerate>Создать новый ключ</button>' : ''}
       </div>
-      <p class="muted tiny">Агент сам забирает задания с сервера — порты дома открывать не нужно. За раз он выполняет одно задание: сборку, публикацию или прогрев. Новый ключ отключит старый: агента нужно будет скачать заново (шаг 2 установки).</p>`;
+      <p class="muted tiny">Агент сам забирает задания с сервера — порты дома открывать не нужно. За раз он выполняет одно задание: сборку или публикацию. Новый ключ отключит старый: агента нужно будет скачать заново (шаг 2 установки).</p>`;
     // Опрос идёт каждые 5 секунд: без изменений карточку не трогаем, чтобы не сбрасывать выделенный текст команды.
     if (agentCardHtml !== html) { agentCard.innerHTML = html; agentCardHtml = html; }
   }
